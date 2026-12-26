@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use sash_text::ClientText;
 use sash_ui::{
-    Symbol, Text,
+    Symbol, Text, rows,
     theme::{Overlay, TextLevel},
     tree::{AccessRole, Align, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -596,21 +596,9 @@ impl SoftwareApp {
                 return;
             }
         };
+        let list = rows::add_rows(&mut self.ui, parent);
         for (glyph, title, sentence) in rows {
-            self.ui.add(parent, hairline());
-            let row = self.ui.add(
-                parent,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .spacing(13)
-                    .padding(insets(12, 0, 12, 0)),
-            );
-            self.glyph(row, glyph, 21, TextLevel::Primary);
-            let words = self.ui.add(row, Node::column().spacing(1));
-            self.say(words, title, TextStyle::HEADER, TextLevel::Primary);
-            let sentence = ClientText::from(sentence.as_str());
-            let quiet = TextLevel::Secondary;
-            self.paragraph(words, &sentence, SMALL, quiet, width - 34, 3, 1);
+            self.reach_row(list, glyph, title, sentence, width);
         }
     }
 
@@ -910,8 +898,9 @@ impl SoftwareApp {
         if now != came {
             self.button(head, "Back to how it came", None, Target::AsItCame);
         }
-        let width = width.min(820);
-        let list = self.ui.add(page, Node::column().width(Size::Fixed(width)));
+        let width = width.min(rows::PAGE);
+        let page = self.ui.add(page, Node::column().width(Size::Fixed(width)));
+        let list = rows::add_rows(&mut self.ui, page);
         let name = self.name_of(id);
         for (reach, glyph, title) in SWITCHES {
             let on = now.allows(reach);
@@ -933,24 +922,19 @@ impl SoftwareApp {
                 Reach::Devices => "Everything that is plugged in, controllers too.".into(),
                 Reach::Network => name.prefixed("Without it,").suffixed(" cannot connect."),
             };
-            let row = self.reach_row(list, glyph, title, &sentence, width - 42 - 16);
+            let row = self.reach_row(list, glyph, title, sentence.clone(), width - 44 - rows::GAP);
             let toggle = self
                 .ui
                 .add(row, Node::toggle(on).named(title).description(sentence));
             self.targets.push((toggle, Target::Allow(reach, !on)));
         }
-        let head = self.ui.add(list, Node::row().padding(insets(29, 0, 8, 0)));
-        self.ui.add(
-            head,
-            Node::label("Asks every time")
-                .text_style(parts::NAME)
-                .access_role(AccessRole::Heading(2)),
-        );
+        rows::add_section(&mut self.ui, page, "Asks every time", None);
+        let list = rows::add_rows(&mut self.ui, page);
         self.reach_row(
             list,
             Symbol::Desktop,
             "Your screen",
-            &"You pick the window or the screen.".into(),
+            "You pick the window or the screen.",
             width,
         );
         let place = if self.value("privacy.location") == "off" {
@@ -958,16 +942,9 @@ impl SoftwareApp {
         } else {
             "You are asked before it learns your location."
         };
-        self.reach_row(
-            list,
-            Symbol::Location,
-            "Where you are",
-            &place.into(),
-            width,
-        );
-        self.ui.add(list, hairline());
+        self.reach_row(list, Symbol::Location, "Where you are", place, width);
         let foot = self.ui.add(
-            list,
+            page,
             Node::row()
                 .width(Size::Flex(1))
                 .spacing(16)
@@ -990,30 +967,19 @@ impl SoftwareApp {
         }
     }
 
+    /// What an app can reach, in a list `width` wide with `end` kept for a control.
     fn reach_row(
         &mut self,
-        parent: NodeId,
+        list: NodeId,
         glyph: Symbol,
         title: &'static str,
-        sentence: &ClientText,
-        room: i32,
+        sentence: impl Into<Text>,
+        width: i32,
     ) -> NodeId {
-        self.ui.add(parent, hairline());
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .spacing(16)
-                .align(Align::Center)
-                .padding(insets(12, 0, 12, 0)),
-        );
-        self.glyph(row, glyph, 21, TextLevel::Primary);
-        let words = self
-            .ui
-            .add(row, Node::column().width(Size::Flex(1)).spacing(2));
-        self.say(words, title, TextStyle::CLOCK, TextLevel::Primary);
-        let quiet = TextLevel::Secondary;
-        self.paragraph(words, sentence, SMALL, quiet, room - 21 - 16, 3, 2);
+        let row = rows::add_row(&mut self.ui, list);
+        rows::add_glyph(&mut self.ui, row, &self.loader, glyph);
+        let room = width - rows::GLYPH - rows::GAP;
+        rows::add_long_text(&mut self.ui, row, title, sentence, room);
         row
     }
 

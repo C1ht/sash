@@ -131,6 +131,35 @@ if [ "$(id -u)" != 0 ]; then
     fi
 fi
 
+# The window of all parts (sash-ui/examples/components; owner, 2026-12-26) is in no program,
+# and the installer, which takes programs only, does not name it.
+parts="All parts of sash-ui (never installed)"
+cargo build --release --locked --workspace --bins
+programs=$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import sys, json
+for p in json.load(sys.stdin)["packages"]:
+    for t in p["targets"]:
+        if "bin" in t["kind"]: print(t["name"])')
+for program in $programs; do
+    if grep -aqF -- "$parts" "target/release/$program"; then
+        echo "FAIL: release $program contains the window of all parts"
+        exit 1
+    fi
+    if grep -aqF -- "$parts" "target/debug/$program" 2> /dev/null; then
+        echo "FAIL: debug $program contains the window of all parts"
+        exit 1
+    fi
+done
+if grep -qE "examples|components" tools/install-sash.sh; then
+    echo "FAIL: tools/install-sash.sh names an example"
+    exit 1
+fi
+# Control: the window itself has the marker; and built for release it does not open.
+cargo build --locked -p sash-ui --example components
+if ! grep -aqF -- "$parts" target/debug/examples/components; then
+    echo "FAIL: control: the window of all parts lacks its marker, the check is stale"
+    exit 1
+fi
+
 # Debug recording cannot be built into a release binary: the build must fail.
 if cargo build --release --locked -p sash-wm --features debug-record > /dev/null 2>&1; then
     echo "FAIL: a release build with --features debug-record compiled"

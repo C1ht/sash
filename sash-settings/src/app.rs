@@ -8,7 +8,7 @@
 //! values are switches. Menus and dialogs draw in a layer over the window.
 //!
 //! The frame is this file, `pages.rs` (the page table and what a page file gives),
-//! `sidebar.rs`, `rows.rs` (the shared rows) and `overlay.rs` (menus and dialogs);
+//! `sidebar.rs`, `page_rows.rs` (the shared rows) and `overlay.rs` (menus and dialogs);
 //! each page lives in its own file under `app/` (see `pages.rs`). Changes go to sash-wm through
 //! sash_settings_v1 and take effect at once; there is nothing to save and nothing to
 //! confirm. Sound (wpctl), Network (Wi-Fi through NetworkManager) and Bluetooth
@@ -29,6 +29,7 @@ use sash_ui::{
     Ui, UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, Symbol, SymbolIcon},
+    rows,
     theme::{Overlay, Surface, TextLevel, Theme},
     window_bar::{self, Bar, Button, HEIGHT as BAR, Place, Thing},
 };
@@ -47,10 +48,10 @@ mod lock;
 mod network;
 mod notifications;
 mod overlay;
+mod page_rows;
 mod pages;
 mod power;
 mod privacy;
-mod rows;
 mod sidebar;
 mod sound;
 mod storage;
@@ -98,13 +99,13 @@ const WINDOW_RADIUS: u32 = 13;
 const SIDEBAR: i32 = 233;
 const ROW: i32 = 34;
 const ROW_RADIUS: f32 = 8.0;
-const GROUP_ROW: i32 = 55;
+/// The first row of Updates and Users: a picture, a title and buttons.
+const HEAD: i32 = 89;
+const HEAD_GAP: i32 = 16;
 const CARD_RADIUS: f32 = 13.0;
 const PAGE_RADIUS: f32 = 10.0;
 const PAGE_PADDING: (i32, i32) = (29, 34);
-const CONTENT_MAX: i32 = 780;
 const PREVIEW: i32 = 131;
-const RADIO: i32 = 17;
 const SWATCH: i32 = 29;
 const THUMB: i32 = 89;
 const SLIDER_WIDTH: i32 = 233;
@@ -382,9 +383,9 @@ pub struct SettingsApp {
     theme: Theme,
     /// The account's display name (the sidebar's card).
     pub account: String,
-    /// The page's content width (at most CONTENT_MAX, by the window's width).
+    /// The page's content width (at most rows::PAGE, by the window's width).
     content_width: i32,
-    /// The page column's width last laid out (a map is wider than CONTENT_MAX).
+    /// The page column's width last laid out (a map is wider than rows::PAGE).
     map_width: i32,
     glass: bool,
     /// The shortcut list's page, while it is shown in place of the Keyboard page.
@@ -544,15 +545,6 @@ fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
     }
 }
 
-/// A full-width hairline (between grouped rows).
-fn hairline() -> Node {
-    Node::row()
-        .height(Size::Fixed(1))
-        .width(Size::Flex(1))
-        .fill(Paint::Hairline)
-        .radius(0.0)
-}
-
 impl SettingsApp {
     pub fn new(layouts: Vec<Layout>, wallpapers: Vec<Wallpaper>) -> Self {
         let theme = Theme::dark();
@@ -633,8 +625,8 @@ impl SettingsApp {
             icon_themes,
             theme,
             account: String::new(),
-            content_width: CONTENT_MAX,
-            map_width: CONTENT_MAX,
+            content_width: rows::PAGE,
+            map_width: rows::PAGE,
             glass: true,
             shortcuts: None,
             gallery_nav: None,
@@ -1007,9 +999,10 @@ impl SettingsApp {
         bar
     }
 
-    /// The page's column (at most CONTENT_MAX wide, centred in the card).
+    /// The page's column (at most rows::PAGE wide, centred in the card).
     fn build_page(&mut self) {
         let info = page_info(self.page);
+        self.content_width = self.content_for_width();
         let column = self.ui.add(
             self.card,
             Node::column().width(Size::Fixed(self.column_width())),
@@ -1033,11 +1026,11 @@ impl SettingsApp {
         );
         if let Some(missing) = info.missing {
             self.section(column, "Not available yet", None);
-            let group = self.group(column);
+            let group = rows::add_rows(&mut self.ui, column);
             let reason = match missing {
                 Missing::Services => "This page needs a system service that Sash does not use yet.",
             };
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.ui.add(
                 row,
                 Node::label(reason)

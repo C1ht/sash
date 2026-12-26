@@ -8533,3 +8533,35 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
 - Known limits: the ring of a running program stands still; no tab can be moved or dragged out; a
   path with spaces is found only as a program's own link; a search does not find what is split
   by a program's own line ends; nothing says that a tab behind has something new (step 3).
+
+## Shared components, step 1: sections, rows and radio buttons (owner, 2026-12-26), as built
+
+- The boards are in docs/components, the comparison, the owner's answer and the nine steps in
+  docs/components-investigation.md, the values in docs/design.md ("ROWS AND SECTIONS").
+- sash-ui: `rows` (the page's width, headings, rows and what stands in them),
+  `controls::add_radio_group`, `add_radio` and `add_radio_face`, a bare `Dropdown` for a row's end,
+  and in the tree `Node::whole` (a click on it works its one control: `Tree::works`) and
+  `Node::bleed` (drawn and hit past its place, the layout unchanged). Whether a row has one
+  clear control is worked out from what is in it when it is clicked, so an app says nothing.
+- Moved and the old ones deleted: every page of Settings; System monitor's startup apps;
+  Software's updates, what an app can reach, the clean-up; Gallery's details and the headings of
+  its Edit pane; Files' Properties; the headings of Calculator's history; the log out question.
+- Kept, being other parts with a step of their own: headings in sidebars (5) and menus (3), rows of
+  lists and tables (5, 6), the rows in the shell's prompts (4), titles over a shelf or a list
+  (Software, Calendar: 21/600, not a section heading), the launcher's (its own design, 78).
+- A slider's knob was white on white once the grey boxes were gone; it has the board's line and
+  shadow now, in every window (`raised_knob`).
+- Four sentences in Settings are shorter, since rows are 620 wide. Gallery's strings and all
+  others are unchanged.
+- The window of all parts: `cargo run -p sash-ui --example components [1 | 1.5 | 2]`, debug builds
+  only. Every part in every state, dark beside light; the part under "normal" works by pointer and
+  keyboard. Ctrl+1, 2 and 3 choose the scale. A new part is a line in `PARTS`
+  (sash-ui/examples/components/parts.rs). tools/check-release.sh proves it is in no program and
+  not in the installer; sash-ui/tests/components.rs compares its picture and lists the looks that
+  are still missing (`every_state_shows`), which fails when one of them is made and not taken off.
+- The window shows what later steps must mend: the disabled accent button cannot be read in light,
+  switches and sliders do not answer the pointer, disabled fields look like the others (steps 2, 8).
+- Tests: a click anywhere on each kind of row, and beside the controls where it must do nothing; the
+  boards' measures; one keyboard stop a row; Settings at 480 x 334 and at 5120 x 1440 (at most 620
+  wide, Tab from the top down, nothing drawn at rest); the parts window as a real process, sealed,
+  drawing nothing at rest.

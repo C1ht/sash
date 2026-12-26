@@ -27,6 +27,8 @@ const CREDITS: [(&str, &str); 4] = [
     ("Tabler Icons", "MIT License"),
 ];
 
+/// The row with Sash's name.
+const SASH: i32 = 110;
 /// Sash's version as shown.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -91,62 +93,52 @@ impl SettingsApp {
             return self.licences_page(column);
         }
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let row = self.ui.add(
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add(
+            &mut self.ui,
             group,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(GROUP_ROW + 55))
-                .padding(insets(0, 21, 0, 21))
-                .spacing(21)
-                .align(Align::Center),
+            rows::row().height(Size::Fixed(SASH)).spacing(21),
         );
         self.ui
             .add(row, Node::label("sash").text_style(TextStyle::DISPLAY));
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui.add(
-            text,
-            Node::label(format!("Version {VERSION}")).text_style(TextStyle::LABEL),
-        );
-        self.ui.add(
-            text,
-            Node::label("A Wayland desktop. Licensed under Apache-2.0.")
-                .level(TextLevel::Secondary),
+        self.pair(
+            row,
+            format!("Version {VERSION}"),
+            Some(("A Wayland desktop. Licensed under Apache-2.0.").into()),
         );
         let copy = self.ui.add(row, Node::button("Copy details"));
         self.targets
             .push((copy, Target::Act(PageAction::About(Action::Copy))));
         if self.own.about.copied {
-            self.ui.add(column, space(10));
-            self.ui.add(
-                column,
-                Node::label("The details are on the clipboard.").level(TextLevel::Secondary),
-            );
+            self.note_below(column, "The details are on the clipboard.");
         }
 
         self.section(column, "This computer", None);
-        let group = self.group(column);
-        let mut first = !self.computer_name(column, group);
+        let group = rows::add_rows(&mut self.ui, column);
+        let mut any = self.computer_name(column, group);
         // Without hostnamed the name still shows, read only.
-        if first && let Some(name) = self.about.as_ref().and_then(|a| a.name.clone()) {
-            self.fact(group, &mut first, "Name", name);
+        if !any && let Some(name) = self.about.as_ref().and_then(|a| a.name.clone()) {
+            self.fact(group, "Name", name);
+            any = true;
         }
         for (t, v) in self.computer_facts() {
-            self.fact(group, &mut first, t, v);
+            self.fact(group, t, v);
+            any = true;
         }
-        if first {
-            self.note_row(group, "Nothing could be read.");
+        if !any {
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Nothing could be read.",
+                self.content_width,
+            );
         }
 
         self.section(column, "Software", None);
-        let group = self.group(column);
-        let mut first = true;
+        let group = rows::add_rows(&mut self.ui, column);
         for (t, v) in self.software_facts() {
-            self.fact(group, &mut first, t, v);
+            self.fact(group, t, v);
         }
-        self.ui.add(group, hairline());
         self.sub_row(
             group,
             "Licences and credits",
@@ -160,20 +152,12 @@ impl SettingsApp {
     fn licences_page(&mut self, column: NodeId) {
         self.sub_header(column, Target::Sub(None), "Licences and credits");
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let mut first = true;
+        let group = rows::add_rows(&mut self.ui, column);
         for (t, v) in CREDITS {
-            self.fact(group, &mut first, t, v.to_owned());
+            self.fact(group, t, v.to_owned());
         }
-        self.ui.add(column, space(10));
-        self.ui.add(
-            column,
-            Node::label(
-                "The full licence texts are in the NOTICE file that comes with Sash. The Rust libraries Sash is built with keep their own licences (MIT and Apache-2.0).",
-            )
-            .level(TextLevel::Secondary)
-            .width(Size::Flex(1)),
-        );
+        self.note_below(column, "The full licence texts are in the NOTICE file that comes with Sash. The Rust libraries Sash is built with keep their own licences (MIT and Apache-2.0).",
+            );
     }
 }
 

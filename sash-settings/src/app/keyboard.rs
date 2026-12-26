@@ -104,7 +104,7 @@ impl SettingsApp {
     /// The keyboard layout: a search and the matching layouts.
     pub(super) fn layouts(&mut self, group: NodeId, query: &str) {
         let current = self.value("keyboard.layout").to_owned();
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Keyboard layout",
@@ -141,7 +141,7 @@ impl SettingsApp {
         let list = self.ui.add(
             group,
             Node::row()
-                .padding(insets(0, 16, 13, 16))
+                .padding(insets(0, 0, 13, 0))
                 .spacing(8)
                 .group()
                 .named("Layouts"),
@@ -164,13 +164,14 @@ impl SettingsApp {
         let page = page.min(pages - 1);
         self.sub_header(column, Target::Shortcuts(None), "Keyboard shortcuts");
         self.ui.add(column, super::space(2));
-        self.ui.add(
+        rows::add_words(
+            &mut self.ui,
             column,
-            Node::label("When Sash runs inside another desktop, Alt takes the place of Super.")
-                .level(TextLevel::Secondary),
+            "When Sash runs inside another desktop, Alt takes the place of Super.",
+            self.content_width,
         );
         self.ui.add(column, super::space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let shown = SHORTCUTS
             .iter()
             .skip(page * SHORTCUTS_PAGE)
@@ -178,24 +179,20 @@ impl SettingsApp {
         // The launcher's row shows the chord `launcher.key` chose (the generated table
         // has the default).
         let launcher = super::desktop::launcher_chord(self.value("launcher.key"));
-        for (i, (chord, what)) in shown.enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        for (chord, what) in shown {
             let chord = if *chord == LAUNCHER_ROW.0 && *what == LAUNCHER_ROW.1 {
                 launcher
             } else {
                 chord
             };
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label(*what)
-                    .text_style(sash_ui::TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
-            self.ui
-                .add(row, Node::label(chord).level(TextLevel::Secondary));
+            let row = rows::add_row(&mut self.ui, group);
+            let taken = self
+                .ui
+                .text_width(&(*chord).into(), TextStyle::SMALL)
+                .ceil() as i32;
+            let left = self.content_width - taken - rows::GAP;
+            rows::add_long_title(&mut self.ui, row, *what, left);
+            rows::add_value(&mut self.ui, row, chord);
         }
         if pages > 1 {
             self.ui.add(column, super::space(21));
@@ -259,7 +256,7 @@ impl SettingsApp {
     /// A setting of a few steps as a slider with its value (mockup 42), off while its
     /// device is missing.
     fn step_slider(&mut self, group: NodeId, c: &'static Choice, title: &'static str, on: bool) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.device_pair(row, title, None, on);
         let value = self.value(c.key).to_owned();
         let index = c.options.iter().position(|(v, _)| *v == value).unwrap_or(0);
@@ -289,7 +286,7 @@ impl SettingsApp {
         detail: Option<&'static str>,
         on: bool,
     ) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.device_pair(row, title, detail, on);
         let id = self
             .ui
@@ -304,7 +301,7 @@ impl SettingsApp {
         let devices = self.jobs.facts.devices.unwrap_or_default();
         let note = |on: bool| (!on).then(|| Text::from("None connected"));
         self.section(column, "Keyboard", note(devices.keyboard));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let current = self.value("keyboard.layout").to_owned();
         let layout = self
             .layouts
@@ -322,16 +319,13 @@ impl SettingsApp {
             }),
             Target::Sub(Some(SUB_LAYOUTS)),
         );
-        self.ui.add(group, hairline());
         self.step_slider(
             group,
             &REPEAT[0],
             "Delay before a held key repeats",
             devices.keyboard,
         );
-        self.ui.add(group, hairline());
         self.step_slider(group, &REPEAT[1], "Repeat speed", devices.keyboard);
-        self.ui.add(group, hairline());
         self.sub_row(
             group,
             "Shortcuts",
@@ -341,9 +335,8 @@ impl SettingsApp {
         );
 
         self.section(column, "Mouse", note(devices.mouse));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.step_slider(group, &SPEED, "Pointer speed", devices.mouse);
-        self.ui.add(group, hairline());
         self.device_switch(
             group,
             &ACCELERATION,
@@ -351,14 +344,12 @@ impl SettingsApp {
             Some(ACCELERATION.detail),
             devices.mouse,
         );
-        self.ui.add(group, hairline());
         self.step_slider(
             group,
             &SCROLL,
             "Scroll speed",
             devices.mouse || devices.touchpad,
         );
-        self.ui.add(group, hairline());
         self.device_switch(
             group,
             &SMOOTH,
@@ -370,7 +361,6 @@ impl SettingsApp {
             }),
             devices.mouse || devices.touchpad,
         );
-        self.ui.add(group, hairline());
         self.device_switch(
             group,
             &POINTER_SWITCHES[0],
@@ -380,7 +370,7 @@ impl SettingsApp {
         );
 
         self.section(column, "Touchpad", note(devices.touchpad));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.device_switch(
             group,
             &POINTER_SWITCHES[1],
@@ -390,7 +380,7 @@ impl SettingsApp {
         );
 
         self.section(column, "Cursor", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.choice(group, &CURSOR);
     }
 
@@ -398,7 +388,7 @@ impl SettingsApp {
     fn layouts_page(&mut self, column: NodeId, query: &str) {
         self.sub_header(column, Target::Sub(None), "Layouts");
         self.ui.add(column, space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.layouts(group, query);
     }
 }

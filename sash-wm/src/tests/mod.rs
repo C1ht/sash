@@ -62,6 +62,8 @@ mod new_instances;
 mod night_light;
 mod orientation;
 mod panel;
+#[cfg(debug_assertions)] // the window runs in debug builds only
+mod parts;
 mod placement;
 mod popups;
 mod power;

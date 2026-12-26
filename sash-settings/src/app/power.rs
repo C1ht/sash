@@ -58,11 +58,8 @@ impl SettingsApp {
             "When you are away",
             Some("Apps playing video can keep the screen on".into()),
         );
-        let group = self.group(column);
-        for (i, c) in POWER.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        let group = rows::add_rows(&mut self.ui, column);
+        for c in &POWER {
             self.choice(group, c);
         }
     }

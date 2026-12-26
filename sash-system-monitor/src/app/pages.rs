@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use sash_text::ClientText;
 use sash_ui::{
-    Symbol, Text,
+    Symbol, Text, rows,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -32,8 +32,6 @@ const GAP: i32 = 8;
 const TOP_ROWS: usize = 5;
 const TOP_NAME: i32 = 150;
 const TOP_FIGURE: i32 = 76;
-const STARTUP_ROW: i32 = 55;
-const STARTUP_ICON: i32 = 34;
 
 impl MonitorApp {
     /// Whether section `i` of a page is shown (the wheel hides the ones above).
@@ -65,7 +63,7 @@ impl MonitorApp {
             Page::Disks => self.disks_page(page_box),
             Page::Network => self.network_page(page_box),
             Page::Graphics => self.graphics_page(page_box),
-            Page::Startup => self.startup_page(page_box),
+            Page::Startup => self.startup_page(page_box, width),
             Page::Processes => {}
         }
     }
@@ -992,7 +990,7 @@ impl MonitorApp {
         self.ui.add(page, space(13));
     }
 
-    fn startup_page(&mut self, page: NodeId) {
+    fn startup_page(&mut self, page: NodeId, width: i32) {
         self.title(
             page,
             "Startup apps",
@@ -1002,21 +1000,10 @@ impl MonitorApp {
             return;
         }
         self.startup_notice(page);
-        let card = self.card(page, insets(8, 21, 5, 21));
-        let head = self.ui.add(
-            card,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center),
-        );
-        self.ui
-            .add(head, Node::label("App").level(TextLevel::Secondary));
-        self.ui.add(head, Node::spacer());
-        self.ui.add(
-            head,
-            Node::label("Opens at login").level(TextLevel::Secondary),
-        );
+        let column = Node::column().width(Size::Fixed(width.min(rows::PAGE)));
+        let column = self.ui.add(page, column);
+        rows::add_heading(&mut self.ui, column, "Opens at login", None);
+        let list = rows::add_rows(&mut self.ui, column);
         let query = self.startup_search.trim();
         let shown: Vec<usize> = (0..self.startups.len())
             .filter(|i| self.startups[*i].entry.name.contains_caseless(query))
@@ -1027,18 +1014,10 @@ impl MonitorApp {
             } else {
                 "No startup app matches."
             };
-            self.ui.add(card, hairline());
-            let r = self.ui.add(
-                card,
-                Node::row()
-                    .height(Size::Fixed(STARTUP_ROW))
-                    .align(Align::Center),
-            );
-            self.ui
-                .add(r, Node::label(none).level(TextLevel::Secondary));
+            rows::add_note(&mut self.ui, list, none, width.min(rows::PAGE));
         }
         let editable = self.autostart.0.is_some();
-        let rows: Vec<_> = shown
+        let apps: Vec<_> = shown
             .into_iter()
             .map(|i| {
                 let s = &self.startups[i];
@@ -1051,33 +1030,15 @@ impl MonitorApp {
                 )
             })
             .collect();
-        for (i, name, icon, enabled, own) in rows {
-            self.ui.add(card, hairline());
-            let r = self.ui.add(
-                card,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(STARTUP_ROW))
-                    .spacing(13)
-                    .align(Align::Center),
-            );
-            self.ui.add(r, Node::icon(icon).icon_size(STARTUP_ICON));
-            let names = self
-                .ui
-                .add(r, Node::column().width(Size::Flex(1)).spacing(2));
-            self.ui.add(
-                names,
-                Node::label(Text::Client(name.clone())).text_style(TextStyle::HEADER),
-            );
-            self.ui.add(
-                names,
-                Node::label(if own {
-                    "Added by you"
-                } else {
-                    "Set by the app"
-                })
-                .level(TextLevel::Secondary),
-            );
+        for (i, name, icon, enabled, own) in apps {
+            let r = rows::add_row(&mut self.ui, list);
+            rows::add_picture(&mut self.ui, r, icon);
+            let from = if own {
+                "Added by you"
+            } else {
+                "Set by the app"
+            };
+            rows::add_text(&mut self.ui, r, name.clone(), Some(from.into()));
             let toggle = self.ui.add(
                 r,
                 Node::toggle(enabled)

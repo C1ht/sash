@@ -53,7 +53,7 @@ use sash_ui::{Align, Node, NodeId, Paint, Size, Text, TextLevel, TextStyle, cont
 
 #[allow(unused_imports)]
 use super::*;
-use super::{SettingsApp, Target, hairline};
+use super::{SettingsApp, Target};
 
 /// The scales sash-wm offers (`monitor.scale`) and how they are shown.
 const SCALES: [(&str, &str); 5] = [
@@ -415,41 +415,22 @@ impl SettingsApp {
             "" => "1".to_owned(),
             n => n.to_owned(),
         };
-        self.display_section(column, format!("Display {number}"), note);
-        let group = self.group(column);
+        self.section(column, format!("Display {number}"), note);
+        let group = rows::add_rows(&mut self.ui, column);
         if several {
             self.main_display_row(group, &shown);
-            self.ui.add(group, hairline());
         }
         self.display_rows(group, &shown, current, on_trial, several);
         if self.mode_refused {
-            self.ui.add(column, super::space(10));
-            self.ui.add(
+            self.note_below(
                 column,
-                Node::label("That mode did not pass the display's test. Nothing changed.")
-                    .level(TextLevel::Secondary),
+                "That mode did not pass the display's test. Nothing changed.",
             );
         }
         self.night_light_section(column);
     }
 
     /// A section header whose title is made here ("Display 2").
-    fn display_section(&mut self, parent: NodeId, title: String, note: Option<Text>) {
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .padding(insets(21, 0, 10, 0))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        self.ui
-            .add(row, Node::label(title).text_style(TextStyle::HEADER));
-        if let Some(note) = note {
-            self.ui
-                .add(row, Node::label(note).level(TextLevel::Tertiary));
-        }
-    }
-
     /// The drawing of the one display, the hint and Identify.
     fn arrangement(&mut self, column: NodeId, shown: &str, current: Option<Mode>) {
         let card = self.ui.add(
@@ -992,15 +973,14 @@ impl SettingsApp {
         let try_key = display_key(c, "try");
         if modes.is_empty() {
             // Nested: the window's size, set by the desktop around it.
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(
                 row,
                 "Size",
                 Some("Sash runs in a window here; the desktop around it sets its size"),
             );
             let size = current.map_or_else(String::new, |m| resolution(m.size()));
-            self.ui
-                .add(row, Node::label(size).level(TextLevel::Secondary));
+            rows::add_value(&mut self.ui, row, size);
         } else {
             let recommended = Mode::parse(self.display_value(c, "recommended"));
             let automatic = self.display_value(c, "mode") == "automatic" && !on_trial;
@@ -1042,7 +1022,7 @@ impl SettingsApp {
             };
             // A long dropdown (233; "Automatic, 5120 × 1440" fits), with its search box
             // from 9 choices.
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(
                 row,
                 "Resolution",
@@ -1065,7 +1045,6 @@ impl SettingsApp {
                 targets,
                 Some((long, long)),
             );
-            self.ui.add(group, hairline());
             let rates: Vec<(Target, Text, bool)> = modes
                 .iter()
                 .filter(|m| current.is_some_and(|c| c.size() == m.size()))
@@ -1087,7 +1066,6 @@ impl SettingsApp {
                 rates,
             );
         }
-        self.ui.add(group, hairline());
         let scale = match self.display_value(c, "scale") {
             "" => "1",
             v => v,
@@ -1117,7 +1095,6 @@ impl SettingsApp {
             shown.into(),
             options,
         );
-        self.ui.add(group, hairline());
         let transform = match self.display_value(c, "transform") {
             "" => "normal",
             v => v,
@@ -1147,23 +1124,18 @@ impl SettingsApp {
             shown.into(),
             options,
         );
-        self.ui.add(group, hairline());
         self.brightness_row(group, c);
         if several {
-            self.ui.add(group, hairline());
             self.dock_row(group, c);
-            self.ui.add(group, hairline());
             self.layout_row(group, c);
         }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Variable refresh rate",
             Some("Smoother motion in games and video"),
         );
-        self.ui
-            .add(row, Node::label("Not available").level(TextLevel::Muted));
+        rows::add_value(&mut self.ui, row, "Not available");
     }
 
     /// Brightness: the slider and its percentage, and how it works (PROPOSAL,
@@ -1180,33 +1152,24 @@ impl SettingsApp {
             "software" => "Dims the picture; the display's own brightness is not changed",
             _ => "This display does not accept brightness changes",
         };
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Brightness", Some(line));
         self.own.displays.brightness = None;
         if !matches!(via.as_str(), "ddc" | "backlight" | "software") {
-            self.ui
-                .add(row, Node::label("Not available").level(TextLevel::Muted));
+            rows::add_value(&mut self.ui, row, "Not available");
             return;
         }
         let Some(percent) = value else {
-            self.ui.add(
-                row,
-                Node::label("Reading\u{2026}").level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, "Reading\u{2026}");
             return;
         };
-        let word = self.ui.add(
+        let (slider, word) = controls::add_slider_value(
+            &mut self.ui,
             row,
-            Node::label(format!("{percent}%"))
-                .level(TextLevel::Secondary)
-                .width(Size::Fixed(BRIGHTNESS_WORD))
-                .align(sash_ui::Align::End),
-        );
-        let slider = self.ui.add(
-            row,
-            Node::slider(u16::from(percent / BRIGHTNESS_STEP), BRIGHTNESS_STOPS)
-                .width(Size::Fixed(SLIDER_WIDTH))
-                .named("Brightness"),
+            "Brightness",
+            u16::from(percent / BRIGHTNESS_STEP),
+            BRIGHTNESS_STOPS,
+            format!("{percent}%"),
         );
         self.targets.push((
             slider,
@@ -1233,14 +1196,13 @@ impl SettingsApp {
             "Night light",
             (!available).then(|| Text::from("This display cannot be warmed; the choices are kept")),
         );
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Warmer colours in the evening", None);
         let on = matches!(self.value("night_light"), "on" | "scheduled");
         let id = self.ui.add(row, Node::toggle(on).named("Night light"));
         self.targets
             .push((id, Target::Act(PageAction::Displays(Action::Switch))));
-        self.ui.add(group, hairline());
         let schedule = self.schedule();
         let current = SCHEDULES
             .iter()
@@ -1265,7 +1227,6 @@ impl SettingsApp {
             options,
         );
         if schedule == "scheduled" {
-            self.ui.add(group, hairline());
             let twenty_four = self.value("clock.24_hour") != "off";
             let at =
                 |app: &Self, key: &str| minutes(app.value(key)).map(|m| time_label(m, twenty_four));
@@ -1281,22 +1242,13 @@ impl SettingsApp {
                 Target::Sub(Some(NIGHT_LIGHT_VIEW)),
             );
         }
-        self.ui.add(group, hairline());
         let warmth = self.value("night_light.warmth").to_owned();
         let stop = WARMTH.iter().position(|(v, _)| *v == warmth).unwrap_or(1);
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         // The title and the stop's word (changed in place as the slider moves).
-        self.outline(row, "Warmth");
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui
-            .add(text, Node::label("Warmth").text_style(TextStyle::LABEL));
-        let word = self.ui.add(
-            text,
-            Node::label(WARMTH[stop].1).level(TextLevel::Secondary),
-        );
-        self.own.displays.warmth_word = Some(word);
+        let text = self.pair(row, "Warmth", Some(WARMTH[stop].1.into()));
+        let word = self.ui.tree().get(text).map(|n| n.children()[1]);
+        self.own.displays.warmth_word = word;
         let slider = self.ui.add(
             row,
             Node::slider(stop as u16, WARMTH.len() as u16)
@@ -1311,18 +1263,13 @@ impl SettingsApp {
     /// The hours of a Manual schedule (a sub-page, mockup 47): From and To, half hours.
     fn night_light_hours(&mut self, column: NodeId) {
         self.sub_header(column, Target::Sub(None), "Night light hours");
-        let group = self.group(column);
+        self.ui.add(column, super::space(21));
+        let group = rows::add_rows(&mut self.ui, column);
         let twenty_four = self.value("clock.24_hour") != "off";
-        for (i, (key, title, detail)) in [
+        for (key, title, detail) in [
             ("night_light.from", "From", "When it starts"),
             ("night_light.to", "To", "When it ends"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        ] {
             let chosen = minutes(self.value(key));
             let options: Vec<(Target, Text, bool)> = (0..48u32)
                 .map(|n| n * 30)
@@ -1335,7 +1282,7 @@ impl SettingsApp {
                 })
                 .collect();
             let shown = chosen.map_or_else(String::new, |m| time_label(m, twenty_four));
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, title, Some(detail));
             let items: Vec<controls::MenuItem> = options
                 .iter()
@@ -1434,11 +1381,10 @@ mod tests {
 }
 
 /// Brightness: 5% steps from 0 (shown as the floor) to 100, never under 5
-/// (sash-wm's brightness.rs), the percentage's width (PROPOSAL).
+/// (sash-wm's brightness.rs).
 const BRIGHTNESS_STEP: u8 = 5;
 const BRIGHTNESS_STOPS: u16 = 21;
 const BRIGHTNESS_FLOOR: u8 = 5;
-const BRIGHTNESS_WORD: i32 = 34;
 
 /// Settings > Displays opened: the shell reads the monitors again (their own buttons
 /// may have changed them).

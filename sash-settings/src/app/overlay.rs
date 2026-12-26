@@ -219,7 +219,7 @@ impl SettingsApp {
         items: Vec<MenuItem>,
         targets: Vec<Target>,
     ) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, title, detail);
         self.dropdown_in(
             row,
@@ -268,6 +268,7 @@ impl SettingsApp {
                 icon,
                 width,
                 open,
+                bare: true,
             },
             &self.loader,
         );
@@ -297,7 +298,7 @@ impl SettingsApp {
 
     /// A segmented control row: its title and detail, then one segment per option.
     pub(super) fn segmented_row(&mut self, group: NodeId, c: &'static Choice) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, c.title, Some(c.detail));
         let value = self.value(c.key).to_owned();
         let labels: Vec<Text> = c.options.iter().map(|(_, l)| Text::from(*l)).collect();

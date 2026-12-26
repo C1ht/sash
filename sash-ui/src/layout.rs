@@ -13,7 +13,8 @@
 //! parent's edge. A scroll container (`Node::scrolls`) lays its children out at their
 //! own height, moved up by its offset, and clips them to itself. What shows of every
 //! node (`Node::rect`) lies inside its parent's, so nothing shows outside its parent
-//! even when the content does not fit.
+//! even when the content does not fit; the one exception is a node that asks to reach
+//! past its place, left and right (`Node::bleed`).
 
 use std::collections::HashMap;
 
@@ -102,7 +103,7 @@ fn content_size(
                 }
                 i += 1;
                 let i = i - 1;
-                let w = fixed_or(cn.width, cw);
+                let w = (fixed_or(cn.width, cw) - cn.bleed.0 - cn.bleed.1).max(0);
                 let h = fixed_or(cn.height, ch);
                 match c.axis {
                     Some(Axis::Horizontal) => {
@@ -238,7 +239,14 @@ fn place(
         .iter()
         .map(|&child| {
             let n = tree.get(child).expect("a child of a live node is live");
-            (n.width, n.height, content[&child])
+            // What it reaches past its place takes no room there.
+            let (cw, ch) = content[&child];
+            let past = n.bleed.0 + n.bleed.1;
+            let width = match n.width {
+                Size::Fixed(v) => Size::Fixed((v - past).max(0)),
+                w => w,
+            };
+            (width, n.height, ((cw - past).max(0), ch))
         })
         .collect();
 
@@ -327,7 +335,13 @@ fn place(
         }
     }
     for (&child, rect) in children.iter().zip(rects) {
-        let (frame, clip) = fit(rect, area, inner_clip, scroll.is_some());
+        let past = tree.get(child).map_or((0, 0), |n| n.bleed);
+        let wider = |r: Rect| Rect::new(r.x - past.0, r.y, r.w + past.0 + past.1, r.h);
+        let around = Clip {
+            inner: inner_clip.inner.map(wider),
+            ..inner_clip
+        };
+        let (frame, clip) = fit(wider(rect), wider(area), around, scroll.is_some());
         place(tree, child, frame, clip, content);
     }
     for child in placed {

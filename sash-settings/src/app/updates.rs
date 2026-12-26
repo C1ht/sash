@@ -14,9 +14,8 @@ use super::*;
 use super::jobs::Ask;
 use crate::probe::{AppUpdates, SystemUpdates};
 
-/// The hero's glyph tile (mockup 41: 44) and an app's icon (29).
+/// The hero's glyph tile (mockup 41: 44).
 const TILE: i32 = 44;
-const APP_ICON: i32 = 29;
 
 /// Where Software opens.
 const UPDATES: &str = "updates";
@@ -26,15 +25,11 @@ impl SettingsApp {
         let busy = self.jobs.busy.contains("updates");
         let updates = self.jobs.facts.updates.clone();
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let row = self.ui.add(
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add(
+            &mut self.ui,
             group,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(GROUP_ROW + 34))
-                .padding(insets(0, 16, 0, 16))
-                .spacing(16)
-                .align(Align::Center),
+            rows::row().height(Size::Fixed(HEAD)).spacing(HEAD_GAP),
         );
         let tile = self.ui.add(
             row,
@@ -112,30 +107,18 @@ impl SettingsApp {
 
         if let Some(apps) = apps.filter(|l| !l.is_empty()) {
             self.section(column, "Ready to install", None);
-            let group = self.group(column);
-            for (i, a) in apps.iter().enumerate() {
-                if i > 0 {
-                    self.ui.add(group, hairline());
-                }
-                let row = self.ui.add(group, self.row_node());
+            let group = rows::add_rows(&mut self.ui, column);
+            for a in &apps {
+                let row = rows::add_row(&mut self.ui, group);
                 let icon = self.update_icon(&a.id);
                 self.ui.add(row, icon);
-                let text = self
-                    .ui
-                    .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-                self.ui.add(
-                    text,
-                    Node::label(ClientText::from(a.name.as_str())).text_style(TextStyle::LABEL),
-                );
-                self.ui.add(
-                    text,
-                    Node::label("From Software").level(TextLevel::Secondary),
+                self.pair(
+                    row,
+                    ClientText::from(a.name.as_str()),
+                    Some(("From Software").into()),
                 );
                 if !a.size.is_empty() {
-                    self.ui.add(
-                        row,
-                        Node::label(ClientText::from(a.size.as_str())).level(TextLevel::Secondary),
-                    );
+                    rows::add_value(&mut self.ui, row, ClientText::from(a.size.as_str()));
                 }
                 let update = self.ui.add(
                     row,
@@ -148,23 +131,12 @@ impl SettingsApp {
         }
 
         self.section(column, "The system", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let system = updates.map(|u| u.system).unwrap_or_default();
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(Symbol::Shield))
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Shield);
         let (title, detail) = system_line(&system);
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui
-            .add(text, Node::label(title).text_style(TextStyle::LABEL));
-        self.ui
-            .add(text, Node::label(detail).level(TextLevel::Secondary));
+        self.pair(row, title, Some((detail).into()));
     }
 
     /// An app's icon by its Flatpak id: the installed app's (the shared resolver),
@@ -178,7 +150,7 @@ impl SettingsApp {
                 id,
             ),
         };
-        Node::icon(source).icon_size(APP_ICON)
+        Node::icon(source).icon_size(rows::PICTURE)
     }
 }
 

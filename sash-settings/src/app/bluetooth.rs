@@ -25,11 +25,7 @@ use sash_ui::{
 
 #[allow(unused_imports)]
 use super::*;
-use super::{
-    FocusAfter, Reaction, SettingsApp, Target, hairline,
-    network::{PAGE_ROWS, ROW_GLYPH},
-    space,
-};
+use super::{FocusAfter, Reaction, SettingsApp, Target, network::PAGE_ROWS, space};
 
 /// A device's tile: 28 x 28, radius 8, white 8% (docs/design.md, "Network and
 /// Bluetooth pages").
@@ -162,7 +158,7 @@ impl SettingsApp {
         self.ui.add(
             tile,
             Node::icon(self.symbol(kind_symbol(kind)))
-                .icon_size(ROW_GLYPH)
+                .icon_size(rows::GLYPH)
                 .level(TextLevel::Primary),
         );
     }
@@ -206,7 +202,7 @@ impl SettingsApp {
         let number = self.device_number(&d.id);
         let busy = self.device_busy.as_ref() == Some(&d.id);
         let any_busy = self.device_busy.is_some() || self.pair_busy.is_some();
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.device_tile(row, d.kind);
         let (title, _) = names(d, "");
         let status = if busy {
@@ -250,7 +246,7 @@ impl SettingsApp {
             "Nearby",
             searching.then(|| Text::from("Looking for devices")),
         );
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let pairing = self.pair_busy.clone();
         // What fits below My devices (PAGE_ROWS); the device being paired always shows.
         let room = PAGE_ROWS
@@ -269,7 +265,7 @@ impl SettingsApp {
         for d in &shown {
             let number = self.device_number(&d.id);
             let this = pairing.as_ref() == Some(&d.id);
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.device_tile(row, d.kind);
             let (title, button_name) = names(d, "Pair with");
             let detail = if this {
@@ -281,10 +277,9 @@ impl SettingsApp {
             let busy = pairing.is_some() || self.device_busy.is_some();
             let button = self.plain_button(row, "Pair", button_name, busy);
             self.targets.push((button, Target::Pair(number)));
-            self.ui.add(group, hairline());
         }
-        let row = self.ui.add(group, self.row_node());
-        self.row_glyph(row, Symbol::Search);
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Search);
         self.text_pair(
             row,
             if searching {
@@ -482,28 +477,35 @@ impl SettingsApp {
     pub(super) fn bluetooth_page(&mut self, column: NodeId) {
         if !self.bluetooth_offered {
             self.section(column, "Not available yet", None);
-            let group = self.group(column);
-            self.sentence_row(group, "Bluetooth needs BlueZ.");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Bluetooth needs BlueZ.",
+                self.content_width,
+            );
             return;
         }
         let Some(state) = self.bluetooth.clone() else {
             self.section(column, "Bluetooth", None);
-            let group = self.group(column);
-            self.sentence_row(group, "Reading\u{2026}");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(&mut self.ui, group, "Reading\u{2026}", self.content_width);
             return;
         };
         let Some(state) = state else {
             self.section(column, "Not available", None);
-            let group = self.group(column);
-            self.sentence_row(
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
                 group,
                 "Bluetooth needs BlueZ and a Bluetooth adapter; neither answered.",
+                self.content_width,
             );
             return;
         };
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         let detail: Text = if state.blocked {
             "Turned off by a switch".into()
         } else if !state.powered {
@@ -513,7 +515,7 @@ impl SettingsApp {
         } else {
             "On".into()
         };
-        self.pair(row, "Bluetooth".into(), Some(detail));
+        self.pair(row, "Bluetooth", Some(detail));
         // Not "Bluetooth": the sidebar's page has that name.
         let switch = Node::toggle(state.powered)
             .named("Bluetooth power")
@@ -524,9 +526,14 @@ impl SettingsApp {
             return;
         }
         self.section(column, "My devices", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         if state.devices.is_empty() {
-            self.sentence_row(group, "No paired devices yet. Search for them below.");
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "No paired devices yet. Search for them below.",
+                self.content_width,
+            );
         }
         // What fits (PAGE_ROWS): the switch, Search, Files and one nearby row first.
         let room = PAGE_ROWS - 4;
@@ -535,22 +542,20 @@ impl SettingsApp {
         } else {
             room
         };
-        for (i, d) in state.devices.iter().take(visible).enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        for d in state.devices.iter().take(visible) {
             self.paired_row(group, d);
         }
         let more = state.devices.len().saturating_sub(visible);
         if more > 0 {
-            self.ui.add(group, hairline());
-            self.sentence_row(
+            rows::add_note(
+                &mut self.ui,
                 group,
                 if more == 1 {
                     "1 more paired device is not listed."
                 } else {
                     "More paired devices are not listed."
                 },
+                self.content_width,
             );
         }
         self.nearby_section(column, &state);
@@ -560,8 +565,8 @@ impl SettingsApp {
             self.note_below(column, text);
         }
         self.section(column, "Files", None);
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Receive files from paired devices",

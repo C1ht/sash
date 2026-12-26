@@ -239,6 +239,9 @@ pub struct Container {
     /// place in the tab order like a pressable, is announced as a text field, and draws
     /// no hover, press or focus ring (its caret shows focus).
     pub editable: bool,
+    /// A row of a page (`rows.rs`): a press anywhere in it works its one control
+    /// (`Tree::works`), and it shows that control's hover and press.
+    pub whole: bool,
     pub name: Option<Text>,
     /// A vertical scroll container (`Node::scrolls`): its children are laid out at
     /// their own height and moved by the offset kept under this key, which outlives
@@ -744,6 +747,9 @@ pub struct Node {
     /// above the parent's other children and taking no room in it (a menu under its
     /// control: `Node::at`).
     pub(crate) at: Option<(i32, i32)>,
+    /// Reaches this far past the place its parent gives it, left and right (negative:
+    /// stays this far inside it), without moving what is beside it (`Node::bleed`).
+    pub(crate) bleed: (i32, i32),
     /// What a screen reader is told beyond the kind (`Node::access`).
     pub(crate) access: Option<Box<Access>>,
 }
@@ -789,6 +795,7 @@ impl Node {
             port: None,
             port_clip: None,
             at: None,
+            bleed: (0, 0),
             access: None,
         }
     }
@@ -809,6 +816,7 @@ impl Node {
                 group: false,
                 shows_state: false,
                 editable: false,
+                whole: false,
                 name: None,
                 scroll: None,
             }),
@@ -1357,6 +1365,23 @@ impl Node {
         self
     }
 
+    /// Reaches `left` and `right` past the place its parent gives it, over the parent's
+    /// padding or the room beside it, so its fill and ring stand around content that
+    /// lines up with the page (a row, a bare dropdown at a row's end). Negative: that
+    /// much inside its place.
+    pub fn bleed(mut self, left: i32, right: i32) -> Self {
+        self.bleed = (left, right);
+        self
+    }
+
+    /// A row a press anywhere works (see `Container::whole`).
+    pub fn whole(mut self) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.whole = true;
+        }
+        self
+    }
+
     /// An empty flexible space (pushes what follows to the end of a row or column).
     pub fn spacer() -> Self {
         Self::row().width(Size::Flex(1)).height(Size::Flex(1))
@@ -1696,6 +1721,54 @@ impl Tree {
         self.get(id).is_some_and(Node::is_interactive)
             && !self.is_disabled(id)
             && !self.is_inert(id)
+    }
+
+    /// The control a press anywhere in the row `id` works (`Node::whole`): its only one,
+    /// when that is a switch, a checkbox, a radio button or a dropdown that can be used
+    /// now. A row with a slider, a field, several choices or a button has none: only the
+    /// control itself works there.
+    pub fn works(&self, id: NodeId) -> Option<NodeId> {
+        self.only_control(id).filter(|&c| self.is_focusable(c))
+    }
+
+    fn only_control(&self, id: NodeId) -> Option<NodeId> {
+        if !matches!(&self.get(id)?.kind, Kind::Container(c) if c.whole && !c.pressable) {
+            return None;
+        }
+        let mut only = None;
+        let mut stack = self.get(id)?.children.clone();
+        while let Some(n) = stack.pop() {
+            let Some(node) = self.get(n) else { continue };
+            if node.is_interactive() {
+                if only.replace(n).is_some() {
+                    return None;
+                }
+            } else {
+                stack.extend(&node.children);
+            }
+        }
+        let only = only?;
+        let node = self.get(only)?;
+        let role = node.access.as_ref().and_then(|a| a.role);
+        let one = matches!(node.kind, Kind::Toggle(_))
+            || matches!(
+                role,
+                Some(AccessRole::ComboBox | AccessRole::CheckBox | AccessRole::RadioButton)
+            );
+        one.then_some(only)
+    }
+
+    /// The row that shows the state of the control `id` in its place (`works`).
+    pub fn row_working(&self, id: NodeId) -> Option<NodeId> {
+        let mut next = self.get(id)?.parent;
+        while let Some(p) = next {
+            let node = self.get(p)?;
+            if matches!(&node.kind, Kind::Container(c) if c.whole) {
+                return (self.only_control(p) == Some(id)).then_some(p);
+            }
+            next = node.parent;
+        }
+        None
     }
 
     /// The nearest group container holding `id`.

@@ -32,6 +32,7 @@ pub mod panel;
 pub mod plain;
 pub mod protocols;
 pub mod recent_files;
+pub mod rows;
 pub mod scope;
 pub mod scroll;
 pub mod sidebar;

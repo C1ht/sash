@@ -15,9 +15,9 @@
 
 use std::path::{Path, PathBuf};
 
-use sash_ui::{Node, NodeId, Size, TextLevel};
+use sash_ui::NodeId;
 
-use super::{SettingsApp, Switch, hairline};
+use super::{SettingsApp, Switch, rows};
 
 /// Software's ratings, reviews and screenshots (owner, 2026-12-14): off, Software
 /// fetches and shows nothing, and what it kept is deleted.
@@ -32,7 +32,7 @@ pub(super) const SOFTWARE_ONLINE: Switch = Switch {
 pub(super) const CALCULATOR_ONLINE: Switch = Switch {
     key: "calculator.online",
     title: "Currency rates",
-    detail: "Fetched from ecb.europa.eu once a day. Off: no currencies, nothing is fetched and the kept rates are deleted.",
+    detail: "From ecb.europa.eu, once a day. Off: no currencies, and the kept rates are deleted.",
 };
 
 /// Media covers from the internet (owner, 2026-12-16): off, the lock screen and quick
@@ -131,31 +131,10 @@ impl SettingsApp {
         }
     }
 
-    pub(super) fn fact(
-        &mut self,
-        group: NodeId,
-        first: &mut bool,
-        title: &'static str,
-        value: String,
-    ) {
-        if !*first {
-            self.ui.add(group, hairline());
-        }
-        *first = false;
-        let row = self.ui.add(group, self.row_node());
+    pub(super) fn fact(&mut self, group: NodeId, title: &'static str, value: String) {
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, title, None);
-        self.ui
-            .add(row, Node::label(value).level(TextLevel::Secondary));
-    }
-
-    pub(super) fn note_row(&mut self, group: NodeId, text: &'static str) {
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::label(text)
-                .level(TextLevel::Secondary)
-                .width(Size::Flex(1)),
-        );
+        rows::add_value(&mut self.ui, row, value);
     }
 }
 

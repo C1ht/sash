@@ -123,34 +123,13 @@ impl SettingsApp {
         symbol: Symbol,
         title: &'static str,
         value: Option<String>,
-        opens: Option<Target>,
+        opens: Target,
     ) {
-        let mut node = self.row_node();
-        if opens.is_some() {
-            node = node.pressable(title);
-        }
-        let row = self.ui.add(group, node);
-        if let Some(t) = opens.clone() {
-            self.targets.push((row, t));
-        }
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
+        let row = rows::add(&mut self.ui, group, rows::row().pressable(title));
+        self.targets.push((row, opens));
+        rows::add_glyph(&mut self.ui, row, &self.loader, symbol);
         self.text_pair(row, title, None);
-        if let Some(v) = value {
-            self.ui.add(row, Node::label(v).level(TextLevel::Muted));
-        }
-        if opens.is_some() {
-            self.ui.add(
-                row,
-                Node::icon(self.symbol(Symbol::ChevronRight))
-                    .icon_size(GLYPH)
-                    .level(TextLevel::Secondary),
-            );
-        }
+        rows::add_way(&mut self.ui, row, &self.loader, value.map(Text::from));
     }
 
     /// A read-only row: title, detail and a value.
@@ -162,7 +141,7 @@ impl SettingsApp {
         value: String,
         check: bool,
     ) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, title, Some(detail));
         if check {
             self.ui.add(
@@ -172,8 +151,7 @@ impl SettingsApp {
                     .level(TextLevel::Accent),
             );
         }
-        self.ui
-            .add(row, Node::label(value).level(TextLevel::Secondary));
+        rows::add_value(&mut self.ui, row, value);
     }
 
     pub(super) fn privacy_page(&mut self, column: NodeId) {
@@ -184,9 +162,8 @@ impl SettingsApp {
             return self.permission_page(column, sub);
         }
         self.section(column, "Screen lock", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.choice(group, &LOCK_AFTER);
-        self.ui.add(group, hairline());
         self.status_row(
             group,
             "Lock when the computer goes to sleep",
@@ -196,45 +173,27 @@ impl SettingsApp {
         );
 
         self.section(column, "What apps may use", None);
-        let group = self.group(column);
-        for (i, k) in KINDS.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        let group = rows::add_rows(&mut self.ui, column);
+        for k in &KINDS {
             let value = if !self.allowed(k.key) {
                 Some("Off".to_owned())
             } else {
                 self.grants_of(k.resource)
                     .map(|g| apps(g.iter().filter(|g| g.allowed).count()))
             };
-            self.glyph_row(
-                group,
-                k.symbol,
-                k.title,
-                value,
-                Some(Target::Sub(Some(k.sub))),
-            );
+            self.glyph_row(group, k.symbol, k.title, value, Target::Sub(Some(k.sub)));
         }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(Symbol::Desktop))
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Desktop);
         self.text_pair(
             row,
             "Screen recording",
             Some("The dock shows what is shared, with Stop"),
         );
-        self.ui.add(
-            row,
-            Node::label("Ask every time").level(TextLevel::Secondary),
-        );
+        rows::add_value(&mut self.ui, row, "Ask every time");
 
         self.section(column, "This computer", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let protection = self.jobs.facts.protection;
         let (value, check) = match protection.map(|p| p.encryption) {
             Some(Encryption::On { luks: true }) => ("On (LUKS)", true),
@@ -251,7 +210,6 @@ impl SettingsApp {
             value.into(),
             check,
         );
-        self.ui.add(group, hairline());
         let value = match protection.map(|p| p.firewall) {
             Some(Firewall::Firewalld) => "On (firewalld)",
             Some(Firewall::Ufw) => "On (ufw)",
@@ -270,9 +228,8 @@ impl SettingsApp {
                 Some(Firewall::Firewalld | Firewall::Ufw | Firewall::Nftables)
             ),
         );
-        self.ui.add(group, hairline());
         let remember = self.allowed(RECENT_FILES);
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Remember recently opened files",
@@ -284,8 +241,7 @@ impl SettingsApp {
         );
         self.targets
             .push((id, Target::Act(PageAction::Privacy(Action::Remember))));
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         if self.recent_cleared {
             self.text_pair(
                 row,
@@ -317,14 +273,12 @@ impl SettingsApp {
             self.targets.push((clear, Target::ClearRecent));
         }
         if let Some(text) = self.recent_note {
-            self.ui.add(group, hairline());
-            self.note_row(group, text);
+            rows::add_note(&mut self.ui, group, text, self.content_width);
         }
-        self.ui.add(group, hairline());
         self.emoji_row(group);
 
         self.section(column, "Online information", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let on = ONLINE.iter().filter(|s| self.value(s.key) == "on").count();
         let value = match on {
             0 => "Off".to_owned(),
@@ -343,7 +297,7 @@ impl SettingsApp {
 
     /// What the emoji picker keeps under Recent: Clear, then Undo.
     fn emoji_row(&mut self, group: NodeId) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         let (detail, button, name, action) = if self.own.privacy.emoji_cleared.is_some() {
             (
                 "Cleared. Undo brings them back while this page is open.",
@@ -375,11 +329,8 @@ impl SettingsApp {
     fn online_page(&mut self, column: NodeId) {
         self.sub_header(column, Target::Sub(None), "Online information");
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        for (i, s) in ONLINE.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
+        let group = rows::add_rows(&mut self.ui, column);
+        for s in &ONLINE {
             self.switch(group, s);
         }
     }
@@ -391,8 +342,8 @@ impl SettingsApp {
         };
         self.sub_header(column, Target::Sub(None), k.title);
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             k.switch,
@@ -402,47 +353,46 @@ impl SettingsApp {
         let id = self.ui.add(row, Node::toggle(on).named(k.switch));
         self.targets
             .push((id, Target::Act(PageAction::Privacy(Action::Switch(k.key)))));
-        self.ui.add(column, space(10));
-        self.ui.add(
-            column,
-            Node::label(k.note)
-                .level(TextLevel::Secondary)
-                .width(Size::Flex(1)),
-        );
+        self.note_below(column, k.note);
 
         self.section(column, "Apps that asked", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let grants = self.grants_of(k.resource).cloned();
         self.own.privacy.listed.clear();
         match grants {
-            None if self.jobs.busy.contains("grants") => self.note_row(group, "Reading…"),
-            None => self.note_row(
-                group,
-                "The desktop portal's permission store could not be read.",
-            ),
-            Some(g) if g.is_empty() => self.note_row(group, "No app has asked yet."),
+            None if self.jobs.busy.contains("grants") => {
+                rows::add_note(&mut self.ui, group, "Reading…", self.content_width);
+            }
+            None => {
+                rows::add_note(
+                    &mut self.ui,
+                    group,
+                    "The desktop portal's permission store could not be read.",
+                    self.content_width,
+                );
+            }
+            Some(g) if g.is_empty() => {
+                rows::add_note(
+                    &mut self.ui,
+                    group,
+                    "No app has asked yet.",
+                    self.content_width,
+                );
+            }
             Some(g) => {
                 for (i, grant) in g.iter().enumerate() {
-                    if i > 0 {
-                        self.ui.add(group, hairline());
-                    }
-                    let row = self.ui.add(group, self.row_node());
-                    let text = self
-                        .ui
-                        .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-                    self.ui.add(
-                        text,
-                        Node::label(ClientText::from(grant.app.as_str()))
-                            .text_style(TextStyle::LABEL),
-                    );
-                    self.ui.add(
-                        text,
-                        Node::label(if grant.allowed {
-                            "Allowed"
-                        } else {
-                            "Not allowed"
-                        })
-                        .level(TextLevel::Secondary),
+                    let row = rows::add_row(&mut self.ui, group);
+                    self.pair(
+                        row,
+                        ClientText::from(grant.app.as_str()),
+                        Some(
+                            (if grant.allowed {
+                                "Allowed"
+                            } else {
+                                "Not allowed"
+                            })
+                            .into(),
+                        ),
                     );
                     let open = self.ui.add(row, Node::button("Open in Software"));
                     self.targets
@@ -451,12 +401,7 @@ impl SettingsApp {
                 }
             }
         }
-        self.ui.add(column, space(10));
-        self.ui.add(
-            column,
-            Node::label("Software's app page changes what an app may use.")
-                .level(TextLevel::Secondary),
-        );
+        self.note_below(column, "Software's app page changes what an app may use.");
     }
 
     /// Clear (true) or Undo (false); the page is made again.

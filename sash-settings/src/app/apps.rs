@@ -36,7 +36,7 @@ use sash_ui::{
 
 #[allow(unused_imports)]
 use super::*;
-use super::{SettingsApp, Target, hairline, insets};
+use super::{SettingsApp, Target, insets};
 
 /// A role and the MIME types it is the default for (the first decides the choices).
 pub(super) struct Role {
@@ -475,7 +475,7 @@ impl SettingsApp {
                 self.defaults_section(column, &data);
                 self.installed_section(column, &data);
                 self.section(column, "When you log in", None);
-                let group = self.group(column);
+                let group = rows::add_rows(&mut self.ui, column);
                 let on = self
                     .apps_state
                     .startups
@@ -492,9 +492,7 @@ impl SettingsApp {
             }
         }
         if let Some(note) = self.apps_state.note {
-            self.ui.add(column, super::space(10));
-            self.ui
-                .add(column, Node::label(note).level(TextLevel::Secondary));
+            self.note_below(column, note);
         }
         self.apps_data = Some(data);
     }
@@ -502,20 +500,14 @@ impl SettingsApp {
     /// "Opens by default": a dropdown per role, the apps with their icons.
     fn defaults_section(&mut self, column: NodeId, data: &AppsData) {
         self.section(column, "Opens by default", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         for (r, role) in ROLES.iter().enumerate() {
-            if r > 0 {
-                self.ui.add(group, hairline());
-            }
             let current = self.apps_state.defaults.get(r).copied().flatten();
             let choices = self.choices(data, r);
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, role.title, None);
             if choices.is_empty() {
-                self.ui.add(
-                    row,
-                    Node::label("No installed app").level(TextLevel::Secondary),
-                );
+                rows::add_value(&mut self.ui, row, "No installed app");
                 continue;
             }
             let current_name: Text = current
@@ -548,36 +540,18 @@ impl SettingsApp {
     /// "Installed": the user's Flatpak apps, largest first, the first few; "See all".
     fn installed_section(&mut self, column: NodeId, data: &AppsData) {
         let count = self.apps_state.installed.len();
-        let header = self.ui.add(
-            column,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(21, 0, 10, 0))
-                .spacing(8)
-                .align(sash_ui::Align::Center),
-        );
-        self.ui.add(
-            header,
-            Node::label("Installed").text_style(sash_ui::TextStyle::HEADER),
-        );
-        self.outline(header, "Installed");
         let note = match count {
             0 => "From Flatpak, for you".to_owned(),
             1 => "1 app from Flatpak".to_owned(),
             n => format!("{n} apps from Flatpak, largest first"),
         };
-        self.ui.add(
-            header,
-            Node::label(note)
-                .level(TextLevel::Tertiary)
-                .width(Size::Flex(1)),
-        );
+        let header = self.section(column, "Installed", Some(note.into()));
         if count > INSTALLED_SHOWN {
             let all =
                 controls::add_button(&mut self.ui, header, "See all", controls::Tone::Plain, None);
             self.targets.push((all, Target::Sub(Some(INSTALLED_VIEW))));
         }
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let shown: Vec<InstalledApp> = self
             .apps_state
             .installed
@@ -591,7 +565,8 @@ impl SettingsApp {
     /// Every installed app, INSTALLED_PAGE a page.
     fn installed_view(&mut self, column: NodeId, data: &AppsData) {
         self.sub_header(column, Target::Sub(None), "Installed apps");
-        let group = self.group(column);
+        self.ui.add(column, super::space(21));
+        let group = rows::add_rows(&mut self.ui, column);
         let all = self.apps_state.installed.clone();
         let pages = all.len().div_ceil(INSTALLED_PAGE).max(1);
         let page = self.apps_state.installed_page.min(pages - 1);
@@ -602,8 +577,7 @@ impl SettingsApp {
             .collect();
         self.installed_rows(group, data, &shown);
         if pages > 1 {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             let act = |p: usize| Target::Act(PageAction::Apps(Action::InstalledPage(p)));
             let previous = self.ui.add(
                 row,
@@ -619,54 +593,35 @@ impl SettingsApp {
                     .named("Next installed apps"),
             );
             self.targets.push((next, act((page + 1).min(pages - 1))));
-            self.ui.add(
-                row,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, format!("Page {} of {}", page + 1, pages));
         }
     }
 
     /// A row per app: its icon, its name, its size, Uninstall (or "Uninstalling…").
     fn installed_rows(&mut self, group: NodeId, data: &AppsData, shown: &[InstalledApp]) {
         if shown.is_empty() {
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("Apps you install with Software show here.")
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Apps you install with Software show here.",
+                self.content_width,
             );
             return;
         }
-        for (n, app) in shown.iter().enumerate() {
-            if n > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+        for app in shown {
+            let row = rows::add_row(&mut self.ui, group);
             let icon = match app.index {
                 Some(i) => self.app_icon(&data.apps, i),
                 // No desktop entry: its Flatpak id as an icon name (Flatpak's exported
                 // icons), else the generic icon.
                 None => sash_ui::icon::window_icon(&self.loader, &data.apps, &app.id),
             };
-            self.ui
-                .add(row, Node::icon(icon).icon_size(controls::ITEM_ICON));
+            rows::add_picture(&mut self.ui, row, icon);
             let name = app_name(data, app);
-            self.ui.add(
-                row,
-                Node::label(Text::Client(name.clone()))
-                    .text_style(sash_ui::TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
-            self.ui.add(
-                row,
-                Node::label(crate::sources::size(app.bytes)).level(TextLevel::Muted),
-            );
+            self.pair(row, Text::Client(name.clone()), None);
+            rows::add_value(&mut self.ui, row, crate::sources::size(app.bytes));
             if self.apps_state.removing.contains(&app.id) {
-                self.ui.add(
-                    row,
-                    Node::label("Uninstalling\u{2026}").level(TextLevel::Secondary),
-                );
+                rows::add_value(&mut self.ui, row, "Uninstalling\u{2026}");
             } else if data.uninstaller.is_some() {
                 let button = self.ui.add(
                     row,
@@ -721,15 +676,8 @@ impl SettingsApp {
 
     fn startup_section(&mut self, column: NodeId, data: &AppsData) {
         self.section(column, "Startup apps", None);
-        let group = self.group(column);
-        let mut first = true;
-        let mut next_row = |app: &mut Self| {
-            if !first {
-                app.ui.add(group, hairline());
-            }
-            first = false;
-            app.ui.add(group, app.row_node())
-        };
+        let group = rows::add_rows(&mut self.ui, column);
+        let next_row = |app: &mut Self| rows::add_row(&mut app.ui, group);
         if self.apps_state.removed.is_some() {
             let row = next_row(self);
             self.text_pair(row, "Startup app removed", None);
@@ -760,12 +708,7 @@ impl SettingsApp {
             .take(STARTUPS_PAGE);
         for (i, (name, enabled, own)) in shown {
             let row = next_row(self);
-            self.ui.add(
-                row,
-                Node::label(Text::Client(name.clone()))
-                    .text_style(sash_ui::TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
+            self.pair(row, Text::Client(name.clone()), None);
             if own {
                 let remove = self.ui.add(
                     row,
@@ -797,10 +740,7 @@ impl SettingsApp {
             );
             self.targets
                 .push((next, Target::StartupPage((page + 1).min(pages - 1))));
-            self.ui.add(
-                row,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, format!("Page {} of {}", page + 1, pages));
         }
         if self.apps_state.startups.is_empty() && self.apps_state.removed.is_none() {
             let row = next_row(self);
@@ -846,19 +786,13 @@ impl SettingsApp {
             .take(FOUND)
             .collect();
         if found.is_empty() {
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("No app matches.")
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
+            rows::add_note(&mut self.ui, group, "No app matches.", self.content_width);
             return;
         }
         let list = self.ui.add(
             group,
             Node::row()
-                .padding(insets(0, 16, 13, 16))
+                .padding(insets(0, 0, 13, 0))
                 .spacing(8)
                 .group()
                 .named("Apps found"),

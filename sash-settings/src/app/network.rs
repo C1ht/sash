@@ -23,17 +23,15 @@ use sash_shell::system::{
 };
 use sash_text::ClientText;
 use sash_ui::{
-    Node, NodeId, Size, Text, TextLevel, TextStyle,
+    Node, NodeId, Size, Text, TextLevel,
     controls::{self, MenuItem, Tone},
     icon::Symbol,
 };
 
 #[allow(unused_imports)]
 use super::*;
-use super::{FocusAfter, Reaction, SettingsApp, Target, hairline, overlay::PendingMenu, space};
+use super::{FocusAfter, Reaction, SettingsApp, Target, overlay::PendingMenu, space};
 
-/// A row's glyph and a lock (docs/design.md, "Network and Bluetooth pages").
-pub(super) const ROW_GLYPH: i32 = 17;
 /// The sub-pages: the network in use, and adding a VPN.
 pub(super) const DETAILS: u16 = 1;
 pub(super) const ADD_VPN: u16 = 2;
@@ -201,67 +199,6 @@ impl SettingsApp {
         self.wifi.as_ref()?.as_ref()
     }
 
-    /// A glyph at the start of a row (17, secondary).
-    pub(super) fn row_glyph(&mut self, row: NodeId, symbol: Symbol) {
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(symbol))
-                .icon_size(ROW_GLYPH)
-                .level(TextLevel::Secondary),
-        );
-    }
-
-    /// A row's title (13/500) and a detail (13/400 secondary) of any text.
-    pub(super) fn pair(&mut self, row: NodeId, title: Text, detail: Option<Text>) {
-        if let Text::Own(t) = &title {
-            let t = t.clone();
-            self.outline(row, &t);
-        }
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui
-            .add(text, Node::label(title).text_style(TextStyle::LABEL));
-        if let Some(detail) = detail {
-            self.ui
-                .add(text, Node::label(detail).level(TextLevel::Secondary));
-        }
-    }
-
-    /// A value at the right of a row (13 secondary).
-    pub(super) fn right_value(&mut self, row: NodeId, value: impl Into<Text>) {
-        self.ui
-            .add(row, Node::label(value).level(TextLevel::Secondary));
-    }
-
-    /// A chevron right at the end of a row that opens something.
-    pub(super) fn chevron(&mut self, row: NodeId) {
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(Symbol::ChevronRight))
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
-    }
-
-    /// A note under a card (13 secondary, 10 below it).
-    pub(super) fn note_below(&mut self, column: NodeId, text: &'static str) {
-        self.ui.add(column, space(10));
-        self.ui
-            .add(column, Node::label(text).level(TextLevel::Secondary));
-    }
-
-    /// A row holding only a sentence.
-    pub(super) fn sentence_row(&mut self, group: NodeId, text: &'static str) {
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::label(text)
-                .level(TextLevel::Secondary)
-                .width(Size::Flex(1)),
-        );
-    }
-
     /// A More button ("…") whose menu opens under it while `open` (the menu's items and
     /// what each does).
     pub(super) fn more_button(
@@ -297,15 +234,13 @@ impl SettingsApp {
 
     /// The address rows under a connection.
     pub(super) fn address_rows(&mut self, group: NodeId, address: &Ipv4) {
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "IP address", None);
-        self.right_value(row, address.address.to_string());
+        rows::add_value(&mut self.ui, row, address.address.to_string());
         if let Some(gateway) = address.gateway {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Router", None);
-            self.right_value(row, gateway.to_string());
+            rows::add_value(&mut self.ui, row, gateway.to_string());
         }
     }
 
@@ -546,22 +481,29 @@ impl SettingsApp {
         }
         if !self.wifi_offered {
             self.section(column, "Not available yet", None);
-            let group = self.group(column);
-            self.sentence_row(group, "Networks need NetworkManager and a login name.");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Networks need NetworkManager and a login name.",
+                self.content_width,
+            );
             return;
         }
         let Some(state) = self.wifi.clone() else {
             self.section(column, "Wi-Fi", None);
-            let group = self.group(column);
-            self.sentence_row(group, "Reading\u{2026}");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(&mut self.ui, group, "Reading\u{2026}", self.content_width);
             return;
         };
         let Some(state) = state else {
             self.section(column, "Not available", None);
-            let group = self.group(column);
-            self.sentence_row(
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
                 group,
                 "Networks need NetworkManager and a network device; neither answered.",
+                self.content_width,
             );
             return;
         };
@@ -602,8 +544,8 @@ impl SettingsApp {
     /// Wi-Fi: the switch, the network in use (Details), the other networks and joining
     /// a hidden one.
     fn wifi_group(&mut self, column: NodeId, state: &WifiState) {
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         let status = if !state.hardware {
             Some("Turned off by a hardware switch")
         } else if state.hotspot.link != Link::Disconnected {
@@ -624,19 +566,18 @@ impl SettingsApp {
         }
         let shown = self.shown_networks(state);
         if let Some((_, n)) = shown.iter().find(|(_, n)| n.active).cloned() {
-            self.ui.add(group, hairline());
             let name = Text::Client(n.name.clone());
-            let row = self.ui.add(
+            let row = rows::add(
+                &mut self.ui,
                 group,
-                self.row_node()
-                    .pressable(Text::Client(n.name.prefixed("Details of"))),
+                rows::row().pressable(Text::Client(n.name.prefixed("Details of"))),
             );
             self.targets.push((row, Target::Sub(Some(DETAILS))));
             // The network in use: its glyph in the accent (a selection mark).
             self.ui.add(
                 row,
                 Node::icon(self.symbol(Symbol::Wifi))
-                    .icon_size(ROW_GLYPH)
+                    .icon_size(rows::GLYPH)
                     .level(TextLevel::Accent),
             );
             let detail = match (state.link, state.bitrate) {
@@ -647,11 +588,10 @@ impl SettingsApp {
             if n.security != Security::Open {
                 self.lock_glyph(row);
             }
-            self.right_value(row, "Details");
-            self.chevron(row);
+            rows::add_way(&mut self.ui, row, &self.loader, Some("Details".into()));
         }
         self.section(column, "Other networks", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let others: Vec<(usize, Network)> = shown.into_iter().filter(|(_, n)| !n.active).collect();
         // What fits: the rows below this list are counted first (the switch and the
         // network in use, Join a hidden network, Ethernet, the VPNs, Add a VPN, the
@@ -662,32 +602,36 @@ impl SettingsApp {
         let hidden = others.len().saturating_sub(visible);
         for (number, n) in others.iter().take(visible) {
             self.network_row(group, *number, n);
-            self.ui.add(group, hairline());
         }
         if others.is_empty() {
-            self.sentence_row(group, "No other networks found.");
-            self.ui.add(group, hairline());
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "No other networks found.",
+                self.content_width,
+            );
         }
         if hidden > 0 {
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
+            let row = rows::add_row(&mut self.ui, group);
+            rows::add_value(
+                &mut self.ui,
                 row,
-                Node::label(if hidden == 1 {
+                if hidden == 1 {
                     "1 weaker network is not listed.".to_owned()
                 } else {
                     format!("{hidden} weaker networks are not listed.")
-                })
-                .level(TextLevel::Secondary),
+                },
             );
-            self.ui.add(group, hairline());
         }
-        let row = self
-            .ui
-            .add(group, self.row_node().pressable("Join a hidden network"));
+        let row = rows::add(
+            &mut self.ui,
+            group,
+            rows::row().pressable("Join a hidden network"),
+        );
         self.targets
             .push((row, Target::Act(PageAction::Network(Action::Hidden(true)))));
         self.text_pair(row, "Join a hidden network", None);
-        self.chevron(row);
+        rows::add_way(&mut self.ui, row, &self.loader, None);
         if let Some(text) = self.wifi_note
             && self.asking.is_none()
             && !self.own.network.hidden
@@ -710,14 +654,15 @@ impl SettingsApp {
     fn network_row(&mut self, group: NodeId, number: usize, n: &Network) {
         let joining = self.joining.as_ref() == Some(&n.ssid);
         let unsupported = n.security == Security::Unsupported;
-        let row = self.ui.add(
+        let row = rows::add(
+            &mut self.ui,
             group,
-            self.row_node()
+            rows::row()
                 .pressable(Text::Client(n.name.prefixed("Connect to")))
                 .disabled(unsupported || self.joining.is_some()),
         );
         self.targets.push((row, Target::Connect(number)));
-        self.row_glyph(row, Symbol::Wifi);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Wifi);
         let detail = if joining {
             Some("Connecting\u{2026}")
         } else if unsupported {
@@ -730,7 +675,7 @@ impl SettingsApp {
             None
         };
         self.pair(row, Text::Client(n.name.clone()), detail.map(Text::from));
-        self.right_value(row, strength_word(n.strength));
+        rows::add_value(&mut self.ui, row, strength_word(n.strength));
         if n.security != Security::Open {
             self.lock_glyph(row);
         }
@@ -754,10 +699,10 @@ impl SettingsApp {
     /// "Add a VPN".
     fn wired_and_vpn(&mut self, column: NodeId, state: &WifiState) {
         self.section(column, "Wired and VPN", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         if let Some(wired) = &state.wired {
-            let row = self.ui.add(group, self.row_node());
-            self.row_glyph(row, Symbol::Network);
+            let row = rows::add_row(&mut self.ui, group);
+            rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Network);
             let address = wired
                 .address
                 .as_ref()
@@ -765,11 +710,12 @@ impl SettingsApp {
                 .map(|a| Text::from(a.address.to_string()));
             self.text_pair(row, "Ethernet", None);
             if let Some(a) = address {
-                self.right_value(row, a);
+                rows::add_value(&mut self.ui, row, a);
                 self.ui
                     .add(row, Node::label("\u{b7}").level(TextLevel::Tertiary));
             }
-            self.right_value(
+            rows::add_value(
+                &mut self.ui,
                 row,
                 if wired.plugged || wired.link == Link::Connected {
                     link_word(wired.link)
@@ -777,12 +723,11 @@ impl SettingsApp {
                     "Not plugged in"
                 },
             );
-            self.ui.add(group, hairline());
         }
         let busy = self.own.network.vpn_busy.clone();
         for (i, vpn) in state.vpns.iter().enumerate() {
-            let row = self.ui.add(group, self.row_node());
-            self.row_glyph(row, Symbol::Privacy);
+            let row = rows::add_row(&mut self.ui, group);
+            rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Privacy);
             let detail = if vpn.needs_secret {
                 format!("{}, needs a password: not supported yet", vpn.kind.word())
             } else if busy.as_ref() == Some(&vpn.id) || vpn.link == Link::Connecting {
@@ -799,13 +744,12 @@ impl SettingsApp {
             );
             self.targets
                 .push((id, Target::Act(PageAction::Network(Action::Vpn(i)))));
-            self.ui.add(group, hairline());
         }
-        let row = self.ui.add(group, self.row_node().pressable("Add a VPN"));
+        let row = rows::add(&mut self.ui, group, rows::row().pressable("Add a VPN"));
         self.targets.push((row, Target::Sub(Some(ADD_VPN))));
-        self.row_glyph(row, Symbol::Plus);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Plus);
         self.text_pair(row, "Add a VPN", None);
-        self.chevron(row);
+        rows::add_way(&mut self.ui, row, &self.loader, None);
         if let Some(text) = self.own.network.vpn_note {
             self.note_below(column, text);
         }
@@ -814,11 +758,11 @@ impl SettingsApp {
     /// "Sharing": the hotspot (its name and password while it runs) and the proxy.
     fn sharing(&mut self, column: NodeId, state: &WifiState) {
         self.section(column, "Sharing", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let spot = &state.hotspot;
         let running = spot.link != Link::Disconnected;
-        let row = self.ui.add(group, self.row_node());
-        self.row_glyph(row, Symbol::Wifi);
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Wifi);
         let detail: Text = match spot.support {
             HotspotSupport::Ready if self.own.network.hotspot_busy => "Working\u{2026}".into(),
             // Running: the name and the password to join it with (hidden until asked).
@@ -843,7 +787,7 @@ impl SettingsApp {
             HotspotSupport::Ready => "Share this connection with other devices".into(),
             s => hotspot_reason(s).into(),
         };
-        self.pair(row, "Hotspot".into(), Some(detail));
+        self.pair(row, "Hotspot", Some(detail));
         if running && spot.password.is_some() {
             let shown = self.own.network.show_hotspot_password;
             let reveal = self.ui.add(
@@ -867,10 +811,9 @@ impl SettingsApp {
         );
         self.targets
             .push((id, Target::Act(PageAction::Network(Action::Hotspot))));
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Proxy", Some(PROXY_NOTE));
-        self.ui.add(row, Node::label("Off").level(TextLevel::Muted));
+        rows::add_value(&mut self.ui, row, "Off");
         if let Some(text) = self.own.network.hotspot_note {
             self.note_below(column, text);
         }
@@ -886,15 +829,21 @@ impl SettingsApp {
             .as_ref()
             .map_or(Text::from("Wi-Fi"), |n| Text::Client(n.name.clone()));
         self.sub_header(column, Target::Sub(None), title);
+        self.ui.add(column, space(21));
         let (Some(state), Some(n)) = (state, active) else {
-            let group = self.group(column);
-            self.sentence_row(group, "Not connected to a Wi-Fi network.");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Not connected to a Wi-Fi network.",
+                self.content_width,
+            );
             return;
         };
         // Its number (Forget acts on it).
         let shown = self.shown_networks(&state);
         let number = shown.iter().find(|(_, x)| x.active).map(|(k, _)| *k);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let rows: [(&'static str, String); 3] = [
             ("Signal", strength_word(n.strength).to_owned()),
             (
@@ -913,20 +862,17 @@ impl SettingsApp {
                     .map_or("Unknown".to_owned(), |r| format!("{r} Mb/s")),
             ),
         ];
-        for (i, (title, value)) in rows.into_iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+        for (title, value) in rows {
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, title, None);
-            self.right_value(row, value);
+            rows::add_value(&mut self.ui, row, value);
         }
         if let Some(address) = &state.address {
             self.address_rows(group, address);
         }
         self.ui.add(column, space(21));
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "This network",
@@ -961,36 +907,35 @@ impl SettingsApp {
             "WireGuard",
             Some("Files ending in .conf in Downloads and your home folder".into()),
         );
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let files = self.own.network.files.clone();
         if files.is_empty() {
-            self.sentence_row(
+            rows::add_note(
+                &mut self.ui,
                 group,
                 "No .conf files found. Save the file from your VPN provider in Downloads.",
+                self.content_width,
             );
         }
         for (i, f) in files.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(
+            let row = rows::add(
+                &mut self.ui,
                 group,
-                self.row_node()
-                    .pressable(Text::Client(f.name.prefixed("Add from"))),
+                rows::row().pressable(Text::Client(f.name.prefixed("Add from"))),
             );
             self.targets
                 .push((row, Target::Act(PageAction::Network(Action::PickFile(i)))));
-            self.row_glyph(row, Symbol::FileText);
+            rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::FileText);
             self.pair(row, Text::Client(f.name.clone()), Some(f.place.into()));
-            self.chevron(row);
+            rows::add_way(&mut self.ui, row, &self.loader, None);
         }
         if let Some(text) = self.own.network.import_note {
             self.note_below(column, text);
         }
         self.section(column, "Other VPNs", None);
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
-        self.row_glyph(row, Symbol::Privacy);
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Privacy);
         self.text_pair(
             row,
             "OpenVPN, Cisco and others",

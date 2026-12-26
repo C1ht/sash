@@ -5,7 +5,7 @@
 //! the menus.
 
 use sash_ui::{
-    Text, Ui,
+    Text, Ui, rows,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
     window_bar::{self, Bar, Built, Button, HEIGHT as BAR, Thing},
@@ -55,7 +55,7 @@ const GROUP_GAP: i32 = 13;
 /// An entry's height: padding, the sum at 13 and the result at 17 (line 1.3), 2 apart.
 const ENTRY: i32 = 2 * ENTRY_PADDING + 17 + 2 + 23;
 /// A group's header: 8 above, a line of 13 (1.3), 2 below.
-const GROUP_HEAD: i32 = 8 + 17 + 2;
+const GROUP_HEAD: i32 = rows::SECTION;
 const CONVERT_TOP: i32 = 13;
 const ROW: i32 = 55;
 const ROW_RADIUS: f32 = 13.0;
@@ -696,19 +696,12 @@ impl CalcApp {
 
     /// The name of a group of entries ("Today").
     fn group_head(&mut self, list: NodeId, when: When) {
-        let h = self.ui.add(
-            list,
+        let around =
             Node::row()
                 .width(Size::Flex(1))
-                .height(Size::Fixed(GROUP_HEAD))
-                .padding(insets(8, 8, 2, 8)),
-        );
-        self.ui.add(
-            h,
-            Node::label(when.label())
-                .text_style(dm(13.0, 600))
-                .level(TextLevel::Tertiary),
-        );
+                .padding(insets(0, ENTRY_PADDING, 0, ENTRY_PADDING));
+        let around = self.ui.add(list, around);
+        rows::add_heading(&mut self.ui, around, when.label(), None);
     }
 
     // ---- Convert -------------------------------------------------------------------

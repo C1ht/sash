@@ -122,18 +122,19 @@ impl SettingsApp {
         let count = self.own.storage.map.home().cloned();
         let counted = count.as_ref().is_some_and(|c| c.done);
         self.ui.add(column, space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let Some(u) = usage else {
             let text = if self.jobs.busy.contains("usage") {
                 "Reading the drives…"
             } else {
                 "The drives could not be read."
             };
-            self.note_row(group, text);
+            rows::add_note(&mut self.ui, group, text, self.content_width);
             return;
         };
         // The hero: used of total, free, the bar.
-        let hero = self.ui.add(
+        let hero = rows::add(
+            &mut self.ui,
             group,
             Node::column()
                 .width(Size::Flex(1))
@@ -174,12 +175,9 @@ impl SettingsApp {
         // The key.
         let note = (!counted && self.maps_offered()).then(|| "Still counting".into());
         self.section(column, "What is using it", note);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         for (i, (title, accent)) in PIECES.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.ui.add(
                 row,
                 Node::stack()
@@ -190,53 +188,36 @@ impl SettingsApp {
             );
             self.text_pair(row, *title, None);
             let bytes = sizes.map_or_else(String::new, |s| size(s[i]));
-            self.ui
-                .add(row, Node::label(bytes).level(TextLevel::Secondary));
+            rows::add_value(&mut self.ui, row, bytes);
         }
 
         // The map of this disk (design 42: a card of its own).
         if self.maps_offered() {
             self.ui.add(column, space(13));
-            let group = self.group(column);
-            let row = self.ui.add(
+            let group = rows::add_rows(&mut self.ui, column);
+            let row = rows::add(
+                &mut self.ui,
                 group,
-                self.row_node()
+                rows::row()
                     .pressable("Disk Map")
                     .description("A map of every folder and file on this disk"),
             );
             self.targets.push((row, Target::Sub(Some(1))));
             self.outline(row, "Disk Map");
-            self.ui.add(
-                row,
-                Node::icon(self.symbol(Symbol::Apps))
-                    .icon_size(17)
-                    .level(TextLevel::Secondary),
-            );
+            rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Apps);
             self.text_pair(
                 row,
                 "Disk Map",
                 Some("A map of every folder and file on this disk"),
             );
-            self.ui
-                .add(row, Node::label("Open").level(TextLevel::Secondary));
-            self.ui.add(
-                row,
-                Node::icon(self.symbol(Symbol::ChevronRight))
-                    .icon_size(13)
-                    .level(TextLevel::Secondary),
-            );
+            rows::add_way(&mut self.ui, row, &self.loader, Some("Open".into()));
         }
 
         // Free up space.
         self.section(column, "Free up space", None);
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
-        self.ui.add(
-            row,
-            Node::icon(self.symbol(Symbol::Trash))
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
+        rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Trash);
         self.outline(row, "Trash");
         let items = match u.trash_items {
             _ if read.is_none() => String::new(),
@@ -244,19 +225,10 @@ impl SettingsApp {
             1 => "1 item".to_owned(),
             n => format!("{n} items"),
         };
-        let text = self
-            .ui
-            .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-        self.ui
-            .add(text, Node::label("Trash").text_style(TextStyle::LABEL));
-        self.ui
-            .add(text, Node::label(items).level(TextLevel::Secondary));
+        self.pair(row, "Trash", Some((items).into()));
         // Its size is known once all is counted.
         let trash = count.filter(|c| c.done).map(|c| size(c.trash));
-        self.ui.add(
-            row,
-            Node::label(trash.unwrap_or_default()).level(TextLevel::Secondary),
-        );
+        rows::add_value(&mut self.ui, row, trash.unwrap_or_default());
         let busy = self.jobs.busy.contains("trash");
         let empty = self.ui.add(
             row,
@@ -267,51 +239,43 @@ impl SettingsApp {
         self.targets
             .push((empty, Target::Act(PageAction::Storage(Action::Ask(true)))));
         if self.jobs.facts.emptied == Some(false) {
-            self.ui.add(group, hairline());
-            self.note_row(group, "Some files in the Trash could not be deleted.");
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Some files in the Trash could not be deleted.",
+                self.content_width,
+            );
         }
 
         // Other drives.
         if !u.drives.is_empty() {
             self.section(column, "Other drives", None);
-            let group = self.group(column);
+            let group = rows::add_rows(&mut self.ui, column);
             for (i, d) in u.drives.iter().enumerate() {
-                if i > 0 {
-                    self.ui.add(group, hairline());
-                }
                 // Each drive has its own map.
                 let maps = self.maps_offered() && d.point.is_absolute();
-                let mut node = self.row_node();
+                let mut node = rows::row();
                 if maps {
                     node = node.pressable(Text::Client(
                         ClientText::from(d.name.as_str()).prefixed("Disk Map of"),
                     ));
                 }
-                let row = self.ui.add(group, node);
+                let row = rows::add(&mut self.ui, group, node);
                 if maps {
                     self.targets.push((row, Target::Sub(Some(2 + i as u16))));
                 }
-                self.ui.add(
+                rows::add_glyph(&mut self.ui, row, &self.loader, Symbol::Storage);
+                self.pair(
                     row,
-                    Node::icon(self.symbol(Symbol::Storage))
-                        .icon_size(GLYPH)
-                        .level(TextLevel::Secondary),
-                );
-                let text = self
-                    .ui
-                    .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-                self.ui.add(
-                    text,
-                    Node::label(ClientText::from(d.name.as_str())).text_style(TextStyle::LABEL),
-                );
-                self.ui.add(
-                    text,
-                    Node::label(if d.removable {
-                        "Plugged in"
-                    } else {
-                        "Built in"
-                    })
-                    .level(TextLevel::Secondary),
+                    ClientText::from(d.name.as_str()),
+                    Some(
+                        (if d.removable {
+                            "Plugged in"
+                        } else {
+                            "Built in"
+                        })
+                        .into(),
+                    ),
                 );
                 let used = d.total.saturating_sub(d.free);
                 let accent = self.theme.tokens.accent;
@@ -322,10 +286,10 @@ impl SettingsApp {
                     Some(MINI_BAR),
                     MINI_BAR_HIGH,
                 );
-                self.ui.add(
+                rows::add_value(
+                    &mut self.ui,
                     row,
-                    Node::label(format!("{} of {}", size(used), size(d.total)))
-                        .level(TextLevel::Secondary),
+                    format!("{} of {}", size(used), size(d.total)),
                 );
                 if maps {
                     self.ui.add(

@@ -56,13 +56,12 @@ impl SettingsApp {
     pub(super) fn sound_page(&mut self, column: NodeId) {
         if !self.sound {
             self.section(column, "Not available yet", None);
-            let group = self.group(column);
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("Sound needs WirePlumber's wpctl, which is not installed.")
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "Sound needs WirePlumber's wpctl, which is not installed.",
+                self.content_width,
             );
             return;
         }
@@ -71,15 +70,11 @@ impl SettingsApp {
             (Device::Input, "Input", "No microphone found."),
         ] {
             self.section(column, title, None);
-            let group = self.group(column);
-            if self.device_picker(group, device) {
-                self.ui.add(group, hairline());
-            }
+            let group = rows::add_rows(&mut self.ui, column);
+            self.device_picker(group, device);
             let level = match self.audio {
                 None => {
-                    let row = self.ui.add(group, self.row_node());
-                    self.ui
-                        .add(row, Node::label("Reading…").level(TextLevel::Secondary));
+                    rows::add_note(&mut self.ui, group, "Reading…", self.content_width);
                     continue;
                 }
                 Some((o, i)) => match device {
@@ -88,16 +83,14 @@ impl SettingsApp {
                 },
             };
             let Some(level) = level else {
-                let row = self.ui.add(group, self.row_node());
-                self.ui
-                    .add(row, Node::label(missing).level(TextLevel::Secondary));
+                rows::add_note(&mut self.ui, group, missing, self.content_width);
                 continue;
             };
             let (title, volume_name, mute_name) = match device {
                 Device::Output => ("Volume", "Output volume", "Mute output"),
                 Device::Input => ("Input volume", "Input volume", "Mute microphone"),
             };
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, title, None);
             let stop = audio::stop(level.percent);
             let (slider, label) = controls::add_slider_value(
@@ -110,8 +103,7 @@ impl SettingsApp {
             );
             self.targets.push((slider, Target::Level(device)));
             self.level_nodes.insert(device, (slider, label));
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Mute", None);
             let id = self.ui.add(row, Node::toggle(level.muted).named(mute_name));
             self.targets.push((id, Target::Mute(device)));
@@ -119,14 +111,14 @@ impl SettingsApp {
         self.apps_volume(column);
     }
 
-    /// The output or input chooser (when PipeWire lists any device); true if drawn.
+    /// The output or input chooser (when PipeWire lists any device).
     /// Device names are client text.
-    pub(super) fn device_picker(&mut self, group: NodeId, device: Device) -> bool {
+    pub(super) fn device_picker(&mut self, group: NodeId, device: Device) {
         let Some(list) = self.endpoints.as_ref().map(|e| e.of(device).to_vec()) else {
-            return false;
+            return;
         };
         if list.is_empty() {
-            return false;
+            return;
         }
         let (key, title) = match device {
             Device::Output => ("sound.output", "Play sound through"),
@@ -147,7 +139,6 @@ impl SettingsApp {
             })
             .collect();
         self.dropdown_row(group, key, title, None, current, options);
-        true
     }
 
     /// A new list of outputs and inputs (from the system thread; tests call it).
@@ -216,27 +207,25 @@ impl SettingsApp {
             "Apps",
             Some("The same list the volume arrow opens in quick settings".into()),
         );
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         if streams.is_empty() {
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("No app is playing sound.").level(TextLevel::Secondary),
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "No app is playing sound.",
+                self.content_width,
             );
             return;
         }
-        for (n, stream) in streams.iter().enumerate() {
-            if n > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+        for stream in &streams {
+            let row = rows::add_row(&mut self.ui, group);
             let icon = self
                 .stream_icon(stream)
                 .unwrap_or_else(|| self.symbol(Symbol::App));
             let muted = stream.level.is_some_and(|l| l.muted);
             let mut plate = Node::stack()
-                .width(Size::Fixed(controls::ITEM_ICON))
-                .height(Size::Fixed(controls::ITEM_ICON))
+                .width(Size::Fixed(rows::PICTURE))
+                .height(Size::Fixed(rows::PICTURE))
                 .align(Align::Center);
             if stream.level.is_some() {
                 plate = plate
@@ -249,7 +238,7 @@ impl SettingsApp {
             }
             let plate = self.ui.add(row, plate);
             self.ui
-                .add(plate, Node::icon(icon).icon_size(controls::ITEM_ICON));
+                .add(plate, Node::icon(icon).icon_size(rows::PICTURE));
             if stream.level.is_some() {
                 self.targets.push((plate, Target::StreamMute(stream.id)));
             }
@@ -265,10 +254,7 @@ impl SettingsApp {
                     .width(Size::Flex(1)),
             );
             let Some(level) = stream.level else {
-                self.ui.add(
-                    row,
-                    Node::label("Volume not known").level(TextLevel::Secondary),
-                );
+                rows::add_value(&mut self.ui, row, "Volume not known");
                 continue;
             };
             let stop = audio::stop(level.percent);

@@ -117,18 +117,15 @@ impl SettingsApp {
         }
         // Effects and type.
         self.section(column, "Effects and type", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let glass = Switch {
             key: "effects.glass",
             title: "Glass effect",
             detail: "Blur behind the dock, launcher and sidebars",
         };
         self.switch(group, &glass);
-        self.ui.add(group, hairline());
         self.choice(group, &BLUR);
-        self.ui.add(group, hairline());
         self.choice(group, &TRANSPARENCY);
-        self.ui.add(group, hairline());
         let theme_name = self.value("icon_theme").to_owned();
         let current: Text = if theme_name.is_empty() {
             "System (Adwaita)".into()
@@ -144,14 +141,12 @@ impl SettingsApp {
                 .map(|t| (t.clone(), ClientText::from(t.as_str()).into())),
         );
         self.picker(group, "icon_theme", "Icon theme", None, current, options);
-        self.ui.add(group, hairline());
         // The interface font: DM Sans (the only family: no choice to make) and its
         // size as a dropdown (the mockup's two dropdowns; owner kept the one font).
         let size = self.value("font.size").parse::<u32>().unwrap_or(13);
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Interface font", None);
-        self.ui
-            .add(row, Node::label("DM Sans").level(TextLevel::Secondary));
+        rows::add_value(&mut self.ui, row, "DM Sans");
         let items = FONT_SIZES
             .iter()
             .map(|s| MenuItem::new(format!("{s} px")).chosen(*s == size))
@@ -201,25 +196,7 @@ impl SettingsApp {
         } else {
             name_of(&chosen).into()
         };
-        let header = self.ui.add(
-            column,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(21, 0, 10, 0))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        self.ui.add(
-            header,
-            Node::label("Wallpaper").text_style(TextStyle::HEADER),
-        );
-        self.outline(header, "Wallpaper");
-        self.ui.add(
-            header,
-            Node::label(note)
-                .level(TextLevel::Tertiary)
-                .width(Size::Flex(1)),
-        );
+        let header = self.section(column, "Wallpaper", Some(note));
         let add = controls::add_button(
             &mut self.ui,
             header,
@@ -230,17 +207,12 @@ impl SettingsApp {
         self.targets
             .push((add, Target::Act(PageAction::Appearance(Action::Add))));
         if let Some(text) = self.own.appearance.note.clone() {
-            self.ui.add(
-                column,
-                Node::label(text)
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
+            rows::add_words(&mut self.ui, column, text, self.content_width);
             self.ui.add(column, space(10));
         }
         if self.own.appearance.removed.is_some() {
-            let group = self.group(column);
-            let row = self.ui.add(group, self.row_node());
+            let group = rows::add_rows(&mut self.ui, column);
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Picture removed from the row", None);
             let undo = self
                 .ui
@@ -353,24 +325,20 @@ impl SettingsApp {
         let page_target = Target::LockGallery;
         self.sub_header(column, page_target(None), "Choose a wallpaper");
         self.ui.add(column, space(2));
-        self.ui.add(
+        rows::add_words(
+            &mut self.ui,
             column,
-            Node::label(
-                "Pictures in your Pictures and Downloads folders, newest first, then the system's.",
-            )
-            .level(TextLevel::Secondary),
+            "Pictures in your Pictures and Downloads folders, newest first, then the system's.",
+            self.content_width,
         );
         self.ui.add(column, space(21));
         if self.wallpapers.is_empty() {
-            let group = self.group(column);
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label(
-                    "No pictures found. Put JPEG, PNG or SVG files in Pictures or Downloads.",
-                )
-                .level(TextLevel::Secondary)
-                .width(Size::Flex(1)),
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "No pictures found. Put JPEG, PNG or SVG files in Pictures or Downloads.",
+                self.content_width,
             );
             return;
         }
@@ -517,45 +485,7 @@ impl SettingsApp {
                 .fill(Paint::Token(sash_theme::Theme::of(front).page)),
         );
         self.mini_window(window, front, value == "automatic");
-        self.radio_line(card, label, selected);
-    }
-
-    /// Under a card: a radio (the accent with a check when chosen, else a ring) and the
-    /// name (13/600 primary when chosen, else 13/500 secondary). The theme and dock cards.
-    pub(super) fn radio_line(&mut self, card: NodeId, label: &'static str, selected: bool) {
-        let line = self
-            .ui
-            .add(card, Node::row().spacing(8).align(Align::Center));
-        let radio = if selected {
-            Node::stack()
-                .width(Size::Fixed(RADIO))
-                .height(Size::Fixed(RADIO))
-                .align(Align::Center)
-                .fill(Paint::Accent)
-                .radius(RADIO as f32 / 2.0)
-        } else {
-            Node::stack()
-                .width(Size::Fixed(RADIO))
-                .height(Size::Fixed(RADIO))
-                .radius(RADIO as f32 / 2.0)
-                .ring(Paint::Text(TextLevel::Tertiary), 1.5)
-        };
-        let radio = self.ui.add(line, radio);
-        if selected {
-            self.ui.add(
-                radio,
-                Node::icon(self.symbol(Symbol::Check))
-                    .icon_size(11)
-                    .level(TextLevel::OnAccent),
-            );
-        }
-        let (style, level) = if selected {
-            (TextStyle::HEADER, TextLevel::Primary)
-        } else {
-            (TextStyle::LABEL, TextLevel::Secondary)
-        };
-        self.ui
-            .add(line, Node::label(label).text_style(style).level(level));
+        controls::add_radio_face(&mut self.ui, card, controls::Radio::new(label, selected));
     }
 
     /// The drawing inside a theme card: a sidebar and a page of lines with an accent

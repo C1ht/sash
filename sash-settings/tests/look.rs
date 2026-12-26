@@ -2786,10 +2786,20 @@ fn what_apps_may_use() {
     let _ = draw(&mut app);
     let said = texts(&app);
     assert!(said.iter().any(|t| t == "Not allowed"), "{said:?}");
-    assert!(
-        said.iter()
-            .any(|t| t.contains("Apps installed another way"))
-    );
+    // The note stands in lines of its own.
+    let note = "Applies to apps from Software (Flatpak) that ask through the desktop portal. Apps installed another way, and Flatpak apps with access to all devices, can use the camera without asking.";
+    let style = sash_ui::tree::TextStyle::default();
+    let lines = app
+        .ui
+        .wrap(&note.into(), style, sash_ui::rows::PAGE, usize::MAX);
+    assert!(lines.len() > 1);
+    let tree = app.ui.tree();
+    for line in lines {
+        assert!(tree.order().iter().any(|n| matches!(
+            tree.get(*n).map(|n| &n.kind),
+            Some(sash_ui::tree::Kind::Label(l)) if l.text == sash_ui::Text::Client(line.clone())
+        )));
+    }
     let open = press_named(&mut app, "Open in Software");
     assert_eq!(open.software.as_deref(), Some("org.example.Chat"));
     let off = press_named(&mut app, "Let apps ask for the camera");
@@ -3546,6 +3556,51 @@ fn every_page_fits_any_window_size() {
     }
 }
 
+/// On the owner's 5120 x 1440 every page but the lock screen's editor and the Disk Map stays
+/// at most 620 wide in the middle, Tab goes through it from the top down (what stands in
+/// one row from the left), and nothing moves by itself afterwards.
+#[test]
+fn a_wide_window_keeps_the_page_narrow_and_in_order() {
+    use sash_settings::app::PAGES;
+    for page in PAGES {
+        let mut app = sample();
+        app.page = page;
+        app.rebuild();
+        let size = (5120, 1440);
+        let _ = draw_at(&mut app, size);
+        assert!(
+            app.ui.issues().is_empty(),
+            "{page:?}: {:?}",
+            app.ui.issues()
+        );
+        let tree = app.ui.tree();
+        let sidebar = 400;
+        let mut last: Option<Rect> = None;
+        let mut edges = (i32::MAX, 0);
+        for n in tree.order() {
+            let r = tree.get(n).expect("node").frame();
+            if !tree.is_focusable(n) || r.x < sidebar || r.y < 34 {
+                continue;
+            }
+            edges = (edges.0.min(r.x), edges.1.max(r.right()));
+            if let Some(l) = last {
+                let same_row = r.y < l.bottom() && l.y < r.bottom();
+                let on = if same_row { r.x >= l.x } else { r.y >= l.y };
+                assert!(on, "{page:?}: {r:?} comes after {l:?}");
+            }
+            last = Some(r);
+        }
+        if last.is_some() {
+            // A row reaches 8 past the page on both sides.
+            assert!(edges.1 - edges.0 <= 620 + 16, "{page:?}: {edges:?}");
+        }
+        assert!(!app.ui.animating(), "{page:?}");
+        app.ui.take_damage();
+        app.ui.advance(std::time::Duration::from_secs(60));
+        assert!(app.ui.take_damage().rects().is_empty(), "{page:?} rests");
+    }
+}
+
 /// Goldens at small sizes: the page cut at the window's bottom and scrolled, the page
 /// list scrolled, a scroll bar on each (looked at before keeping).
 #[test]
@@ -3709,4 +3764,86 @@ fn glide_speed() {
             gliding::measure(&format!("Settings {page:?}"), &mut w, at);
         }
     }
+}
+
+/// Our own words are never cut at a page's full width (client text may be), on every
+/// page and its sub-pages.
+#[test]
+fn our_words_are_not_cut() {
+    use sash_settings::app::PAGES;
+    use sash_ui::tree::Kind;
+    let mut cut = Vec::new();
+    let mut look = |app: &mut SettingsApp, what: String| {
+        let _ = draw_at(app, WINDOW);
+        let labels: Vec<_> = app
+            .ui
+            .tree()
+            .order()
+            .into_iter()
+            .filter_map(|id| {
+                let n = app.ui.tree().get(id)?;
+                match &n.kind {
+                    Kind::Label(l) => match &l.text {
+                        sash_ui::Text::Own(t) => Some((t.to_string(), l.style, n.rect().w)),
+                        sash_ui::Text::Client(_) => None,
+                    },
+                    _ => None,
+                }
+            })
+            .collect();
+        for (text, style, w) in labels {
+            let needs = app.ui.text_width(&text.as_str().into(), style);
+            if needs > w as f32 + 1.0 {
+                cut.push(format!("{what}: {text:?} needs {needs}, has {w}"));
+            }
+        }
+    };
+    for page in PAGES {
+        let mut apps = vec![("sample", sample()), ("without anything", defaults())];
+        match page {
+            Page::Sound => apps.push(("devices", sound_app())),
+            Page::Network => apps.push(("networks", network_app())),
+            Page::Bluetooth => apps.push(("devices", bluetooth_app())),
+            Page::Displays => apps.push(("a display", displays_app())),
+            _ => {}
+        }
+        for (what, mut app) in apps {
+            app.page = page;
+            app.rebuild();
+            look(&mut app, format!("{page:?} ({what})"));
+        }
+    }
+    for (page, opens) in [
+        (Page::Privacy, "Location"),
+        (Page::Privacy, "Camera"),
+        (Page::Privacy, "Microphone"),
+        (Page::Privacy, "Ratings, currency rates and covers"),
+        (Page::Keyboard, "Layouts"),
+        (Page::About, "Licences and credits"),
+        (Page::LockScreen, "Widgets"),
+        (Page::Network, "Add a VPN"),
+    ] {
+        let mut app = match page {
+            Page::Network => network_app(),
+            _ => sample(),
+        };
+        app.page = page;
+        app.rebuild();
+        press_named(&mut app, opens);
+        look(&mut app, format!("{page:?}, {opens}"));
+    }
+    let mut app = sample();
+    app.page = Page::Keyboard;
+    app.rebuild();
+    press_named(&mut app, "Shortcuts");
+    loop {
+        look(&mut app, "the shortcuts".into());
+        match named(&app, "Next") {
+            Some(next) if !app.ui.tree().is_disabled(next) => {
+                press_named(&mut app, "Next");
+            }
+            _ => break,
+        }
+    }
+    assert!(cut.is_empty(), "{}", cut.join("\n"));
 }

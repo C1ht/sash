@@ -210,7 +210,11 @@ impl SettingsApp {
     /// The page's content width at the window's width, beside the docked sidebar or
     /// with the page taking the width.
     pub(super) fn content_for_width(&self) -> i32 {
-        self.widest_content(CONTENT_MAX)
+        self.widest_content(if self.edits_widgets() {
+            super::lock::EDITOR
+        } else {
+            rows::PAGE
+        })
     }
 
     /// The same, at most `most` wide (a map takes more than the other pages).

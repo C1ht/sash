@@ -604,6 +604,7 @@ impl Ui {
                 self.set_hover(None);
             }
             if disabled && self.pressed == Some(n) {
+                self.mark_state(n);
                 self.pressed = None;
             }
         }
@@ -1227,9 +1228,7 @@ impl Ui {
             .map(|(&id, _)| id)
             .collect();
         for id in fading {
-            if let Some(rect) = self.tree.get(id).map(Node::rect) {
-                self.mark(rect);
-            }
+            self.mark_state(id);
         }
         let fading: Vec<NodeId> = self
             .opacity
@@ -1708,11 +1707,15 @@ impl Ui {
     /// The topmost enabled interactive widget at (x, y), logical pixels: while something
     /// glides, the one drawn there.
     pub fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        self.tree
-            .order()
-            .into_iter()
-            .rev()
+        let order = self.tree.order();
+        let mut from_top = order.iter().rev().copied();
+        from_top
             .find(|&id| self.tree.is_focusable(id) && self.shows_at(id, x, y))
+            .or_else(|| {
+                // Anywhere in a row works its control (`Node::whole`).
+                let mut from_top = order.iter().rev().copied();
+                from_top.find_map(|id| self.tree.works(id).filter(|_| self.shows_at(id, x, y)))
+            })
     }
 
     /// Whether `id` is drawn at (x, y), logical pixels (gliding with what it scrolls in).
@@ -1859,7 +1862,15 @@ impl Ui {
                 out.push(format!("{id:?} {r:?} outside the window {window:?}"));
             }
             if let Some(p) = n.parent.and_then(|p| self.tree.get(p))
-                && !inside(r, p.rect)
+                && !inside(
+                    r,
+                    Rect::new(
+                        p.rect.x - n.bleed.0.max(0),
+                        p.rect.y,
+                        p.rect.w + n.bleed.0.max(0) + n.bleed.1.max(0),
+                        p.rect.h,
+                    ),
+                )
             {
                 out.push(format!("{id:?} {r:?} outside its parent {:?}", p.rect));
             }
@@ -2347,9 +2358,7 @@ impl Ui {
                 .entry(id)
                 .or_insert(Tween::at(1.0 - target))
                 .retarget(target, now);
-            if let Some(rect) = self.tree.get(id).map(Node::rect) {
-                self.mark(rect);
-            }
+            self.mark_state(id);
         }
         self.hover = to;
     }
@@ -2360,11 +2369,19 @@ impl Ui {
             return;
         }
         for id in [self.pressed, to].into_iter().flatten() {
+            self.mark_state(id);
+        }
+        self.pressed = to;
+    }
+
+    /// Marks where `id` shows that it is pointed at or pressed: itself, and the row that
+    /// shows it.
+    fn mark_state(&mut self, id: NodeId) {
+        for id in [Some(id), self.tree.row_working(id)].into_iter().flatten() {
             if let Some(rect) = self.tree.get(id).map(Node::rect) {
                 self.mark(rect);
             }
         }
-        self.pressed = to;
     }
 
     /// `text` broken at spaces into at most `lines` lines of `width` logical pixels in
@@ -2888,7 +2905,14 @@ impl Ui {
                         Some(Kind::Container(k)) if k.pressable)
                     && !self.tree.is_disabled(p)
             })
-        } else if c.pressable && !c.editable && !off && self.state_part(id) == id {
+        } else if c.whole && !c.pressable {
+            self.tree.works(id)
+        } else if c.pressable
+            && !c.editable
+            && !off
+            && self.state_part(id) == id
+            && self.tree.row_working(id).is_none()
+        {
             Some(id)
         } else {
             None
@@ -2906,7 +2930,7 @@ impl Ui {
             let k = hover.clamp(0.0, 1.0);
             let fill = theme.overlay(Overlay::Hover);
             canvas.fill_rounded(d, r, fill.with_alpha(f32::from(fill.a) / 255.0 * k));
-            if self.outlines_hover() && !self.is_flush(owner) {
+            if self.outlines_hover() && !self.is_flush(owner) && !c.whole {
                 let h = theme.hairline();
                 canvas.ring(d, r, px(1.0), h.with_alpha(f32::from(h.a) / 255.0 * k));
             }
@@ -3011,12 +3035,11 @@ impl Ui {
             );
             let kk = crate::tree::CENTRED_KNOB;
             let knob = self.dev(Rect::new(at - kk / 2, cy - kk / 2, kk, kk), s);
-            let knob_ink = if off {
-                theme.text(TextLevel::Secondary)
+            if off {
+                canvas.fill_rounded(knob, kk as f32 / 2.0 * s, theme.text(TextLevel::Secondary));
             } else {
-                crate::theme::color(sash_theme::KNOB)
-            };
-            canvas.fill_rounded(knob, kk as f32 / 2.0 * s, knob_ink);
+                raised_knob(canvas, knob);
+            }
             return;
         }
         let at = rect.x
@@ -3053,8 +3076,13 @@ impl Ui {
         } else {
             crate::theme::color(sash_theme::KNOB)
         };
-        if let Some(edge) = theme.tokens.knob_edge(self.glass_kind).filter(|_| !off) {
-            knob_line(canvas, knob, crate::theme::color(edge));
+        if !off {
+            match theme.tokens.knob_edge(self.glass_kind) {
+                Some(edge) => knob_line(canvas, knob, crate::theme::color(edge)),
+                // Over a picture (a seek bar) it shows by itself.
+                None if sl.seek.is_none() => return raised_knob(canvas, knob),
+                None => {}
+            }
         }
         canvas.fill_rounded(knob, k as f32 / 2.0 * s, knob_ink);
     }
@@ -3070,7 +3098,7 @@ impl Ui {
         rect: Rect,
         off: bool,
     ) {
-        use crate::{canvas::ShadowMask, theme::color, tree};
+        use crate::tree;
         let s = canvas.scale();
         let theme = self.drawn;
         let (k, t) = (tree::SLIDER_KNOB, tree::SLIDER_TRACK);
@@ -3091,11 +3119,7 @@ impl Ui {
         }
         let left = rect.x + part((rect.w - k).max(0));
         let knob = self.dev(Rect::new(left, cy - k / 2, k, k), s);
-        let r = knob.w as f32 / 2.0;
-        let shadow = ShadowMask::new(knob, r, s.round() as i32, 3.0 * s);
-        canvas.shadow(&shadow, knob, r, color(sash_theme::KNOB_SHADOW));
-        knob_line(canvas, knob, color(sash_theme::KNOB_LINE));
-        canvas.fill_rounded(knob, r, color(sash_theme::KNOB));
+        raised_knob(canvas, knob);
     }
 
     fn draw_button(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
@@ -3771,6 +3795,18 @@ impl Ui {
             None => {}
         }
     }
+}
+
+/// A slider's knob as every window and panel shows it: white, with a faint line just
+/// outside it and a small shadow, so it stands out on a white page too.
+fn raised_knob(canvas: &mut Canvas, knob: Rect) {
+    use crate::{canvas::ShadowMask, theme::color};
+    let s = canvas.scale();
+    let r = knob.w as f32 / 2.0;
+    let shadow = ShadowMask::new(knob, r, s.round() as i32, 3.0 * s);
+    canvas.shadow(&shadow, knob, r, color(sash_theme::KNOB_SHADOW));
+    knob_line(canvas, knob, color(sash_theme::KNOB_LINE));
+    canvas.fill_rounded(knob, r, color(sash_theme::KNOB));
 }
 
 /// The line one logical pixel wide just outside a slider's round knob.

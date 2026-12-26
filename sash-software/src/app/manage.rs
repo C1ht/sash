@@ -7,6 +7,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Rect, Symbol, Text,
     controls::{Tone, add_button, add_dialog, add_dialog_buttons},
+    rows,
     theme::{Overlay, TextLevel},
     tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -260,32 +261,15 @@ impl SoftwareApp {
     }
 
     fn clean_up_row(&mut self, page: NodeId, width: i32) {
-        let row = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(16, 0, 0, 0))
-                .align(Align::Center),
-        );
-        let words = self
-            .ui
-            .add(row, Node::column().width(Size::Flex(1)).spacing(1));
-        let title = ClientText::from("Shared parts that nothing uses any more");
-        let room = width - 96;
-        self.paragraph(
-            words,
-            &title,
-            TextStyle::HEADER,
-            TextLevel::Primary,
-            room,
-            2,
-            1,
-        );
+        self.ui.add(page, space(8));
+        let list = rows::add_rows(&mut self.ui, page);
+        let row = rows::add_row(&mut self.ui, list);
+        let title = "Shared parts that nothing uses any more";
         let line = format!(
             "Left behind by apps you removed. {}.",
             size_text(self.unused)
         );
-        self.say(words, line, SMALL, TextLevel::Secondary);
+        rows::add_long_text(&mut self.ui, row, title, line, width - 96);
         if self.jobs.iter().any(|(_, j)| *j == Job::CleanUp) {
             self.say(row, "Cleaning up\u{2026}", SMALL, TextLevel::Secondary);
         } else {
@@ -299,7 +283,7 @@ impl SoftwareApp {
         let (page, width) = self.page_column(content);
         let updating = self.jobs.iter().any(|(_, j)| *j == Job::Update);
         if self.updates.is_empty() && !updating {
-            return self.build_up_to_date(page, width);
+            return self.build_up_to_date(page);
         }
         let line = match (updating, self.batch) {
             (true, batch) => {
@@ -348,7 +332,7 @@ impl SoftwareApp {
         for u in updates {
             self.update_row(page, &u, width);
         }
-        self.updated_earlier(page, width);
+        self.updated_earlier(page);
         self.auto_update_row(page);
     }
 
@@ -421,7 +405,7 @@ impl SoftwareApp {
         self.pill(row, id, Pill::Row);
     }
 
-    fn updated_earlier(&mut self, page: NodeId, width: i32) {
+    fn updated_earlier(&mut self, page: NodeId) {
         const SHOWN: usize = 8;
         let list: Vec<(String, u32)> = self
             .updated
@@ -433,36 +417,22 @@ impl SoftwareApp {
         if list.is_empty() {
             return;
         }
-        self.heading(page, "Updated earlier", 34, None);
+        rows::add_section(&mut self.ui, page, "Updated earlier", None);
+        let rows = rows::add_rows(&mut self.ui, page);
         for (id, days) in list {
-            self.ui.add(page, hairline());
-            let row = self.ui.add(
-                page,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(ROW))
-                    .spacing(13)
-                    .align(Align::Center),
-            );
+            let row = rows::add_row(&mut self.ui, rows);
             let head = self.ui.add(
                 row,
                 Node::row()
                     .width(Size::Flex(1))
                     .height(Size::Fixed(ICON))
-                    .spacing(13)
+                    .spacing(rows::GAP)
                     .align(Align::Center)
-                    .radius(8.0)
+                    .radius(rows::RADIUS)
                     .pressable(Text::Client(self.name_of(&id))),
             );
             self.targets.push((head, Target::Go(Page::App(id.clone()))));
-            self.app_icon(head, &id, 34);
-            let name_width = 170.min(width / 3);
-            self.ui.add(
-                head,
-                Node::label(self.name_of(&id))
-                    .text_style(TextStyle::HEADER)
-                    .width(Size::Fixed(name_width)),
-            );
+            self.app_icon(head, &id, rows::PICTURE);
             let day = self.day_name(days);
             let version = self
                 .installed
@@ -473,12 +443,9 @@ impl SoftwareApp {
                 Some(v) => v.prefixed(&format!("{day}, version")),
                 None => ClientText::from(day.as_str()),
             };
-            self.ui.add(
-                head,
-                Node::label(line)
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
+            let name = self.name_of(&id);
+            rows::add_text(&mut self.ui, head, name, Some(line.into()));
+            self.ui.set_height(row, Size::Fixed(rows::TALL));
             self.pill(row, &id, Pill::Row);
         }
     }
@@ -488,26 +455,17 @@ impl SoftwareApp {
         const TITLE: &str = "Update apps by themselves";
         const LINE: &str = "When you are on Wi-Fi or a cable and the app is closed.";
         let on = self.value(super::AUTO_UPDATE) == "on";
-        self.ui.add(page, hairline());
-        let row = self.ui.add(
-            page,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(16, 0, 16, 0))
-                .spacing(13)
-                .align(Align::Center),
-        );
-        let words = self.ui.add(row, Node::column().width(Size::Flex(1)));
-        self.ui
-            .add(words, Node::label(TITLE).text_style(TextStyle::HEADER));
-        self.say(words, LINE, SMALL, TextLevel::Secondary);
+        self.ui.add(page, space(rows::SECTION_ABOVE));
+        let list = rows::add_rows(&mut self.ui, page);
+        let row = rows::add_row(&mut self.ui, list);
+        rows::add_text(&mut self.ui, row, TITLE, Some(LINE.into()));
         let toggle = self
             .ui
             .add(row, Node::toggle(on).named(TITLE).description(LINE));
         self.targets.push((toggle, Target::AutoUpdate(!on)));
     }
 
-    fn build_up_to_date(&mut self, page: NodeId, width: i32) {
+    fn build_up_to_date(&mut self, page: NodeId) {
         self.ui.add(page, space(89));
         let middle = self.ui.add(
             page,
@@ -532,7 +490,7 @@ impl SoftwareApp {
         self.say(middle, line, SMALL, TextLevel::Secondary);
         self.ui.add(middle, space(16));
         self.button(middle, "Check again", None, Target::CheckAgain);
-        self.updated_earlier(page, width);
+        self.updated_earlier(page);
         self.auto_update_row(page);
     }
 

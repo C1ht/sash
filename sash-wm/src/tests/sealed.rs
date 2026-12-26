@@ -56,6 +56,12 @@ pub(super) fn terminal(dir: &Scratch, harness: &Harness) -> Command {
     seal(&built, dir, harness, true)
 }
 
+/// The window of all of sash-ui's parts (sash-ui/examples/components), sealed in `dir`.
+#[cfg(debug_assertions)]
+pub(super) fn parts(dir: &Scratch, harness: &Harness) -> Command {
+    sealed(&built("sash-ui", "--example", "components"), dir, harness)
+}
+
 /// One of Sash's apps as built now, sealed in `dir`.
 #[cfg(debug_assertions)]
 pub(super) fn app(name: &str, dir: &Scratch, harness: &Harness) -> Command {

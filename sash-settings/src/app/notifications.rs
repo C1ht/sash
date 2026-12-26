@@ -16,7 +16,7 @@
 //! asks, within 2 to 30 s).
 
 use sash_shell::notifications::{Rule, rules, rules_value};
-use sash_ui::controls::{self, MenuItem};
+use sash_ui::controls::MenuItem;
 
 #[allow(unused_imports)]
 use super::*;
@@ -169,17 +169,15 @@ impl SettingsApp {
     /// The page: Do not disturb and the lock screen, the toasts, the apps.
     pub(super) fn notifications_page(&mut self, column: NodeId) {
         let line = |app: &mut Self, group: NodeId, title: &'static str, text: &'static str| {
-            let row = app.ui.add(group, app.row_node());
+            let row = rows::add_row(&mut app.ui, group);
             app.text_pair(row, title, Some(text));
         };
         self.ui.add(column, space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         if let Some((title, text)) = self.notification_trouble() {
             line(self, group, title, text);
-            self.ui.add(group, hairline());
         }
         self.switch(group, &DND);
-        self.ui.add(group, hairline());
         // The lock screen shows each app's name and a count, never the text (fixed).
         line(
             self,
@@ -189,44 +187,35 @@ impl SettingsApp {
         );
         // The toasts as Sash shows them (fixed: nothing to choose).
         self.section(column, "Toasts", None);
-        let group = self.group(column);
-        for (i, (title, value)) in [
+        let group = rows::add_rows(&mut self.ui, column);
+        for (title, value) in [
             ("Where they appear", "Top right"),
             ("How long they stay", "5 seconds"),
         ]
         .into_iter()
-        .enumerate()
         {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, title, None);
-            self.ui
-                .add(row, Node::label(value).level(TextLevel::Secondary));
+            rows::add_value(&mut self.ui, row, value);
         }
-        self.ui.add(group, hairline());
         self.switch(group, &SOUNDS);
         self.apps_section(column);
         if let Some(note) = self.own.notifications.note {
-            self.ui.add(column, space(10));
-            self.ui
-                .add(column, Node::label(note).level(TextLevel::Secondary));
+            self.note_below(column, note);
         }
     }
 
     /// "Apps": a row per app (its icon, its name, its rule), APPS_PAGE a page.
     fn apps_section(&mut self, column: NodeId) {
         self.section(column, "Apps", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let listed = self.notifying_apps();
         if listed.is_empty() {
-            let row = self.ui.add(group, self.row_node());
-            self.ui.add(
-                row,
-                Node::label("No apps are installed.")
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "No apps are installed.",
+                self.content_width,
             );
             return;
         }
@@ -239,9 +228,6 @@ impl SettingsApp {
             .take(APPS_PAGE)
             .collect();
         for (n, (id, index)) in shown.into_iter().enumerate() {
-            if n > 0 {
-                self.ui.add(group, hairline());
-            }
             let Some(data) = self.apps_data.take() else {
                 return;
             };
@@ -249,15 +235,9 @@ impl SettingsApp {
             let icon = self.app_icon(&data.apps, index);
             self.apps_data = Some(data);
             let rule = ruled.get(&id).copied().unwrap_or_default();
-            let row = self.ui.add(group, self.row_node());
-            self.ui
-                .add(row, Node::icon(icon).icon_size(controls::ITEM_ICON));
-            self.ui.add(
-                row,
-                Node::label(Text::Client(name.clone()))
-                    .text_style(TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
+            let row = rows::add_row(&mut self.ui, group);
+            rows::add_picture(&mut self.ui, row, icon);
+            self.pair(row, Text::Client(name.clone()), None);
             let items = RULES
                 .iter()
                 .map(|(r, label)| MenuItem::new(*label).chosen(*r == rule))
@@ -283,8 +263,7 @@ impl SettingsApp {
             );
         }
         if pages > 1 {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             let previous = self.ui.add(
                 row,
                 Node::button("Previous")
@@ -309,10 +288,7 @@ impl SettingsApp {
                     (page + 1).min(pages - 1),
                 ))),
             ));
-            self.ui.add(
-                row,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, format!("Page {} of {}", page + 1, pages));
         }
     }
 }

@@ -253,7 +253,7 @@ change this file without the owner's approval.
   ring: 2 px accent, 3 px off the widget, docs/design.md). The derived
   tokens #006CDA, #006ADE and the 56% light secondary are removed with
   their floor test; the contrast tests use the spec tokens. Text on the
-  accent fill is #14181B (dark) or #FFFFFF (light); the accent fill is the
+  accent fill is #0B1F1E (dark; owner, 2026-12-26) or #FFFFFF (light); the accent fill is the
   accent. Surfaces: page, raised and chrome (the spec's card is dark-only
   and unused). Hover is the overlay at 5%, pressed and selected 8%. There
   is no 35% level: a disabled control uses the secondary token plus a
@@ -3683,6 +3683,22 @@ change this file without the owner's approval.
 ## UI
 
 - First-party apps use sash-ui. Never GTK, never Qt.
+- Shared parts (owner, 2026-12-26; the designs are in docs/components/):
+  1. No colour, size or radius is written in an app. It comes from sash-theme or sash-ui.
+  2. No app draws a control sash-ui has. If one is missing, it is added there first.
+  3. Every part has all five states, dark and light, and works at 1, 1.5 and 2.
+  4. Everything works with the keyboard and has a name for the screen reader.
+  5. One accent button on screen. Danger only for what cannot be undone.
+  6. A new part goes on these boards before it goes in the code.
+  The boards decide how sash-ui's parts look; the board about a part wins over the general
+  one, and where they are silent what is there stays. Answers and the nine steps:
+  docs/components-investigation.md. One step at a time, a stop after each.
+  Something the owner wants different gets a new board first, then the code (owner, 2026-12-27).
+- Step 1 (built): sections, rows and radio buttons (docs/design.md, "ROWS AND SECTIONS"). No
+  grey boxes; pages at most 620 wide (not the Disk Map or the lock screen's editor); a click
+  anywhere on a row works its one clear control, never a slider, several choices or a red button.
+- `cargo run -p sash-ui --example components` shows the parts in every state (debug builds only,
+  in no program); each new part is added to it.
 - UX rules:
   - Enumerable values are pickers, never free text.
   - Every mouse action has a keybind.

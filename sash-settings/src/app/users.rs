@@ -135,27 +135,23 @@ impl SettingsApp {
         let people = self.jobs.facts.people.clone();
         let Some(people) = people else {
             self.ui.add(column, space(21));
-            let group = self.group(column);
+            let group = rows::add_rows(&mut self.ui, column);
             let text = if self.jobs.busy.contains("people") {
                 "Reading the people on this computer…"
             } else {
                 "The people on this computer could not be read."
             };
-            self.note_row(group, text);
+            rows::add_note(&mut self.ui, group, text, self.content_width);
             return;
         };
         let service = people.service;
         self.ui.add(column, space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         // Your card: the picture, your name and what you are, Change picture.
-        let row = self.ui.add(
+        let row = rows::add(
+            &mut self.ui,
             group,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(GROUP_ROW + 34))
-                .padding(insets(0, 16, 0, 16))
-                .spacing(16)
-                .align(Align::Center),
+            rows::row().height(Size::Fixed(HEAD)).spacing(HEAD_GAP),
         );
         self.outline(row, "Change picture");
         self.outline(row, "Reset picture");
@@ -203,8 +199,7 @@ impl SettingsApp {
             Target::Act(PageAction::Users(Action::Choose(Some(0)))),
         ));
         // Your full name.
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Full name",
@@ -258,14 +253,12 @@ impl SettingsApp {
             _ => None,
         };
         if let Some(note) = note {
-            self.ui.add(group, hairline());
-            self.note_row(group, note);
+            rows::add_note(&mut self.ui, group, note, self.content_width);
         }
         // Undo of a reset, until the page is left.
         let can_undo = self.own.users.kept.is_some() && !busy;
         if self.own.users.kept.is_some() {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Your picture was reset to the default", None);
             let undo = self.ui.add(
                 row,
@@ -289,31 +282,19 @@ impl SettingsApp {
 
         // Other people.
         self.section(column, "Other people", None);
-        let group = self.group(column);
-        for (i, u) in people.others.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        for u in &people.others {
+            let row = rows::add_row(&mut self.ui, group);
             self.avatar(row, Some(u), SMALL_AVATAR);
-            let text = self
-                .ui
-                .add(row, Node::column().spacing(2).width(Size::Flex(1)));
-            self.ui.add(
-                text,
-                Node::label(ClientText::from(u.shown())).text_style(TextStyle::LABEL),
-            );
-            self.ui.add(
-                text,
-                Node::label(last_here(u.login_time)).level(TextLevel::Secondary),
+            self.pair(
+                row,
+                ClientText::from(u.shown()),
+                Some((last_here(u.login_time)).into()),
             );
             let kind = if u.admin { "Administrator" } else { "Standard" };
-            self.ui.add(row, Node::label(kind).level(TextLevel::Muted));
+            rows::add_value(&mut self.ui, row, kind);
         }
-        if !people.others.is_empty() {
-            self.ui.add(group, hairline());
-        }
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         let plus = self.ui.add(
             row,
             Node::stack()
@@ -334,12 +315,11 @@ impl SettingsApp {
             "Add or remove a person",
             Some("Needs an administrator's password, which Settings cannot ask for yet"),
         );
-        self.ui
-            .add(row, Node::label("Not available").level(TextLevel::Muted));
+        rows::add_value(&mut self.ui, row, "Not available");
 
         // Logging in.
         self.section(column, "Logging in", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.sub_row(
             group,
             "How the lock and login screens look",
@@ -369,10 +349,11 @@ impl SettingsApp {
             "Choose a picture",
         );
         self.ui.add(column, space(2));
-        self.ui.add(
+        rows::add_words(
+            &mut self.ui,
             column,
-            Node::label("Pictures in your Pictures and Downloads folders, newest first.")
-                .level(TextLevel::Secondary),
+            "Pictures in your Pictures and Downloads folders, newest first.",
+            self.content_width,
         );
         self.ui.add(column, space(21));
         let shown: Vec<(usize, String, ClientText)> = pictures
@@ -381,10 +362,12 @@ impl SettingsApp {
             .take(per_page)
             .collect();
         if shown.is_empty() {
-            let group = self.group(column);
-            self.note_row(
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
                 group,
                 "No pictures found. Put JPEG or PNG files in Pictures or Downloads.",
+                self.content_width,
             );
             return;
         }

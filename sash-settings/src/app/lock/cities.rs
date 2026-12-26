@@ -5,9 +5,9 @@
 //! from tzdata's tables (root-owned), read once.
 
 use sash_shell::lock_presets::{CITIES, DEFAULT_CITIES, Kind, Preset};
-use sash_ui::{Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle, theme::TextLevel};
+use sash_ui::{Align, Insets, Node, NodeId, Paint, Size, Text, theme::TextLevel};
 
-use super::super::{FocusAfter, PageAction, Reaction, SettingsApp, Target, hairline, space};
+use super::super::{FocusAfter, PageAction, Reaction, SettingsApp, Target, rows, space};
 use super::{Action, KEYS};
 
 /// A choice chip's height (the buttons' 34).
@@ -106,22 +106,15 @@ impl SettingsApp {
                 .into(),
             ),
         );
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let cities = cities_of(&preset);
         for (i, zone) in cities.iter().enumerate() {
-            if i > 0 {
-                self.ui.add(group, hairline());
-            }
-            let row = self.ui.add(group, self.row_node());
-            let text = self
-                .ui
-                .add(row, Node::column().spacing(2).width(Size::Flex(1)));
+            let row = rows::add_row(&mut self.ui, group);
             let name = city_name(zone);
-            self.ui
-                .add(text, Node::label(name.clone()).text_style(TextStyle::LABEL));
-            self.ui.add(
-                text,
-                Node::label(zone.replace('_', " ").replace('/', " / ")).level(TextLevel::Secondary),
+            self.pair(
+                row,
+                name.clone(),
+                Some(zone.replace('_', " ").replace('/', " / ").into()),
             );
             let change = self.ui.add(
                 row,
@@ -140,8 +133,7 @@ impl SettingsApp {
             self.targets.push((remove, Target::LockRemoveCity(slot, i)));
         }
         if cities.len() < CITIES {
-            self.ui.add(group, hairline());
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Add a city", None);
             let add = self
                 .ui

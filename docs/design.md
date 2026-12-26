@@ -434,11 +434,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   Privacy and security, Keyboard and mouse, Date and time, Storage, Updates, About.
   Power (after Displays, the Power symbol) and Date and time (after Keyboard and
   mouse) are not in the mockups; they keep these places.
-- Page card: margin 8 8 8 0, radius 10, page colour, 1 px hairline, shadow
+- Superseded (owner, 2026-12-26, "ROWS AND SECTIONS"): the
+  width (620, but for the Disk Map, 780 for the lock screen's editor) and the section header.
+  Page card: margin 8 8 8 0, radius 10, page colour, 1 px hairline, shadow
   0 1 2 black 25%; padding 29 34; content at most 780 wide, centred.
   Title 21/600; description 13/400 at 62%, 2 below. Section header 13/600,
   21 above and 10 below, with an optional note 13/400 at 45%, 8 after it.
-- Power page (owner, 2026-12-16), PROPOSAL: the existing section header, grouped rows
+- Power page (owner, 2026-12-16), PROPOSAL: the shared section header, rows
   and dropdowns, no new value. Section "When you are away" with the note "Apps playing
   video can keep the screen on"; one group of three picker rows with hairlines between:
   "Turn the screen off after" (1, 2, 5, 10, 15, 30 minutes, Never), "Lock after" (the
@@ -453,7 +455,7 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   switch row (since 2026-12-16 a checkbox in the password dialog).
 - System pages (mockups 41 and 42, owner 2026-12-16), PROPOSAL where the mockups
   give no value:
-  - Users: your card a group row 34 higher than a row, avatar 55 (initials 17/600 on
+  - Users: your row 34 higher than a row (a card until 2026-12-26), avatar 55 (initials 17/600 on
     the accent at 22%), name 17/600, "Administrator, logged in" secondary, "Change
     picture" a plain button; the full name field 233 wide with Save (accent); other
     people's avatars 29; the add row's glyph on the pressed overlay. The picture
@@ -461,7 +463,7 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   - Privacy: rows with a 15 glyph before the title (Location, Camera, Microphone,
     Screen) and a trailing count ("1 app", "Off"); read-only rows end in a value 13/400
     secondary, a check glyph in the accent before an "On" value.
-  - Storage: the hero is a group with padding 16 and gap 13: the used size 34/600,
+  - Storage: at the top (a card with padding 16 until 2026-12-26), gap 13: the used size 34/600,
     "used of … on this computer" and "… free" 13/400 secondary, the bar 13 high,
     radius 6.5, on the pressed overlay, 2 between pieces, each piece radius 6.5. Piece
     colours are the accent presets in the current appearance: Apps teal, Photos and
@@ -540,36 +542,37 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   radius: every value is one already in this entry or the design's tokens.
 - Desktop and dock, Windows (owner, 2026-12-23): after Animations a switch row as the
   others, "Keep the desktop smooth", detail "Keeps memory for Sash; very large apps
-  may slow down. Not for Flatpak apps or background services" (the words PROPOSAL). No new value.
+  may slow down. Not for Flatpak or services" (shorter since 2026-12-26: rows are 620 wide) (the words PROPOSAL). No new value.
 - Displays, brightness (owner, 2026-12-20), PROPOSAL: after Orientation (one display or
   several) a Brightness row: the title and, as its detail, how it works: "Changes the
   display's own brightness" (DDC/CI or a laptop's backlight), "Dims the picture; the
   display's own brightness is not changed" (Sash's colour ramp) or "This display does
   not accept brightness changes" (then "Not available", 13 muted, at the row's end).
-  Otherwise the percentage ("70%", 13 secondary, right-aligned in 34) then a slider 233
-  wide (as Warmth) of 21 stops, 5% each, never under 5; while the shell has not read a
+  Otherwise the slider with its value ("70%"), as everywhere (until 2026-12-26 the value
+  stood before a slider 233 wide), of 21 stops, 5% each, never under 5; while the shell has not read a
   monitor yet "Reading…" (13 secondary) stands in for both. No new colour, size or
   radius.
 - Accessibility page, PROPOSAL (2026-12-20, step A2): in the System group after Keyboard
   and mouse, the Tabler "eye" glyph (the set has no accessibility glyph bundled); title
   "Accessibility", description "Help with seeing the screen."; one section "Seeing" with
-  one grouped row, the Screen reader switch (detail "Orca reads out what is on the
-  screen. Super+Alt+S turns it on or off anywhere, also on the lock screen", or, when
+  one row, the Screen reader switch (detail "Orca reads out what is on the
+  screen. Super+Alt+S turns it on or off, also while locked", or, when
   sash-wm says Orca is not installed, "Orca is not installed. Install the orca package,
-  then turn this on"; the switch stays). No new colour, size or radius: the grouped rows'
-  values below.
+  then turn this on"; the switch stays). No new colour, size or radius: the shared
+  rows' values.
 - Identify, PROPOSAL (2026-12-16): the shell shows the display's number for 2 s: a
   card 144 x 144, radius 34, in the volume indicator's glass (opaque chrome with the
   glass off), the number 89/600 centred; centred on the screen on the top layer, no
   keyboard, no input; it fades in 120 ms and out 200 ms as the indicator (at once with
   Animations off).
 - Theme cards: three, gap 21; preview 131 high, radius 13, 1 px hairline,
-  selected 2 px accent; radio 17 (off: inset 1.5 px white 45%; on: accent
-  with a check), label 13/500 at 62% (selected 13/600 at 92%), 10 below,
-  gap 8.
+  selected 2 px accent; 10 below it the radio button of "ROWS AND SECTIONS" (until
+  2026-12-26: on, the accent with a check; the label 13/500 at 62%, selected 13/600 at
+  92%, gap 8).
 - Accent swatches: 29 circles, gap 13, padding 4; selected: a 2 px ring of
   the page colour then 2 px of the accent, with a check.
-- Grouped rows: a card of radius 13, raised colour, 1 px hairline; rows 55,
+- Superseded (owner, 2026-12-26, "ROWS AND SECTIONS"): the
+  card, the padding, the row's height and the slider's knob. Grouped rows: a card of radius 13, raised colour, 1 px hairline; rows 55,
   padding 0 16, gap 13, hairline between rows; label 13/500, detail
   13/400 at 62%. Toggle 44 x 25 radius 13 (on: accent; off: white 12%),
   knob 21 white, inset 2, shadow 0 1 2 black 35%. Slider 233 wide: track 5
@@ -586,6 +589,37 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   mockups 40 to 47). The theme cards
   draw a small window in each appearance's tokens over the stand-in
   wallpaper (the mockup's preview gradients are not in this spec).
+ROWS AND SECTIONS (boards 70, 71 and 73 in docs/components; owner, 2026-12-26: "just do
+what it says in the components"): every app uses sash-ui's (`rows`, `controls::add_radio`);
+none has its own. It supersedes the grouped rows, the section titles and the radio buttons
+above and in the apps' own parts wherever they differ.
+- A page is at most 620 wide (`rows::PAGE`), centred in its window (the boards do not say; it
+  was so). Wider: the Disk Map (its own) and the lock screen's widget editor (780).
+- Section heading: 34 high, 21 above it, 13/600; an optional note 8 beside it, 13/400 muted;
+  one quiet button at the end at most. A page that begins with rows and no heading has 21
+  above them.
+- Rows stand on the page with a hairline between them, no box and no line above the first or
+  below the last. 47 high, 55 with a second line, higher when that line wraps; gap 13; the
+  title 13/500, the second line 13/400 secondary. A glyph at the start 17 secondary; an app's
+  picture 28. At the end: a value 13 muted; a way in is the value and a chevron right 13
+  muted; a dropdown there has no fill until it is pointed at.
+- Pointed at: the overlay at 5% over the row, radius 8, reaching 8 past the words on both
+  sides; pressed 8%. The boards do not show this. Only a row that does something shows it.
+- A click anywhere on a row works its control when that is one clear thing: a switch, a
+  checkbox, a radio button, a dropdown or the way to another page. On a row with a slider,
+  several choices side by side, several controls or a red button, only the control works. The
+  keyboard stops at the control, once a row.
+- Radio button: 17 round; chosen, a ring of the accent 5 wide around the text-on-accent
+  colour; not chosen, a ring of 1.5 muted; pointed at and pressed, the overlay inside it. The
+  label 13/500, 10 beside it; a second line 13/400 secondary. Disabled: the ring is the overlay
+  at 12% and the label secondary. The keyboard's ring goes round the circle only; one tab stop
+  for the group, the arrows move, Space chooses. The cards for the theme and for the dock's
+  side have it under their picture and are pressed as a whole.
+- A slider's knob is white with a line of black 12% (1 wide, outside it) and a shadow 0 1 3
+  black 35%, so that it shows on a white page. On glass, and over a video, it keeps its own.
+- The frame of a page (round only at the top left, against the bar and the window's edge) is
+  the boards' too and comes with the sidebars, in a later step for every app at once.
+
 SETTINGS, mockups 40 to 47 (owner, 2026-12-16): the shared values of the redesign.
 Every page uses them; the mockups' sample text (names, networks, fonts, counts) is
 sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrope).
@@ -606,7 +640,8 @@ sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrop
   result opens its page with the row (or section title) outlined: the accent at 14%
   inside a 2 px accent ring, radius 8 (the mockup's square ring would cross the
   card's rounded corners), until another page opens. Escape ends the search.
-- Section titles and grouped rows: as above (13/600, 21 above, 10 below; rows 55).
+- Section titles and rows: "ROWS AND SECTIONS" (until 2026-12-26 13/600, 21 above, 10
+  below; rows 55 in a card).
 - Dropdown (mockups 40, 41): 34 high, radius 8, white 8%, padding 0 8 0 13, gap 8;
   the value 13/500, a chevron down 15 at 62%; 180 wide (a long list 233); open: white
   12% with a hairline. An app's icon 21 before the value where the choices are apps.
@@ -661,7 +696,8 @@ sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrop
   2 px page ring then 2 px accent; others 1 px hairline.
 - Lock screen page (owner's mockup 46, 2026-12-16): the title's line "What you see
   before you unlock. The login screen follows it."; 21 below it a live preview, the
-  content's width and a 5120 x 1440 screen's shape (780 x 219), radius 13, a hairline,
+  content's width and a 5120 x 1440 screen's shape (620 x 174; 780 x 219 in the widget
+  editor), radius 13, a hairline,
   the lock screen drawn by its own code (every change shows at once). PROPOSAL: under it
   (13) one row for the presets: "Preset N of M" over "The lock screen shows this one"
   (else "Not in use: Use shows it when locked"), Use, Delete ("Preset N deleted" and
@@ -1071,7 +1107,8 @@ FILES' MENUS AND PROPERTIES (design 88)
   of 44 and corners of 21). Padding 0 21 21. A picture 89 in the middle, 13, the name 17/600,
   the type; several: three pictures of 72, turned -8, 0 and 8 degrees (PROPOSAL: not turned,
   34 apart), and "2 documents, 1 spreadsheet".
-  - Rows 39 (44 where they can be pressed), a 1 px line above each, the name quiet: Size
+  - The shared rows (owner, 2026-12-26; until then 39 and 44 high, a line above each, the name
+    quiet): Size
     (pointed at: the bytes; a folder's counts up), Location with a 24 x 24 button that
     copies it, Created, Modified, Opens with (the app and an arrow: "For every PDF", the apps,
     Another app; it changes at once, by Settings' own code), Permissions (in words, opens a
@@ -1256,12 +1293,12 @@ from the designs' new versions, superseding the 55 row under it). DM Sans. Type:
   move, Escape closes.
 - Ratings and reviews: the bars in a left column of 300; a press on a row shows only those;
   Newest first, Best first, Worst first.
-- What it can reach: rows at most 820 wide with switches, then what it asks for every time,
+- What it can reach: the shared rows, at most 620 wide (820 until 2026-12-26), with switches, then what it asks for every time,
   and "Back to how it came". "Change" on the app page leads there (PROPOSAL).
 - Installed: icon 44 in rows of 60; columns 130, 110, 140, 123; the row's menu 208 wide
   with rows of 34; "Shared parts that nothing uses any more" with Clean up.
 - Updates: rows with icon 72 and what changed; Stop while they run; "Updated earlier" in
-  rows of 60 with icon 34.
+  the shared rows with a picture of 28 (rows of 60 with icon 34 until 2026-12-26).
 - Dialogs: 440 wide, padding 26, radius 21: an app that can open every file asks before it
   is installed; Remove, with "Also delete its data" (its size is not shown); too little
   space ("Show large apps", PROPOSAL, for the design's "Show large files"); restarting an
@@ -1273,8 +1310,8 @@ from the designs' new versions, superseding the 55 row under it). DM Sans. Type:
 - A row's menu: Show details, What it can reach, "Pin to the dock" (left out once the app is
   pinned: PROPOSAL), Remove.
 - "Update apps by themselves" under "Updated earlier" (and on "Everything is up to date":
-  PROPOSAL): a hairline above, 16 above and below, gap 13; the title 13/600, "When you are on
-  Wi-Fi or a cable and the app is closed." 13 at 62%, the 42 x 25 switch. Off at first.
+  PROPOSAL): a shared row (until 2026-12-26 a hairline above, 16 above and below, the title
+  13/600), "When you are on Wi-Fi or a cable and the app is closed.", the switch. Off at first.
 - An install that ends after the window was closed: a notification with the app's icon and
   name, "Installed and ready to open", and Open (PROPOSAL; the design only shows none).
 
@@ -1917,10 +1954,9 @@ Viewer (also a picture opened from Files: its folder's pictures around it)
 - The details pane 300, the page token, a hairline on its left, padding 21, scrolling
   (a sash-ui scroll container): the name 17/600; "JPEG image, 8.4 MB" 13 secondary, 3
   below it. Superseded in part (owner, 2026-12-20, "a more comprehensive side panel"):
-  the rows sit in sections, each only when something in it is known: a header 13/600
-  tertiary (as the sidebar's "Folders"), 16 above it and 6 below (PROPOSAL), exposed as
-  a heading; rows 34 with a hairline above each, the label 13 secondary at the left,
-  the value 13 at the right (cut with an ellipsis). The sections and rows:
+  the rows sit in sections, each only when something in it is known: since 2026-12-26 the
+  shared section headings and rows (before: a tertiary header, 16 above and 6 below; rows
+  34 with the label secondary); the value is cut with an ellipsis. The sections and rows:
   - File: Folder (~ for the home), Size, Type, Modified, Created (where the file
     system knows it).
   - Picture: Dimensions ("5120 x 3413"), Megapixels ("17.5 MP"), Orientation
@@ -2023,14 +2059,15 @@ Edit
   13 high in the first dial mark colour, the rest 8 high in the second; the needle 2 x
   21, radius 1, the accent, 6 above the bottom at the angle. Half-degree steps; a drag
   or the arrow keys.
-- The side pane 300, padding 21: "Crop" 13/600 tertiary, 13 below; the ratios Free,
+- The side pane 300, padding 21, with the shared section headings (since 2026-12-26; before,
+  tertiary, 13 below and 26 or 10 above): "Crop"; the ratios Free,
   Original, 1:1, 3:2, 16:9: chips 29 high, radius 8, padding 0 9, 5 apart, 13/500
   secondary on the overlay at 8%, the chosen one the overlay at 12% with an edge of
-  white 14% in the text token; 26 below. "Light": Exposure, Contrast, Highlights,
-  Shadows; 10 below; "Colour": Saturation, Warmth. Each: the name 13 and the value 13
+  white 14% in the text token. "Light": Exposure, Contrast, Highlights,
+  Shadows; "Colour": Saturation, Warmth. Each: the name 13 and the value 13
   secondary ("+12", "-24", "0") on a row, 10 below it the slider, 16 after it. At the
   bottom "Saving makes a copy next to the original." 13 secondary (two lines).
-- The centred slider (sash-ui `Node::centred`): the track 3 high, radius 2, the
+- The centred slider (sash-ui `Node::centred`; its knob as in "ROWS AND SECTIONS"): the track 3 high, radius 2, the
   overlay at 12%; the accent from the middle to the knob; a mark 1 x 9 in the secondary
   token at the middle; the knob 13, white. -100 to +100, a step a press.
 SYSTEM MONITOR (owner, 2026-12-15, from the mockups 26 "System monitor (processes,
@@ -2139,10 +2176,9 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
   the note "Figures for each app come from the graphics driver, and some drivers do
   not report them." (13, tertiary, line 1.5). A card that reports nothing: its
   figures "Unavailable".
-- Startup apps: a card (radius 13, raised, padding 8 21 5): a head 34 ("App" and
-  "Opens at login", 13 secondary) and rows 55 with a hairline on top: the icon 34
-  (gap 13), the name 13/600 over "Set by the app" or "Added by you" (13 secondary),
-  the switch 44 x 25 at the right.
+- Startup apps (owner, 2026-12-26; until then a raised card with a head of 34 and icons of
+  34): the section "Opens at login" and shared rows, at most 620 wide: the picture 28, the
+  name over "Set by the app" or "Added by you", the switch.
 - Add an app (PROPOSAL; the mockup draws only the button): a list 4 under the bar at the
   button's right edge, 377 wide, at most 377 high, the menus' surface, padding 5: a search
   field "Search apps", then rows of 34 (icon 21, gap 10, 13/500), at most 55, then "Type to
@@ -2206,7 +2242,8 @@ history, convert)"; logical px at 1x)
   over the glass (light (PROPOSAL): the History pane black 4%). A head 55 (padding 0 13
   0 21): "History" 13/600 and Clear (34 high, radius 8, padding 0 8, 13/500 at the
   secondary token). The list (padding 0 13), newest first, grouped Today, Yesterday,
-  Earlier (13/600 at the tertiary token, the mockup's 58%; padding 8 8 2); entries
+  Earlier (the shared section heading, 34 high, since 2026-12-26; before, 13/600 at the
+  tertiary token, padding 8 8 2); entries
   padding 8, radius 8, right aligned: the sum 13 at the secondary token and the result
   17/600 2 below; groups 13 apart. "No sums yet" (13, tertiary) when empty. A window
   narrower than its mode and the pane together (a tile) shows the pane alone under the
@@ -2790,9 +2827,8 @@ dimensions")
   At most 8 people (PROPOSAL). Avatars without a picture: initials on the accent at 20%.
 - The log out question: the scrim; a card 440 wide, padding 26, radius 21, the popover
   token, an edge of the menu's edge token; the title in the title style, 8, the line in
-  secondary text, 21; a list of radius 13 on the raised surface with a hairline, rows 55
-  high (icon 34, 13, the app's name over its window's title, 16 at the sides), five rows at
-  most, the last counting the rest (PROPOSAL); 26; Cancel and "Log out anyway" 34 high,
+  secondary text, 21; shared rows (the picture 28, the app's name over its window's title;
+  until 2026-12-26 a raised list of radius 13 with icons of 34), five at most, the last counting the rest (PROPOSAL); 26; Cancel and "Log out anyway" 34 high,
   radius 8, 10 apart, at the right, the second the danger colour on itself at 16%.
 - Apps have 3 s to close before the question (PROPOSAL). The light values are PROPOSAL.
 

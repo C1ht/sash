@@ -2471,6 +2471,7 @@ impl ChooserApp {
                         icon: None,
                         width: CHOICE_WIDTH,
                         open: self.open == Some(Open::Choice(c)),
+                        bare: false,
                     },
                     &self.loader,
                 );
@@ -2537,6 +2538,7 @@ impl ChooserApp {
                     icon: None,
                     width: FILTER_WIDTH,
                     open: self.open == Some(Open::Filter),
+                    bare: false,
                 },
                 &self.loader,
             );

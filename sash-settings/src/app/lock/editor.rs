@@ -20,7 +20,7 @@ use sash_ui::{
 };
 
 use super::super::{
-    CARD_RADIUS, FocusAfter, PageAction, Reaction, SettingsApp, Target, hairline, space,
+    CARD_RADIUS, FocusAfter, PageAction, Reaction, SettingsApp, Target, rows, space,
 };
 use super::{Action, Shape};
 
@@ -212,21 +212,14 @@ impl SettingsApp {
         self.band_view(column, &preset);
         self.place_labels(column);
         self.ui.add(column, space(13));
-        for line in [
-            "Click the plus on a free spot to add a widget there. Click a widget to select it:",
-            "drag it to move it, drag an edge or a corner to resize it, or use the bin to remove it.",
-            "With the keyboard: Enter on a plus adds; on a widget the arrows move it, Shift and the",
-            "arrows resize it, Delete removes it.",
-        ] {
-            self.ui.add(
-                column,
-                Node::label(line)
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
-        }
+        rows::add_words(
+            &mut self.ui,
+            column,
+            "Click the plus on a free spot to add a widget there. Click a widget to select it: drag it to move it, drag an edge or a corner to resize it, or use the bin to remove it. With the keyboard: Enter on a plus adds; on a widget the arrows move it, Shift and the arrows resize it, Delete removes it.",
+            self.content_width,
+        );
         self.ui.add(column, space(21));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         if layout.iter().any(|w| w.kind == Kind::WorldClock) {
             let n = if preset.cities.is_empty() {
                 sash_shell::lock_presets::DEFAULT_CITIES.len()
@@ -240,9 +233,8 @@ impl SettingsApp {
                 Some(format!("{n} {}", if n == 1 { "city" } else { "cities" }).into()),
                 act(Action::Cities(true)),
             );
-            self.ui.add(group, hairline());
         }
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Start over", Some("Back to Music only"));
         let reset = self.ui.add(row, Node::button("Reset").named("Start over"));
         self.targets.push((reset, act(Action::StartOver)));

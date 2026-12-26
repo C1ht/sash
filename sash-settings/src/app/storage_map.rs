@@ -761,8 +761,13 @@ impl SettingsApp {
         self.map_header(column, w);
         let Some(disk) = self.own.storage.map.disk.clone() else {
             self.ui.add(column, space(21));
-            let group = self.group(column);
-            self.note_row(group, "The disk could not be read.");
+            let group = rows::add_rows(&mut self.ui, column);
+            rows::add_note(
+                &mut self.ui,
+                group,
+                "The disk could not be read.",
+                self.content_width,
+            );
             return;
         };
         self.map_path_row(column, &disk, w);

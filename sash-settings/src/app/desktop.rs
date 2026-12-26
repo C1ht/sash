@@ -13,7 +13,7 @@ use sash_ui::controls;
 pub(super) const NEW_WINDOWS: Choice = Choice {
     key: "default_mode",
     title: "Default layout",
-    detail: "How new workspaces start; quick settings' Layout changes the shown workspace",
+    detail: "For new workspaces; quick settings' Layout changes the shown one",
     options: &[("tiled", "Tiled"), ("floating", "Floating")],
 };
 
@@ -37,7 +37,7 @@ pub(super) const WINDOW_SWITCHES: [Switch; 4] = [
     Switch {
         key: "session.keep_smooth",
         title: "Keep the desktop smooth",
-        detail: "Keeps memory for Sash; very large apps may slow down. Not for Flatpak apps or background services",
+        detail: "Keeps memory for Sash; very large apps may slow down. Not for Flatpak or services",
     },
 ];
 
@@ -107,9 +107,9 @@ impl SettingsApp {
             self.dock_card(cards, value, label, selected);
         }
         self.ui.add(column, space(13));
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         // The icon size: a slider with its value.
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Icon size", None);
         let size = self.value("dock.icon_size").parse::<u32>().unwrap_or(55);
         let stop = ICON_SIZES.iter().position(|s| *s == size).unwrap_or(2);
@@ -125,18 +125,16 @@ impl SettingsApp {
             .push((slider, Target::Act(PageAction::Desktop(Action::IconSize))));
         self.own.desktop.size_label = Some(label);
         for s in &DOCK_SWITCHES {
-            self.ui.add(group, hairline());
             self.switch(group, s);
         }
         self.section(column, "Windows", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.choice(group, &NEW_WINDOWS);
         for s in &WINDOW_SWITCHES {
-            self.ui.add(group, hairline());
             self.switch(group, s);
         }
         self.section(column, "Launcher and workspaces", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let key = self.value("launcher.key").to_owned();
         let options = LAUNCHER_KEYS
             .iter()
@@ -150,20 +148,15 @@ impl SettingsApp {
             launcher_chord(&key).into(),
             options,
         );
-        self.ui.add(group, hairline());
         // Workspaces are dynamic (one empty one at the end) and have no setting: the
         // row says how to reach them.
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Workspaces",
             Some("One empty workspace is always at the end"),
         );
-        self.ui.add(
-            row,
-            Node::label("Super+1 to 9, Super+Tab").level(TextLevel::Secondary),
-        );
-        self.ui.add(group, hairline());
+        rows::add_value(&mut self.ui, row, "Super+1 to 9, Super+Tab");
         self.switch(group, &DESKTOP_ICONS);
     }
 
@@ -177,7 +170,8 @@ impl SettingsApp {
                 .width(Size::Flex(1))
                 .radius(CARD_RADIUS)
                 .pressable(label)
-                .checked(on),
+                .checked(on)
+                .access_role(sash_ui::tree::AccessRole::RadioButton),
         );
         self.targets
             .push((card, Target::Set("dock_position", value.to_owned())));
@@ -232,7 +226,7 @@ impl SettingsApp {
                 self.ui.add(preview, dock);
             }
         }
-        self.radio_line(card, label, on);
+        controls::add_radio_face(&mut self.ui, card, controls::Radio::new(label, on));
     }
 }
 

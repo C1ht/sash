@@ -80,6 +80,12 @@ pub const CHECKBOX: i32 = 17;
 pub const CHECKBOX_RADIUS: f32 = 5.0;
 pub const CHECKBOX_TICK: i32 = 12;
 pub const CHECKBOX_GAP: i32 = 10;
+/// The radio button: round, 17; chosen, a ring of 5 in the accent around a hole; not
+/// chosen, a line of 1.5. Its label is 10 away.
+pub const RADIO: i32 = 17;
+pub const RADIO_RING: f32 = 5.0;
+pub const RADIO_LINE: f32 = 1.5;
+pub const RADIO_GAP: i32 = 10;
 /// A code's cells.
 pub const CODE_CELL: (i32, i32) = (44, 55);
 pub const CODE_RADIUS: f32 = 10.0;
@@ -120,13 +126,24 @@ pub struct Dropdown {
     pub icon: Option<Rc<dyn IconSource>>,
     pub width: i32,
     pub open: bool,
+    /// At the end of a row (docs/design.md, "ROWS"): no fill until it is pointed at or
+    /// open, as wide as its value (`width` at most), its chevron on the page's edge.
+    pub bare: bool,
 }
 
 pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> NodeId {
+    let (width, left) = if d.bare {
+        let value = ui.text_width(&d.value.shaped(), TextStyle::LABEL).ceil() as i32;
+        let icon = d.icon.as_ref().map_or(0, |_| ITEM_ICON + GAP);
+        let all = GAP + icon + value + GAP + GLYPH + GAP;
+        (all.min(d.width), GAP)
+    } else {
+        (d.width, 13)
+    };
     let mut node = Node::row()
-        .width(Size::Fixed(d.width))
+        .width(Size::Fixed(width))
         .height(Size::Fixed(CONTROL_HEIGHT))
-        .padding(sides(0, 8, 0, 13))
+        .padding(sides(0, 8, 0, left))
         .spacing(GAP)
         .align(Align::Center)
         .radius(CONTROL_RADIUS)
@@ -139,9 +156,14 @@ pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> 
     node = if d.open {
         node.fill(Paint::Overlay(Overlay::Strong))
             .ring(Paint::Hairline, 1.0)
+    } else if d.bare {
+        node
     } else {
         node.fill(Paint::Overlay(Overlay::Pressed))
     };
+    if d.bare {
+        node = node.bleed(0, GAP);
+    }
     let id = ui.add(parent, node);
     if let Some(icon) = d.icon {
         ui.add(id, Node::icon(icon).icon_size(ITEM_ICON));
@@ -817,6 +839,100 @@ pub fn add_checkbox(
     }
     ui.add(id, Node::label(label));
     id
+}
+
+/// One of a few choices that all show (docs/design.md, "RADIO BUTTON").
+pub struct Radio {
+    pub label: Text,
+    /// A second line that explains it.
+    pub detail: Option<Text>,
+    pub chosen: bool,
+    pub disabled: bool,
+}
+
+impl Radio {
+    pub fn new(label: impl Into<Text>, chosen: bool) -> Self {
+        Self {
+            label: label.into(),
+            detail: None,
+            chosen,
+            disabled: false,
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<Text>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// The place radio buttons that belong together stand in, named `name`: one tab stop,
+/// the arrows move between them, Enter or Space chooses.
+pub fn add_radio_group(ui: &mut Ui, parent: NodeId, name: impl Into<Text>, layout: Node) -> NodeId {
+    ui.add(
+        parent,
+        layout
+            .group()
+            .named(name)
+            .access_role(AccessRole::RadioGroup),
+    )
+}
+
+/// A radio button in its group: a press on the round or the words chooses it; the
+/// keyboard's ring stands around the round alone.
+pub fn add_radio(ui: &mut Ui, group: NodeId, r: Radio) -> NodeId {
+    let mut node = Node::row()
+        .spacing(RADIO_GAP)
+        .align(Align::Center)
+        .pressable(r.label.clone())
+        .checked(r.chosen)
+        .disabled(r.disabled)
+        .access_role(AccessRole::RadioButton);
+    if let Some(detail) = &r.detail {
+        node = node.description(detail.clone());
+    }
+    let id = ui.add(group, node);
+    radio_face(ui, id, r, true);
+    id
+}
+
+/// What a radio button looks like, in something else that is pressed as a whole (a card
+/// with a picture over it): the round and its words, in `parent`'s row.
+pub fn add_radio_face(ui: &mut Ui, parent: NodeId, r: Radio) {
+    let row = ui.add(parent, Node::row().spacing(RADIO_GAP).align(Align::Center));
+    radio_face(ui, row, r, false);
+}
+
+fn radio_face(ui: &mut Ui, row: NodeId, r: Radio, state: bool) {
+    let (paint, width) = match (r.chosen, r.disabled) {
+        (true, false) => (Paint::Accent, RADIO_RING),
+        // It loses its colour, and keeps its shape.
+        (true, true) => (Paint::Overlay(Overlay::Strong), RADIO_RING),
+        (false, false) => (Paint::Text(TextLevel::Muted), RADIO_LINE),
+        (false, true) => (Paint::Overlay(Overlay::Strong), RADIO_LINE),
+    };
+    let mut round = Node::stack()
+        .width(Size::Fixed(RADIO))
+        .height(Size::Fixed(RADIO))
+        .radius(RADIO as f32 / 2.0)
+        .ring(paint, width);
+    if r.chosen && !r.disabled {
+        round = round.fill(Paint::Text(TextLevel::OnAccent));
+    }
+    if state {
+        round = round.shows_state();
+    }
+    ui.add(row, round);
+    let words = ui.add(row, Node::column());
+    ui.add(words, Node::label(r.label).text_style(TextStyle::LABEL));
+    if let Some(detail) = r.detail {
+        ui.add(words, Node::label(detail).level(TextLevel::Secondary));
+    }
 }
 
 /// A password field with an eye at its right end that shows or hides what is typed.

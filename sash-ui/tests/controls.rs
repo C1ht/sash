@@ -120,6 +120,7 @@ fn controls_scene(theme: Theme) -> (Window, NodeId, controls::MenuNodes) {
             icon: None,
             width: 180,
             open: false,
+            bare: false,
         },
         &i,
     );
@@ -132,6 +133,7 @@ fn controls_scene(theme: Theme) -> (Window, NodeId, controls::MenuNodes) {
             icon: None,
             width: 180,
             open: true,
+            bare: false,
         },
         &i,
     );
@@ -202,6 +204,7 @@ fn long_scene(theme: Theme) -> Window {
             icon: None,
             width: 180,
             open: true,
+            bare: false,
         },
         &i,
     );
@@ -242,6 +245,7 @@ fn icon_scene(theme: Theme) -> Window {
             icon: Some(glyph(Symbol::Movie)),
             width: 213,
             open: true,
+            bare: false,
         },
         &i,
     );
@@ -254,6 +258,7 @@ fn icon_scene(theme: Theme) -> Window {
             icon: None,
             width: 213,
             open: true,
+            bare: false,
         },
         &i,
     );

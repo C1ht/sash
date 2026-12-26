@@ -14,11 +14,11 @@ use sash_shell::system::{
     },
 };
 use sash_text::ClientText;
-use sash_ui::{Node, NodeId, Text, TextLevel};
+use sash_ui::{Node, NodeId, Text};
 
 #[allow(unused_imports)]
 use super::*;
-use super::{FocusAfter, Reaction, SettingsApp, Switch, Target, hairline};
+use super::{FocusAfter, Reaction, SettingsApp, Switch, Target};
 
 const CLOCK: Switch = Switch {
     key: "clock.24_hour",
@@ -107,13 +107,13 @@ impl SettingsApp {
 
     pub(super) fn date_time_page(&mut self, column: NodeId) {
         self.section(column, "Clock", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.switch(group, &CLOCK);
 
         self.section(column, "Date and time", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let Some(state) = self.host.state.clone() else {
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(
                 row,
                 if self.host.offered {
@@ -127,7 +127,7 @@ impl SettingsApp {
         };
         let busy = self.host.busy.is_some();
         // Automatic time.
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Set the time automatically",
@@ -145,7 +145,6 @@ impl SettingsApp {
                 .named("Set the time automatically"),
         );
         self.targets.push((toggle, Target::AutomaticTime(!on)));
-        self.ui.add(group, hairline());
 
         // The time zone: one long list with a search box (mockup 41's long menu).
         let current = state.timezone.clone().unwrap_or_default();
@@ -165,7 +164,7 @@ impl SettingsApp {
         } else {
             place(&current)
         };
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Time zone", None);
         let width = if options.len() >= super::overlay::LONG_MENU {
             super::overlay::MENU_LONG
@@ -198,9 +197,7 @@ impl SettingsApp {
             self.host.note
         };
         if let Some(note) = note {
-            self.ui.add(column, super::space(10));
-            self.ui
-                .add(column, Node::label(note).level(TextLevel::Secondary));
+            self.note_below(column, note);
         }
     }
 
@@ -217,7 +214,7 @@ impl SettingsApp {
         };
         let busy = self.host.busy == Some(Change::ComputerName);
         if self.host.renaming {
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             let field = self.ui.add(
                 row,
                 Node::text_field("Computer name", None)
@@ -233,12 +230,9 @@ impl SettingsApp {
             let cancel = self.ui.add(row, Node::button("Cancel").disabled(busy));
             self.targets.push((cancel, Target::Rename(false)));
         } else {
-            let row = self.ui.add(group, self.row_node());
+            let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Name", Some("How this computer shows on the network"));
-            self.ui.add(
-                row,
-                Node::label(Text::Client(name)).level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, Text::Client(name));
             let rename = self.ui.add(row, Node::button("Rename"));
             self.targets.push((rename, Target::Rename(true)));
         }
@@ -250,9 +244,7 @@ impl SettingsApp {
             self.host.name_note
         };
         if let Some(note) = note {
-            self.ui.add(column, super::space(10));
-            self.ui
-                .add(column, Node::label(note).level(TextLevel::Secondary));
+            self.note_below(column, note);
         }
         true
     }

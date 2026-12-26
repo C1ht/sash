@@ -12,16 +12,14 @@ use std::rc::Rc;
 
 use sash_ui::{
     Align, IconSource, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui, UiEvent,
+    rows,
     theme::{Overlay, Surface, TextLevel, Theme},
 };
 
 const WIDTH: i32 = 440;
 const PADDING: i32 = 26;
 const RADIUS: f32 = 21.0;
-const LIST_RADIUS: f32 = 13.0;
-const ROW: i32 = 55;
-const ROW_PADDING: i32 = 16;
-const ICON: i32 = 34;
+const BUTTON_PADDING: i32 = 16;
 const BUTTON_RADIUS: f32 = 8.0;
 /// Apps named at most; the rest are counted (PROPOSAL).
 const ROWS: usize = 5;
@@ -103,9 +101,6 @@ impl Question {
             card,
             Node::column()
                 .width(Size::Flex(1))
-                .fill(Paint::Surface(Surface::Raised))
-                .ring(Paint::Hairline, 1.0)
-                .radius(LIST_RADIUS)
                 .group()
                 .named("Open apps"),
         );
@@ -130,7 +125,7 @@ impl Question {
                 buttons,
                 Node::row()
                     .height(Size::Fixed(34))
-                    .padding(sides(ROW_PADDING))
+                    .padding(sides(BUTTON_PADDING))
                     .align(Align::Center)
                     .fill(fill)
                     .radius(BUTTON_RADIUS)
@@ -166,56 +161,16 @@ impl Question {
         // One row for the rest, when they do not fit.
         let shown = if open.len() > ROWS { ROWS - 1 } else { ROWS };
         let more = open.len().saturating_sub(shown);
-        for (i, w) in open.into_iter().take(shown).enumerate() {
-            let row = self.row(i > 0);
-            self.ui.add(row, Node::icon(w.icon).icon_size(ICON));
-            let texts = self.ui.add(row, Node::column().width(Size::Flex(1)));
-            self.ui.add(
-                texts,
-                Node::label(w.app)
-                    .text_style(TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
-            self.ui.add(
-                texts,
-                Node::label(w.title)
-                    .text_style(TextStyle::SMALL)
-                    .level(TextLevel::Secondary)
-                    .width(Size::Flex(1)),
-            );
+        for w in open.into_iter().take(shown) {
+            let row = rows::add_row(&mut self.ui, self.list);
+            rows::add_picture(&mut self.ui, row, w.icon);
+            rows::add_text(&mut self.ui, row, w.app, Some(w.title));
         }
         if more > 0 {
-            let row = self.row(true);
-            self.ui.add(
-                row,
-                Node::label(format!("{more} more windows"))
-                    .text_style(TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
+            let row = rows::add_row(&mut self.ui, self.list);
+            rows::add_text(&mut self.ui, row, format!("{more} more windows"), None);
         }
         self.ui.end_batch();
-    }
-
-    fn row(&mut self, line: bool) -> NodeId {
-        if line {
-            self.ui.add(
-                self.list,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(1))
-                    .fill(Paint::Hairline)
-                    .radius(0.0),
-            );
-        }
-        self.ui.add(
-            self.list,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(ROW))
-                .padding(sides(ROW_PADDING))
-                .spacing(13)
-                .align(Align::Center),
-        )
     }
 
     pub fn handle(&mut self) -> Option<Answer> {

@@ -32,12 +32,11 @@ use sash_ui::{
     controls::{self, Menu, MenuItem},
     icon::{IconLoader, loader::SymbolIcon},
     input::Modifiers,
+    rows,
     scroll::Go,
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
-    tree::{
-        AccessRole, Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle,
-    },
+    tree::{Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
     window_bar::{self, HEIGHT as BAR},
 };
 use tiny_skia::FilterQuality;
@@ -159,9 +158,6 @@ const CUE_STYLE: TextStyle = TextStyle::new(21.0, 500);
 const CUE_PADDING: (i32, i32) = (2, 8);
 const CUE_RADIUS: f32 = 6.0;
 const CUE_GAP: i32 = 13;
-/// The details pane's section headers (PROPOSAL, as the sidebar's "Folders"): 13/600
-/// tertiary, 16 above and 6 below.
-const SECTION: (i32, i32) = (16, 6);
 /// The elapsed time and the seek bar follow playback this often.
 const VIDEO_TICK: Duration = Duration::from_millis(250);
 
@@ -2815,41 +2811,16 @@ impl GalleryApp {
         );
     }
 
-    /// A row of the details pane: the label, and the value cut at the right (client
-    /// text where it is the user's).
-    fn detail_row(&mut self, pane: NodeId, label: impl Into<Text>, value: Text) {
-        self.ui.add(pane, hairline());
-        let row = self.ui.add(
-            pane,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(ROW))
-                .spacing(13)
-                .align(Align::Center),
-        );
-        self.ui
-            .add(row, Node::label(label).level(TextLevel::Secondary));
-        self.ui
-            .add(row, Node::label(value).width(Size::Flex(1)).text_end());
-    }
-
-    /// A section of the details pane: its header (13/600 tertiary) and its rows; none
-    /// when it has no rows.
-    fn detail_section(&mut self, pane: NodeId, header: &'static str, rows: Vec<(Text, Text)>) {
-        if rows.is_empty() {
+    /// A section of the details pane: its heading and its rows (client text where it is
+    /// the user's); none when it has no rows.
+    fn detail_section(&mut self, pane: NodeId, header: &'static str, facts: Vec<(Text, Text)>) {
+        if facts.is_empty() {
             return;
         }
-        self.ui.add(pane, space(SECTION.0));
-        self.ui.add(
-            pane,
-            Node::label(header)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Tertiary)
-                .access_role(AccessRole::Heading(2)),
-        );
-        self.ui.add(pane, space(SECTION.1));
-        for (label, value) in rows {
-            self.detail_row(pane, label, value);
+        rows::add_section(&mut self.ui, pane, header, None);
+        let list = rows::add_rows(&mut self.ui, pane);
+        for (label, value) in facts {
+            rows::add_fact(&mut self.ui, list, label, value);
         }
     }
 
@@ -3056,15 +3027,7 @@ impl GalleryApp {
             self.detail_section(pane, "Subtitles", subs);
         }
         if !item.is_video() {
-            self.ui.add(pane, space(SECTION.0));
-            self.ui.add(
-                pane,
-                Node::label("Brightness")
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::Tertiary)
-                    .access_role(AccessRole::Heading(2)),
-            );
-            self.ui.add(pane, space(8));
+            rows::add_section(&mut self.ui, pane, "Brightness", None);
             let mut node = Node::row()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(HISTOGRAM))
@@ -3241,7 +3204,7 @@ impl GalleryApp {
                 .named("Adjustments")
                 .group(),
         );
-        self.pane_header(pane, "Crop");
+        rows::add_heading(&mut self.ui, pane, "Crop", None);
         let chips = self
             .ui
             .add(pane, Node::row().spacing(5).named("Crop").group());
@@ -3273,13 +3236,11 @@ impl GalleryApp {
             );
             self.targets.push((id, Target::Ratio(ratio)));
         }
-        self.ui.add(pane, space(26));
-        self.pane_header(pane, "Light");
+        rows::add_section(&mut self.ui, pane, "Light", None);
         for i in 0..4 {
             self.slider_group(pane, i);
         }
-        self.ui.add(pane, space(10));
-        self.pane_header(pane, "Colour");
+        rows::add_section(&mut self.ui, pane, "Colour", None);
         for i in 4..6 {
             self.slider_group(pane, i);
         }
@@ -3307,16 +3268,6 @@ impl GalleryApp {
         }
         // The stage draws the edit again.
         self.ui.redraw_all();
-    }
-
-    fn pane_header(&mut self, pane: NodeId, text: &'static str) {
-        self.ui.add(
-            pane,
-            Node::label(text)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Tertiary),
-        );
-        self.ui.add(pane, space(13));
     }
 
     fn slider_group(&mut self, pane: NodeId, i: usize) {

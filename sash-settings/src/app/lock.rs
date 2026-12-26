@@ -27,7 +27,10 @@ mod editor;
 
 #[allow(unused_imports)]
 use super::*;
-use super::{CARD_RADIUS, Decoded, Reaction, SettingsApp, Target, hairline, space};
+use super::{CARD_RADIUS, Decoded, Reaction, SettingsApp, Target, space};
+
+/// The widgets' editor is wider than a page of rows (mockup 47).
+pub(super) const EDITOR: i32 = 780;
 
 /// The settings, by slot (1 to 8 is index 0 to 7).
 pub(super) const KEYS: [&str; PRESETS] = [
@@ -407,6 +410,16 @@ impl SettingsApp {
         id
     }
 
+    /// Whether the widgets' editor shows (its picture needs more width than a page).
+    pub(super) fn edits_widgets(&self) -> bool {
+        let lock = &self.lock;
+        self.page == super::Page::LockScreen
+            && lock.gallery.is_none()
+            && lock.editing.is_some()
+            && lock.city.is_none()
+            && !lock.cities
+    }
+
     pub(super) fn lock_page(&mut self, column: NodeId) {
         self.lock.preview_node = None;
         self.lock.blur = None;
@@ -433,20 +446,17 @@ impl SettingsApp {
         self.presets_row(column);
         // The picture.
         self.section(column, "Picture", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         self.source_row(group, &preset);
         match preset.picture() {
             Source::Colour(chosen) => {
-                self.ui.add(group, hairline());
                 self.swatch_row(group, chosen);
             }
             Source::Folder => {
-                self.ui.add(group, hairline());
                 self.folder_row(group, &preset);
             }
             Source::Own => {
-                self.ui.add(group, hairline());
-                let row = self.ui.add(group, self.row_node());
+                let row = rows::add_row(&mut self.ui, group);
                 self.text_pair(
                     row,
                     "Also the desktop wallpaper",
@@ -460,8 +470,7 @@ impl SettingsApp {
             }
             Source::Desktop => {}
         }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
             row,
             "Blur the picture",
@@ -484,8 +493,8 @@ impl SettingsApp {
         self.lock.blur = Some((slider, label));
         // The clock.
         self.section(column, "Clock", None);
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Position", None);
         let labels: Vec<Text> = ClockPlace::ALL
             .iter()
@@ -497,8 +506,7 @@ impl SettingsApp {
             self.targets
                 .push((id, Target::Act(PageAction::Lock(Action::Clock(c)))));
         }
-        self.ui.add(group, hairline());
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Show the date", None);
         let toggle = self
             .ui
@@ -507,7 +515,7 @@ impl SettingsApp {
             .push((toggle, Target::Act(PageAction::Lock(Action::Date))));
         // What shows while locked.
         self.section(column, "Shown when locked", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let (items, targets): (Vec<MenuItem>, Vec<Target>) = Notices::ALL
             .into_iter()
             .map(|n| {
@@ -529,7 +537,6 @@ impl SettingsApp {
             items,
             targets,
         );
-        self.ui.add(group, hairline());
         let layout = preset.layout();
         let placed: Text = match layout.as_slice() {
             [] => "None".into(),
@@ -552,8 +559,8 @@ impl SettingsApp {
         let count = presets.iter().flatten().count();
         let in_use = self.preset_in_use();
         let shown = self.edited_slot();
-        let group = self.group(column);
-        let row = self.ui.add(group, self.row_node());
+        let group = rows::add_rows(&mut self.ui, column);
+        let row = rows::add_row(&mut self.ui, group);
         let detail = match (shown, in_use) {
             (Some(s), Some(u)) if s == u => "The lock screen shows this one",
             (Some(_), _) => "Not in use: Use shows it when locked",
@@ -566,10 +573,7 @@ impl SettingsApp {
         self.text_pair(row, title, Some(detail));
         if let Some(d) = &self.lock.deleted {
             let slot = d.slot;
-            self.ui.add(
-                row,
-                Node::label(format!("Preset {slot} deleted")).level(TextLevel::Secondary),
-            );
+            rows::add_value(&mut self.ui, row, format!("Preset {slot} deleted"));
             let undo = self.ui.add(row, Node::button("Undo"));
             self.targets.push((undo, Target::LockUndo));
         }
@@ -638,6 +642,7 @@ impl SettingsApp {
                 icon: None,
                 width,
                 open,
+                bare: true,
             },
             &self.loader,
         );
@@ -732,7 +737,7 @@ impl SettingsApp {
 
     /// The plain colours (sash-theme's LOCK_COLOUR_*), as the accent swatches.
     fn swatch_row(&mut self, group: NodeId, chosen: Swatch) {
-        let row = self.ui.add(group, self.row_node());
+        let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Colour", Some(chosen.label()));
         let swatches = self
             .ui

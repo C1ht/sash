@@ -22,11 +22,12 @@ use sash_text::ClientText;
 use sash_ui::{
     Input, Key, Modifiers, Pointer, Text, TextLevel, Ui, UiEvent, View,
     app::{Ctl, DialogSpec, PopupSide, PopupSpec, SurfaceId, Transfer, Waker, WindowSpec},
-    controls::CONTROL_RADIUS,
+    controls::{self, CONTROL_RADIUS, Dropdown},
     geometry::Rect,
     icon::Symbol,
-    theme::{Overlay, Surface},
-    tree::{AccessRole, Align, Node, NodeId, Paint, Size, TextStyle},
+    rows,
+    theme::Surface,
+    tree::{AccessRole, Align, Node, NodeId, Size, TextStyle},
     window_bar::Row,
 };
 
@@ -46,20 +47,15 @@ use crate::{
 const WIDTH: i32 = 377;
 /// The sides (the rows' own 10 included), the top and the bottom.
 const SIDES: i32 = 21;
-const IN_ROW: i32 = 10;
 const TOP: i32 = 10;
 const BOTTOM: i32 = 21;
 const PICTURE: i32 = 89;
 /// Several: three pictures, one beside the other by this much.
 const PICTURES: (i32, i32) = (72, 34);
-const ROW: i32 = 39;
-const PRESSED_ROW: i32 = 44;
-const TWO_LINES: i32 = 55;
 const CHOICE: i32 = 34;
 const COPY: i32 = 24;
 const COPY_RADIUS: f32 = 6.0;
 const GLYPH: i32 = 15;
-const ARROW: i32 = 13;
 const MENU: i32 = 199;
 const MENU_GAP: i32 = 8;
 /// Windows open at once, at most: the oldest goes.
@@ -480,12 +476,11 @@ impl FilesApp {
         props.controls.clear();
         props.size_row = None;
         let root = props.ui.root();
-        let edge = SIDES - IN_ROW;
         let page = Node::column()
             .width(Size::Flex(1))
             .height(Size::Flex(1))
             .align(Align::Stretch)
-            .padding(super::insets(TOP, edge, BOTTOM, edge))
+            .padding(super::insets(TOP, SIDES, BOTTOM, SIDES))
             .scrolls("files.properties");
         let page = props.ui.add(root, page);
         match props.page {
@@ -553,17 +548,18 @@ impl FilesApp {
             .level(TextLevel::Secondary);
         middle(&mut props.ui, page, words, 17);
         props.ui.add(page, space(21));
+        let page = rows::add_rows(&mut props.ui, page);
 
         let size = match props.drive {
             Some(u) => format!("{} free of {}", format::size(u.free), format::size(u.total)),
             None if props.exact => format!("{} bytes", format::thousands(props.bytes as usize)),
             None => format::size(props.bytes),
         };
-        props.size_row = Some(fact(&mut props.ui, page, "Size", size));
+        props.size_row = Some(rows::add_fact(&mut props.ui, page, "Size", size));
         if let Some(dir) = props.location.clone() {
             let text = places::display(&dir, self.home.as_deref());
             let text = ClientText::from(text.as_str());
-            let row = fact(&mut props.ui, page, "Location", text);
+            let row = rows::add_fact(&mut props.ui, page, "Location", text);
             let (glyph, level) = if props.copied {
                 (Symbol::Check, TextLevel::Accent)
             } else {
@@ -583,20 +579,20 @@ impl FilesApp {
         }
         let now = sash_ui::clock::epoch_now();
         if let Some(at) = props.created {
-            fact(&mut props.ui, page, "Created", format::when(at, now));
+            rows::add_fact(&mut props.ui, page, "Created", format::when(at, now));
         }
         let modified = match &one {
             Some(one) => format::when(one.entry.modified, now),
             None => days(&props.subjects, now),
         };
-        fact(&mut props.ui, page, "Modified", modified);
+        rows::add_fact(&mut props.ui, page, "Modified", modified);
         if let Some(mime) = props.mime().map(str::to_owned) {
             let (usual, _) = self.openers(&[mime]);
             let name: Text = match usual {
                 Some(i) => self.apps().name(i).into(),
                 None => "Choose an app".into(),
             };
-            let row = row(&mut props.ui, page, "Opens with", PRESSED_ROW);
+            let row = named_row(&mut props.ui, page, "Opens with");
             self.choice(props, row, "Opens with", name, false, Does::OpensWith);
         }
         self.permissions_row(props, page);
@@ -608,26 +604,10 @@ impl FilesApp {
             rights::words(it.entry.mode, folder, it.entry.uid == self.me)
         })
         .unwrap_or(MIXED);
-        line(&mut props.ui, page);
-        let row = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(PRESSED_ROW))
-            .padding(super::insets(0, IN_ROW, 0, IN_ROW))
-            .spacing(IN_ROW)
-            .align(Align::Center)
-            .radius(CONTROL_RADIUS)
-            .pressable("Permissions")
-            .description(words);
-        let row = props.ui.add(page, row);
-        props
-            .ui
-            .add(row, Node::label("Permissions").text_style(TextStyle::LABEL));
-        let value = Node::label(words)
-            .text_style(TextStyle::SMALL)
-            .level(TextLevel::Secondary);
-        props.ui.add(row, value.width(Size::Flex(1)).text_end());
-        let arrow = Node::icon(self.symbol(Symbol::ChevronRight)).icon_size(ARROW);
-        props.ui.add(row, arrow.level(TextLevel::Secondary));
+        let row = rows::row().pressable("Permissions").description(words);
+        let row = rows::add(&mut props.ui, page, row);
+        rows::add_text(&mut props.ui, row, "Permissions", None);
+        rows::add_way(&mut props.ui, row, &self.loader, Some(words.into()));
         props.controls.push((row, Does::Permissions));
     }
 
@@ -641,26 +621,16 @@ impl FilesApp {
         disabled: bool,
         does: Does,
     ) {
-        let button = Node::row()
-            .height(Size::Fixed(CHOICE))
-            .padding(super::insets(0, IN_ROW, 0, IN_ROW))
-            .spacing(MENU_GAP)
-            .align(Align::Center)
-            .radius(CONTROL_RADIUS)
-            .pressable(name)
-            .value_text(value.clone())
-            .disabled(disabled)
-            .access_role(AccessRole::ComboBox);
-        let button = props.ui.add(row, button);
-        let level = if disabled {
-            TextLevel::Secondary
-        } else {
-            TextLevel::Primary
+        let d = Dropdown {
+            name: name.into(),
+            value,
+            icon: None,
+            width: WIDTH - 2 * SIDES,
+            open: false,
+            bare: true,
         };
-        let value = Node::label(value).text_style(TextStyle::LABEL).level(level);
-        props.ui.add(button, value);
-        let arrow = Node::icon(self.symbol(Symbol::ChevronDown)).icon_size(ARROW);
-        props.ui.add(button, arrow.level(TextLevel::Secondary));
+        let button = controls::add_dropdown(&mut props.ui, row, d, &self.loader);
+        props.ui.set_disabled(button, disabled);
         props.controls.push((button, does));
     }
 
@@ -686,17 +656,13 @@ impl FilesApp {
             .text_style(TextStyle::new(15.0, 600))
             .access_role(AccessRole::Heading(1));
         props.ui.add(top, title);
+        let page = rows::add_rows(&mut props.ui, page);
 
         let mine = props.subjects.iter().all(|it| it.entry.uid == self.me);
         for who in Who::ALL {
             let level = common(&props.subjects, |it| rights::level(it.entry.mode, who));
             let words = level.map_or(MIXED, Level::words);
-            let height = PRESSED_ROW;
-            let row = if who == Who::You {
-                plain_row(&mut props.ui, page, who.words(), height)
-            } else {
-                row(&mut props.ui, page, who.words(), height)
-            };
+            let row = named_row(&mut props.ui, page, who.words());
             self.choice(
                 props,
                 row,
@@ -708,45 +674,26 @@ impl FilesApp {
         }
         if props.all(Kind::File) {
             let on = props.subjects.iter().all(|it| rights::runs(it.entry.mode));
-            line(&mut props.ui, page);
-            let row = Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TWO_LINES))
-                .padding(super::insets(0, IN_ROW, 0, IN_ROW))
-                .align(Align::Center);
-            let row = props.ui.add(page, row);
-            let words = props.ui.add(row, Node::column().width(Size::Flex(1)));
-            let text = |text, level| {
-                Node::label(text)
-                    .text_style(TextStyle::SMALL)
-                    .level(level)
-                    .height(Size::Fixed(17))
-            };
-            props
-                .ui
-                .add(words, text("Can run as a program", TextLevel::Primary));
-            props.ui.add(
-                words,
-                text("For scripts and apps you trust", TextLevel::Secondary),
+            let row = rows::add_row(&mut props.ui, page);
+            let detail = "For scripts and apps you trust";
+            rows::add_text(
+                &mut props.ui,
+                row,
+                "Can run as a program",
+                Some(detail.into()),
             );
             let switch = Node::toggle(on)
                 .named("Can run as a program")
-                .description("For scripts and apps you trust")
+                .description(detail)
                 .disabled(!mine);
             let switch = props.ui.add(row, switch);
             props.controls.push((switch, Does::Run(!on)));
         }
         if props.all(Kind::Folder) {
-            line(&mut props.ui, page);
-            let row = Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(PRESSED_ROW))
-                .padding(super::insets(0, IN_ROW, 0, IN_ROW))
-                .align(Align::Center)
-                .radius(CONTROL_RADIUS)
+            let row = rows::row()
                 .pressable("Do the same for everything inside")
                 .disabled(!mine || !self.work.is_empty());
-            let row = props.ui.add(page, row);
+            let row = rows::add(&mut props.ui, page, row);
             let level = if mine {
                 TextLevel::Primary
             } else {
@@ -760,12 +707,8 @@ impl FilesApp {
         }
         if !mine {
             props.ui.add(page, space(8));
-            let note = Node::row().padding(super::insets(0, IN_ROW, 0, IN_ROW));
-            let note = props.ui.add(page, note);
-            let words = Node::label("Only its owner can change this.")
-                .text_style(TextStyle::SMALL)
-                .level(TextLevel::Secondary);
-            props.ui.add(note, words);
+            let words = "Only its owner can change this.";
+            rows::add_words(&mut props.ui, page, words, WIDTH - 2 * SIDES);
         }
     }
 
@@ -1138,57 +1081,10 @@ fn close(mut props: Props, ctl: &mut Ctl) {
     ctl.destroy(props.surface);
 }
 
-/// The line above a row.
-fn line(ui: &mut Ui, page: NodeId) {
-    let around = Node::row()
-        .width(Size::Flex(1))
-        .padding(super::insets(0, IN_ROW, 0, IN_ROW));
-    let around = ui.add(page, around);
-    ui.add(
-        around,
-        super::hairline()
-            .fill(Paint::Overlay(Overlay::Hover))
-            .radius(0.0),
-    );
-}
-
-/// A row with its quiet name, for a control at its end (whose own padding ends it).
-fn plain_row(ui: &mut Ui, page: NodeId, name: &'static str, height: i32) -> NodeId {
-    let row = Node::row()
-        .width(Size::Flex(1))
-        .height(Size::Fixed(height))
-        .padding(super::insets(0, 0, 0, IN_ROW))
-        .spacing(IN_ROW)
-        .align(Align::Center);
-    let row = ui.add(page, row);
-    let name = Node::label(name)
-        .text_style(TextStyle::SMALL)
-        .level(TextLevel::Secondary);
-    ui.add(row, name.width(Size::Flex(1)));
-    row
-}
-
-fn row(ui: &mut Ui, page: NodeId, name: &'static str, height: i32) -> NodeId {
-    line(ui, page);
-    plain_row(ui, page, name, height)
-}
-
-/// A row with a value.
-fn fact(ui: &mut Ui, page: NodeId, name: &'static str, value: impl Into<Text>) -> NodeId {
-    line(ui, page);
-    let row = Node::row()
-        .width(Size::Flex(1))
-        .height(Size::Fixed(ROW))
-        .padding(super::insets(0, IN_ROW, 0, IN_ROW))
-        .spacing(IN_ROW)
-        .align(Align::Center);
-    let row = ui.add(page, row);
-    let name = Node::label(name)
-        .text_style(TextStyle::SMALL)
-        .level(TextLevel::Secondary);
-    ui.add(row, name);
-    let value = Node::label(value).text_style(TextStyle::SMALL);
-    ui.add(row, value.width(Size::Flex(1)).text_end());
+/// A row with its name, for a control at its end.
+fn named_row(ui: &mut Ui, page: NodeId, name: &'static str) -> NodeId {
+    let row = rows::add_row(ui, page);
+    rows::add_text(ui, row, name, None);
     row
 }
 

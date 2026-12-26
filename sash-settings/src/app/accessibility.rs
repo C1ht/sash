@@ -11,7 +11,7 @@ use super::*;
 pub(super) const SCREEN_READER: Switch = Switch {
     key: "accessibility.screen_reader",
     title: "Screen reader",
-    detail: "Orca reads out what is on the screen. Super+Alt+S turns it on or off anywhere, also on the lock screen",
+    detail: "Orca reads out what is on the screen. Super+Alt+S turns it on or off, also while locked",
 };
 
 /// The switch, Orca not installed (or not owned by root): said calmly, still settable.
@@ -30,7 +30,7 @@ impl SettingsApp {
     /// The page: one group with the screen reader's switch.
     pub(super) fn accessibility_page(&mut self, column: NodeId) {
         self.section(column, "Seeing", None);
-        let group = self.group(column);
+        let group = rows::add_rows(&mut self.ui, column);
         let switch = if self.screen_reader_available() {
             &SCREEN_READER
         } else {
