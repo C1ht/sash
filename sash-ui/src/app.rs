@@ -111,7 +111,12 @@ use crate::{
         },
         system_monitor::sash_system_monitor_v1::{self, SashSystemMonitorV1},
         text_editor::sash_text_editor_v1::{self, SashTextEditorV1},
+        window_bar::{
+            sash_window_bar_v1::SashWindowBarV1,
+            sash_window_row_v1::{self, SashWindowRowV1},
+        },
     },
+    scroll,
 };
 
 /// A surface of the app.
@@ -285,6 +290,9 @@ pub enum ShellEvent {
     ScreenReaderProcess(std::os::fd::OwnedFd),
     /// That screen reader is gone.
     ScreenReaderEnded,
+    /// An app sash-wm started waits to be put in a control group of its own (version 28,
+    /// only after `Ctl::place_apps`).
+    AppStarted(std::os::fd::OwnedFd),
     /// A key for the screen reader (version 23). Never logged.
     ScreenReaderKey(ReaderKey),
     /// The emoji keybind (version 25): show the picker on the display with this number,
@@ -303,6 +311,23 @@ pub enum ShellEvent {
     FocusDock {
         display: u32,
     },
+    /// A right click on a window's bar, or its keybind (version 29): show the window menu
+    /// for it, its top left corner at `at` on the display with this number.
+    WindowMenu {
+        identifier: String,
+        display: u32,
+        at: (i32, i32),
+        state: WindowMenuState,
+    },
+}
+
+/// What the window menu says of its window (sash_shell_v1 version 29).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowMenuState {
+    pub maximized: bool,
+    pub can_maximize: bool,
+    pub on_top: bool,
+    pub can_keep_on_top: bool,
 }
 
 /// How a picked emoji reaches the user's text (sash_shell_v1 version 25).
@@ -443,6 +468,8 @@ pub enum OwnApp {
     SystemMonitor,
     Calculator,
     Calendar,
+    /// (sash_shell_v1 version 30.)
+    Terminal,
 }
 
 /// One window of the window switcher: its foreign toplevel identifier and its size
@@ -466,6 +493,19 @@ pub enum MediaKey {
     Previous,
     BrightnessUp,
     BrightnessDown,
+}
+
+/// `Ctl::take_asked`'s answers. Tests only: a test may print them.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    Quit,
+    NewWindow,
+    Paste,
+    Title(String),
+    BarTone(Option<sash_theme::Color>),
+    Blur(bool),
+    Clipboard(Vec<u8>),
 }
 
 impl std::fmt::Debug for ShellEvent {
@@ -528,6 +568,7 @@ impl std::fmt::Debug for ShellEvent {
             }
             ShellEvent::ScreenReaderProcess(_) => write!(f, "ScreenReaderProcess"),
             ShellEvent::ScreenReaderEnded => write!(f, "ScreenReaderEnded"),
+            ShellEvent::AppStarted(_) => write!(f, "AppStarted"),
             ShellEvent::ScreenReaderKey(_) => write!(f, "ScreenReaderKey"),
             ShellEvent::EmojiShow { display, way, at } => {
                 write!(f, "EmojiShow({display}, {way:?}, {at:?})")
@@ -535,6 +576,9 @@ impl std::fmt::Debug for ShellEvent {
             ShellEvent::EmojiHide => write!(f, "EmojiHide"),
             ShellEvent::FocusDock { display } => write!(f, "FocusDock({display})"),
             ShellEvent::EmojiKey(..) => write!(f, "EmojiKey"),
+            ShellEvent::WindowMenu { display, state, .. } => {
+                write!(f, "WindowMenu({display}, {state:?})")
+            }
         }
     }
 }
@@ -622,9 +666,10 @@ pub struct WindowLook {
     pub fullscreen: bool,
     /// The window has the keyboard focus (xdg's activated state).
     pub focused: bool,
-    /// The window draws its own top row (asked with `WindowSpec::own_bar` and granted:
-    /// client-side decorations); false when the compositor draws a bar.
-    pub own_bar: bool,
+    /// The window's bar is the app's to fill (`WindowSpec::fills_bar`, granted): the
+    /// width at its left that is the compositor's buttons', 0 with none (a tile). None:
+    /// the compositor draws an ordinary bar over the window (`window_bar::Place`).
+    pub bar_buttons: Option<i32>,
 }
 
 /// What the app is told.
@@ -648,6 +693,19 @@ pub enum Event {
         surface: SurfaceId,
         input: Input,
         now: Duration,
+    },
+    /// A key of a surface that asked for them as they are (`App::raw_keys`).
+    Key {
+        surface: SurfaceId,
+        key: crate::input::RawKey,
+        now: Duration,
+    },
+    /// The secondary or middle button went up over (or was held from) such a surface.
+    ButtonReleased {
+        surface: SurfaceId,
+        middle: bool,
+        x: f64,
+        y: f64,
     },
     /// The keyboard entered or left a surface.
     KeyboardFocus {
@@ -741,6 +799,8 @@ impl Event {
             Event::Configured { .. } => "Configured",
             Event::Closed { .. } => "Closed",
             Event::Input { .. } => "Input",
+            Event::Key { .. } => "Key",
+            Event::ButtonReleased { .. } => "ButtonReleased",
             Event::KeyboardFocus { .. } => "KeyboardFocus",
             Event::Shell(_) => "Shell",
             Event::Editor(_) => "Editor",
@@ -852,11 +912,19 @@ enum Command {
     StartGallery,
     OpenInGallery(String),
     OpenInFiles(String),
+    OpenFilesWindow(String, bool),
     OpenSoftware(String),
     StartSystemMonitor,
     StartCalculator,
     StartCalendar,
     ShowDesktop,
+    MaximizeWindow(String, bool),
+    SetOnTop(String, bool),
+    SetBarItems(SurfaceId, Vec<Rect>),
+    SetBarTone(SurfaceId, Option<sash_theme::Color>),
+    SetBarContent(SurfaceId, bool),
+    NewWindow(SurfaceId),
+    PlaceApps(u32),
     StartNew(OwnApp),
     WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
@@ -899,6 +967,7 @@ pub struct Ctl {
     text_editor_bound: bool,
     gallery_bound: bool,
     files_bound: bool,
+    files_windows: bool,
     software_bound: bool,
     monitor_bound: bool,
     /// ext-image-copy-capture-v1 is bound (the shell's privileged connection).
@@ -940,6 +1009,7 @@ impl Ctl {
             text_editor_bound: false,
             gallery_bound: false,
             files_bound: false,
+            files_windows: false,
             software_bound: false,
             monitor_bound: false,
             capture_bound: false,
@@ -1196,6 +1266,28 @@ impl Ctl {
         self.commands.push(Command::SecureInput(on));
     }
 
+    /// What a detached Ctl was asked since the last time, of what `Asked` names (apps'
+    /// tests).
+    #[doc(hidden)]
+    pub fn take_asked(&mut self) -> Vec<Asked> {
+        let of = |c| {
+            Some(match c {
+                Command::Quit => Asked::Quit,
+                Command::NewWindow(_) => Asked::NewWindow,
+                Command::Paste(..) => Asked::Paste,
+                Command::SetTitle(_, title) => Asked::Title(title),
+                Command::SetBarTone(_, tone) => Asked::BarTone(tone),
+                Command::SetBlur(_, region) => Asked::Blur(region.is_some()),
+                Command::SetClipboard(t) => {
+                    let first = t.data.into_iter().next().map(|d| d.1);
+                    Asked::Clipboard(first.unwrap_or_default())
+                }
+                _ => return None,
+            })
+        };
+        self.commands.drain(..).filter_map(of).collect()
+    }
+
     /// What was last asked with `set_secure_input` and not yet passed on (tests).
     #[doc(hidden)]
     pub fn secure_input_asked(&self) -> Option<bool> {
@@ -1328,6 +1420,20 @@ impl Ctl {
         self.commands.push(Command::OpenInFiles(path.to_owned()));
     }
 
+    /// Whether a folder can get a Files window of its own (sash_files_v1 version 2:
+    /// Files).
+    pub fn has_files_windows(&self) -> bool {
+        self.files_windows
+    }
+
+    /// Asks sash-wm for a Files window of its own for the folder `path` (absolute,
+    /// UTF-8): a tab that leaves this one. `at_pointer`: it was let go at the pointer,
+    /// and goes into the Files window that is there, if one is.
+    pub fn open_files_window(&mut self, path: &str, at_pointer: bool) {
+        self.commands
+            .push(Command::OpenFilesWindow(path.to_owned(), at_pointer));
+    }
+
     /// Whether Software can be opened at a place through sash-wm (sash_software_v1
     /// bound: Settings and Software).
     pub fn has_software(&self) -> bool {
@@ -1365,6 +1471,55 @@ impl Ctl {
     /// 27; nothing on an older compositor).
     pub fn show_desktop(&mut self) {
         self.commands.push(Command::ShowDesktop);
+    }
+
+    /// Maximizes a window, or restores it, as its bar's button (sash_shell_v1 version 29;
+    /// nothing on an older compositor).
+    pub fn maximize_window(&mut self, identifier: &str, on: bool) {
+        self.commands
+            .push(Command::MaximizeWindow(identifier.to_owned(), on));
+    }
+
+    /// Keeps a floating window above the other ones, or no longer (version 29).
+    pub fn keep_window_on_top(&mut self, identifier: &str, on: bool) {
+        self.commands
+            .push(Command::SetOnTop(identifier.to_owned(), on));
+    }
+
+    /// Where the app's own things are in the bar of the window `surface` (logical, the
+    /// surface's coordinates; `window_bar::Built::items`): presses there are the app's,
+    /// anywhere else in the bar the compositor's (dragging, double click, the window
+    /// menu). Sent only when it changed; nothing for a window that does not fill its bar.
+    pub fn set_bar_items(&mut self, surface: SurfaceId, items: Vec<Rect>) {
+        self.commands.push(Command::SetBarItems(surface, items));
+    }
+
+    /// The colour the compositor paints the bar of the window `surface` with, in place of
+    /// the theme's (sash_window_bar_v1 version 2; nothing on an older one): a glass
+    /// window's own tint, or a warning. Its buttons are drawn to be read on it. None: the
+    /// theme's again.
+    pub fn set_bar_tone(&mut self, surface: SurfaceId, tone: Option<sash_theme::Color>) {
+        self.commands.push(Command::SetBarTone(surface, tone));
+    }
+
+    /// Whether the window's first `window_bar::HEIGHT` rows are the app's content while
+    /// it has no buttons (a tile): the pointer is the app's there, but for the edges that
+    /// resize (sash_window_bar_v1 version 2).
+    pub fn set_bar_content(&mut self, surface: SurfaceId, content: bool) {
+        self.commands.push(Command::SetBarContent(surface, content));
+    }
+
+    /// Asks for another window of this app, a process of its own, as the dock's New window
+    /// (sash_window_bar_v1 version 2; only while `surface` has the keyboard).
+    pub fn new_window(&mut self, surface: SurfaceId) {
+        self.commands.push(Command::NewWindow(surface));
+    }
+
+    /// Whether this shell can put the apps sash-wm starts in control groups of their own
+    /// (`ShellEvent::AppStarted`; sash_shell_v1 version 28; nothing on an older one): 0
+    /// no, 1 yes, 2 slowly, so that they do not wait for it.
+    pub fn place_apps(&mut self, how: u32) {
+        self.commands.push(Command::PlaceApps(how));
     }
 
     /// Asks sash-wm to start another copy of one of Sash's own apps, whether or not one
@@ -1603,6 +1758,13 @@ pub trait App: 'static {
 
     fn event(&mut self, event: Event, ctl: &mut Ctl);
 
+    /// Whether the keys typed into `surface` arrive as they are (`Event::Key`: every key,
+    /// its repeats and its release) and the other buttons' releases too
+    /// (`Event::ButtonReleased`), in place of what they mean to a widget. A terminal.
+    fn raw_keys(&self, _surface: SurfaceId) -> bool {
+        false
+    }
+
     /// Whether `surface` animates (it is then drawn every frame).
     fn animating(&self, _surface: SurfaceId) -> bool {
         false
@@ -1712,9 +1874,9 @@ pub struct WindowSpec {
     /// The size it opens at (logical), when the compositor lets it choose.
     pub size: (u32, u32),
     pub min_size: (u32, u32),
-    /// The window draws its own top row (the Text Editor): it asks for client-side
-    /// decorations; `Event::WindowLook` says whether it got them.
-    pub own_bar: bool,
+    /// The app puts its own things in the window's bar (`crate::window_bar`): the first
+    /// 34 rows of the window are then the bar. `Event::WindowLook` says whether it may.
+    pub fills_bar: bool,
 }
 
 /// What makes a window a dialog (`Ctl::create_dialog`). The handle and the token are
@@ -1723,6 +1885,8 @@ pub struct WindowSpec {
 pub struct DialogSpec {
     /// An xdg-foreign (zxdg_exporter_v2) handle of the window it belongs to.
     pub parent: Option<String>,
+    /// Or a window of the app itself.
+    pub within: Option<SurfaceId>,
     /// Keeps the keyboard from its parent while shown (xdg_dialog_v1.set_modal).
     pub modal: bool,
     /// An activation token to ask for focus with once the window shows.
@@ -1734,7 +1898,7 @@ impl std::fmt::Debug for DialogSpec {
         write!(
             f,
             "DialogSpec(parent {}, modal {}, token {})",
-            self.parent.is_some(),
+            self.parent.is_some() || self.within.is_some(),
             self.modal,
             self.token.is_some()
         )
@@ -1773,6 +1937,24 @@ struct Surf {
     /// since (`TRIM_AFTER`).
     drawn_at: Option<Instant>,
     trimmed: bool,
+    /// The window's bar, filled by the app (`WindowSpec::fills_bar`).
+    row: Option<BarRow>,
+}
+
+/// A window's bar the app fills: the compositor's object, the width of the buttons as of
+/// the configure to come, and what the app last said is its own.
+struct BarRow {
+    object: SashWindowRowV1,
+    buttons: i32,
+    items: Vec<Rect>,
+    tone: Option<sash_theme::Color>,
+    content: bool,
+}
+
+impl Drop for BarRow {
+    fn drop(&mut self) {
+        self.object.destroy();
+    }
 }
 
 impl Surf {
@@ -1792,6 +1974,7 @@ impl Surf {
             free_size: false,
             drawn_at: None,
             trimmed: false,
+            row: None,
         }
     }
 
@@ -1908,6 +2091,7 @@ struct Inner<A: App> {
     /// What sash-wm was last told (sash_settings_v1.set_secure_input).
     secure_sent: bool,
     blur: Option<SashBlurV1>,
+    window_bar: Option<SashWindowBarV1>,
     text_editor: Option<SashTextEditorV1>,
     gallery: Option<SashGalleryV1>,
     files: Option<SashFilesV1>,
@@ -1975,6 +2159,8 @@ impl<A: App> Runtime<A> {
         app: A,
         start: impl FnOnce(&mut A, &mut Ctl),
     ) -> Result<Self, Error> {
+        // On until the setting says otherwise.
+        scroll::set_smooth(true);
         let (globals, mut queue) = registry_queue_init::<Inner<A>>(&conn)
             .map_err(|err| Error::Connect(err.to_string()))?;
         let qh = queue.handle();
@@ -1999,8 +2185,9 @@ impl<A: App> Runtime<A> {
         // start_new and press_modifiers, 19 start_file_chooser; an older compositor
         // never gets them.
         // 23 the screen reader's keys, 25 the emoji picker, 26 start_calendar,
-        // 27 the dock's keyboard and show_desktop.
-        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=27, ()).ok();
+        // 27 the dock's keyboard and show_desktop, 28 place_apps, 29 the window menu,
+        // 30 the Terminal.
+        let shell = globals.bind::<SashShellV1, _, _>(&qh, 1..=30, ()).ok();
         let list = bind_optional::<ExtForeignToplevelListV1, A>(&globals, &qh);
         let activation = bind_optional::<XdgActivationV1, A>(&globals, &qh);
         let importer = bind_optional::<ZxdgImporterV2, A>(&globals, &qh);
@@ -2010,9 +2197,11 @@ impl<A: App> Runtime<A> {
         let blur = globals
             .bind::<SashBlurV1, _, _>(&qh, 1..=SHADOW_SINCE, ())
             .ok();
+        // Version 2 adds set_tone and set_content.
+        let window_bar = globals.bind::<SashWindowBarV1, _, _>(&qh, 1..=2, ()).ok();
         let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
         let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
-        let files = bind_optional::<SashFilesV1, A>(&globals, &qh);
+        let files = globals.bind::<SashFilesV1, _, _>(&qh, 1..=2, ()).ok();
         let software = bind_optional::<SashSoftwareV1, A>(&globals, &qh);
         let monitor = bind_optional::<SashSystemMonitorV1, A>(&globals, &qh);
         let data_manager = transfer::Transfers::bind::<A>(&globals, &qh);
@@ -2085,6 +2274,7 @@ impl<A: App> Runtime<A> {
                 text_editor_bound: text_editor.is_some(),
                 gallery_bound: gallery.is_some(),
                 files_bound: files.is_some(),
+                files_windows: files.as_ref().is_some_and(|f| f.version() >= 2),
                 software_bound: software.is_some(),
                 monitor_bound: monitor.is_some(),
                 capture_bound: captures.available(),
@@ -2118,6 +2308,7 @@ impl<A: App> Runtime<A> {
             secure_asked: false,
             secure_sent: false,
             blur,
+            window_bar,
             text_editor,
             gallery,
             files,
@@ -2148,6 +2339,11 @@ impl<A: App> Runtime<A> {
             .map_err(|err| Error::Connect(err.to_string()))?;
         start(&mut inner.app, &mut inner.ctl);
         inner.run_commands();
+        // The watchdog hears when a poll returns (stall.rs); without it a dispatch is timed
+        // from its first phase.
+        let _ = event_loop
+            .handle()
+            .insert_source(crate::stall::Woke, |_, _, _| {});
         let wayland = WaylandSource::new(conn, queue)
             .insert(event_loop.handle())
             .map_err(|err| Error::Io(io::Error::other(err.error)))?;
@@ -2186,8 +2382,16 @@ impl<A: App> Runtime<A> {
 
     /// Runs until the app quits or the connection fails.
     pub fn run(mut self) -> Result<(), Error> {
-        while self.dispatch(None)? {}
-        Ok(())
+        let ended = loop {
+            match self.dispatch(None) {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(err) => break Err(err),
+            }
+        };
+        // An app started just before (scope.rs) is not left half started.
+        crate::scope::finish();
+        ended
     }
 
     pub fn app(&self) -> &A {
@@ -2761,6 +2965,13 @@ impl<A: App> Inner<A> {
                     files.open(path);
                 }
             }
+            Command::OpenFilesWindow(path, at_pointer) => {
+                if let Some(files) = &self.files
+                    && files.version() >= 2
+                {
+                    files.open_window(path, u32::from(at_pointer));
+                }
+            }
             Command::OpenSoftware(place) => {
                 if let Some(software) = &self.software {
                     software.open(place);
@@ -2794,9 +3005,74 @@ impl<A: App> Inner<A> {
                     shell.show_desktop();
                 }
             }
+            Command::MaximizeWindow(identifier, on) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 29
+                {
+                    shell.set_maximized(identifier, u32::from(on));
+                }
+            }
+            Command::SetOnTop(identifier, on) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 29
+                {
+                    shell.set_on_top(identifier, u32::from(on));
+                }
+            }
+            Command::SetBarItems(id, items) => {
+                if let Some(row) = self.surfaces.get_mut(&id).and_then(|s| s.row.as_mut())
+                    && row.items != items
+                {
+                    let bytes = items
+                        .iter()
+                        .flat_map(|r| [r.x, r.y, r.w, r.h])
+                        .flat_map(i32::to_ne_bytes)
+                        .collect();
+                    row.object.set_items(bytes);
+                    row.items = items;
+                }
+            }
+            Command::SetBarTone(id, tone) => {
+                if let Some(row) = self.surfaces.get_mut(&id).and_then(|s| s.row.as_mut())
+                    && row.object.version() >= 2
+                    && row.tone != tone
+                {
+                    row.object
+                        .set_tone(tone.map_or(0, |t| u32::from(t.a8()) << 24 | t.rgb));
+                    row.tone = tone;
+                }
+            }
+            Command::NewWindow(id) => {
+                if let Some(row) = self.surfaces.get(&id).and_then(|s| s.row.as_ref())
+                    && row.object.version() >= 2
+                {
+                    row.object.new_window();
+                }
+            }
+            Command::SetBarContent(id, content) => {
+                if let Some(row) = self.surfaces.get_mut(&id).and_then(|s| s.row.as_mut())
+                    && row.object.version() >= 2
+                    && row.content != content
+                {
+                    row.object.set_content(u32::from(content));
+                    row.content = content;
+                }
+            }
+            Command::PlaceApps(how) => {
+                if let Some(shell) = &self.shell
+                    && shell.version() >= 28
+                {
+                    shell.place_apps(how);
+                }
+            }
             Command::StartNew(app) => {
                 if let Some(shell) = &self.shell
-                    && shell.version() >= if app == OwnApp::Calendar { 26 } else { 13 }
+                    && shell.version()
+                        >= match app {
+                            OwnApp::Calendar => 26,
+                            OwnApp::Terminal => 30,
+                            _ => 13,
+                        }
                 {
                     use sash_shell_v1::App as P;
                     shell.start_new(match app {
@@ -2808,6 +3084,7 @@ impl<A: App> Inner<A> {
                         OwnApp::SystemMonitor => P::SystemMonitor,
                         OwnApp::Calculator => P::Calculator,
                         OwnApp::Calendar => P::Calendar,
+                        OwnApp::Terminal => P::Terminal,
                     });
                 }
             }
@@ -2990,12 +3267,7 @@ impl<A: App> Inner<A> {
         };
         let surface = self.compositor.create_surface(&self.qh);
         let scaling = scaling::Scaling::new(self.scaling.as_ref(), &surface, id, &self.qh);
-        let decorations = if spec.own_bar {
-            WindowDecorations::RequestClient
-        } else {
-            WindowDecorations::RequestServer
-        };
-        let window = xdg.create_window(surface, decorations, &self.qh);
+        let window = xdg.create_window(surface, WindowDecorations::RequestServer, &self.qh);
         window.set_title(spec.title.clone());
         window.set_app_id(spec.app_id.clone());
         window.set_min_size(Some(spec.min_size));
@@ -3010,6 +3282,13 @@ impl<A: App> Inner<A> {
                 }
                 _ => None,
             };
+            if let Some(Surf {
+                layer: Role::Window(own),
+                ..
+            }) = d.within.and_then(|w| self.surfaces.get(&w))
+            {
+                window.set_parent(Some(own));
+            }
             let dialog_object = self.wm_dialog.as_ref().map(|wm| {
                 let object = wm.get_xdg_dialog(window.xdg_toplevel(), &self.qh, ());
                 if d.modal {
@@ -3026,9 +3305,22 @@ impl<A: App> Inner<A> {
                 },
             );
         }
+        // Before the first commit: the first size counts the bar.
+        let row = self
+            .window_bar
+            .as_ref()
+            .filter(|_| spec.fills_bar)
+            .map(|bar| bar.get_row(window.wl_surface(), &self.qh, id));
         window.commit();
-        self.surfaces
-            .insert(id, Surf::new(Role::Window(window), spec.size, scaling));
+        let mut surf = Surf::new(Role::Window(window), spec.size, scaling);
+        surf.row = row.map(|object| BarRow {
+            object,
+            buttons: 0,
+            items: Vec::new(),
+            tone: None,
+            content: false,
+        });
+        self.surfaces.insert(id, surf);
     }
 
     fn create_popup(&mut self, id: SurfaceId, spec: &PopupSpec) {
@@ -3370,6 +3662,9 @@ impl<A: App> Inner<A> {
         if self.no_repeat == Some(event.raw_code) {
             return;
         }
+        if self.raw_key(event, crate::input::Stroke::Repeat) {
+            return;
+        }
         let repeats = match event.keysym {
             Keysym::Left
             | Keysym::Right
@@ -3405,7 +3700,25 @@ impl<A: App> Inner<A> {
         }
     }
 
+    /// Gives the key as it is to an app that asked for that; false when it did not.
+    fn raw_key(&mut self, event: &KeyEvent, stroke: crate::input::Stroke) -> bool {
+        let Some(surface) = self.keyboard_on.filter(|s| self.app.raw_keys(*s)) else {
+            return false;
+        };
+        let now = self.now();
+        self.tell(Event::Key {
+            surface,
+            key: raw_key(event, self.modifiers, stroke),
+            now,
+        });
+        self.draw_all();
+        true
+    }
+
     fn key(&mut self, event: &KeyEvent) {
+        if self.raw_key(event, crate::input::Stroke::Press) {
+            return;
+        }
         let Some(surface) = self.keyboard_on else {
             return;
         };
@@ -3413,6 +3726,22 @@ impl<A: App> Inner<A> {
             self.input(surface, input);
             self.draw_all();
         }
+    }
+}
+
+/// A key as it is, with what it means to a widget beside it.
+fn raw_key(
+    event: &KeyEvent,
+    modifiers: crate::input::Modifiers,
+    stroke: crate::input::Stroke,
+) -> crate::input::RawKey {
+    crate::input::RawKey {
+        sym: event.keysym.raw(),
+        character: event.keysym.key_char(),
+        text: event.utf8.clone().unwrap_or_default(),
+        modifiers,
+        stroke,
+        input: translate(event.keysym, event.utf8.as_deref(), modifiers),
     }
 }
 
@@ -3731,8 +4060,11 @@ impl<A: App> WindowHandler for Inner<A> {
             maximized: configure.is_maximized(),
             fullscreen: configure.is_fullscreen(),
             focused: configure.is_activated(),
-            own_bar: configure.decoration_mode
-                == smithay_client_toolkit::shell::xdg::window::DecorationMode::Client,
+            bar_buttons: self
+                .surfaces
+                .get(&id)
+                .and_then(|s| s.row.as_ref())
+                .map(|r| r.buttons),
         };
         let s = self.surfaces.get_mut(&id).expect("found");
         if s.look != Some(look) {
@@ -3846,6 +4178,15 @@ impl<A: App> PointerHandler for Inner<A> {
                 continue;
             };
             let (x, y) = event.position;
+            if let PointerEventKind::Axis {
+                vertical: v,
+                horizontal: h,
+                ..
+            } = &event.kind
+            {
+                let axis = if travel(v) != 0.0 { v } else { h };
+                scroll::set_fine(!scroll::is_notch(axis.value120, axis.discrete));
+            }
             let input = match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     self.pointer_on = Some(surface);
@@ -3872,6 +4213,17 @@ impl<A: App> PointerHandler for Inner<A> {
                     self.serial = Some(serial);
                     Pointer::Middle { x, y }
                 }
+                PointerEventKind::Release { button, .. }
+                    if matches!(button, SECONDARY | MIDDLE) && self.app.raw_keys(surface) =>
+                {
+                    self.tell(Event::ButtonReleased {
+                        surface,
+                        middle: button == MIDDLE,
+                        x,
+                        y,
+                    });
+                    continue;
+                }
                 PointerEventKind::Axis { vertical, .. } if travel(&vertical) != 0.0 => {
                     Pointer::Scroll {
                         dy: travel(&vertical),
@@ -3885,6 +4237,7 @@ impl<A: App> PointerHandler for Inner<A> {
                 _ => continue,
             };
             self.input(surface, Input::Pointer(input));
+            scroll::set_fine(false);
         }
         self.draw_all();
     }
@@ -3988,6 +4341,7 @@ impl<A: App> KeyboardHandler for Inner<A> {
         if self.no_repeat == Some(event.raw_code) {
             self.no_repeat = None;
         }
+        self.raw_key(&event, crate::input::Stroke::Release);
     }
 
     fn update_modifiers(
@@ -4237,6 +4591,32 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
                 inner.serial = Some(serial);
                 ShellEvent::ToggleLauncher { serial }
             }
+            sash_shell_v1::Event::WindowMenu {
+                identifier,
+                display,
+                x,
+                y,
+                state,
+            } => {
+                use sash_shell_v1::WindowMenuState as Bits;
+                let bits = match state {
+                    smithay_client_toolkit::reexports::client::WEnum::Value(s) => s,
+                    smithay_client_toolkit::reexports::client::WEnum::Unknown(u) => {
+                        Bits::from_bits_truncate(u)
+                    }
+                };
+                ShellEvent::WindowMenu {
+                    identifier,
+                    display,
+                    at: (x, y),
+                    state: WindowMenuState {
+                        maximized: bits.contains(Bits::Maximized),
+                        can_maximize: bits.contains(Bits::CanMaximize),
+                        on_top: bits.contains(Bits::OnTop),
+                        can_keep_on_top: bits.contains(Bits::CanKeepOnTop),
+                    },
+                }
+            }
             sash_shell_v1::Event::Lock => ShellEvent::LockAsked,
             sash_shell_v1::Event::Sleep => ShellEvent::SleepAsked,
             sash_shell_v1::Event::SwitcherWindow {
@@ -4395,6 +4775,7 @@ impl<A: App> Dispatch<SashShellV1, ()> for Inner<A> {
             sash_shell_v1::Event::ScreenReaderProcess { pidfd } => {
                 ShellEvent::ScreenReaderProcess(pidfd)
             }
+            sash_shell_v1::Event::AppStarted { pidfd } => ShellEvent::AppStarted(pidfd),
             sash_shell_v1::Event::EmojiPickerShow {
                 display,
                 way,
@@ -4567,7 +4948,10 @@ impl<A: App> Dispatch<SashSettingsV1, ()> for Inner<A> {
         _: &QueueHandle<Self>,
     ) {
         let event = match event {
-            sash_settings_v1::Event::Setting { key, value } => Event::Setting { key, value },
+            sash_settings_v1::Event::Setting { key, value } => {
+                scroll::apply_setting(&key, &value);
+                Event::Setting { key, value }
+            }
             sash_settings_v1::Event::Done => Event::SettingsDone,
             sash_settings_v1::Event::Refused { key, reason } => Event::SettingRefused {
                 key,
@@ -4685,6 +5069,35 @@ impl<A: App> Dispatch<SashBlurV1, ()> for Inner<A> {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl<A: App> Dispatch<SashWindowBarV1, ()> for Inner<A> {
+    fn event(
+        _: &mut Self,
+        _: &SashWindowBarV1,
+        _: <SashWindowBarV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<A: App> Dispatch<SashWindowRowV1, SurfaceId> for Inner<A> {
+    fn event(
+        inner: &mut Self,
+        _: &SashWindowRowV1,
+        event: sash_window_row_v1::Event,
+        id: &SurfaceId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // The configure that follows tells the app.
+        let sash_window_row_v1::Event::Buttons { width } = event;
+        if let Some(row) = inner.surfaces.get_mut(id).and_then(|s| s.row.as_mut()) {
+            row.buttons = width.max(0);
+        }
     }
 }
 

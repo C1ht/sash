@@ -13,15 +13,17 @@
 use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 
 use sash_system_monitor::{
-    app::{MIN_WINDOW, MonitorApp, Page},
+    app::{MIN_WINDOW, MonitorApp, Page, Span},
     model::{Column, Filter, RowKey},
     os::{Lookup, Target},
     proc::MemInfo,
     system::{Drive, Gpu, Interface, Process, Sampler, Snapshot, Vendor},
 };
-use sash_ui::{Canvas, Input, Pointer, Rect, View, apps::Apps, icon::IconLoader};
+use sash_ui::{
+    Canvas, Input, Key, Pointer, Rect, View, apps::Apps, icon::IconLoader, window_bar::Place,
+};
 
-const SIZE: (i32, i32) = (1500, 1000);
+const SIZE: (i32, i32) = (1500, 978);
 const USER: u32 = 1000;
 /// 2025-12-15 13:02:00 UTC, in UTC.
 const NOW: i64 = 1_765_803_720;
@@ -272,9 +274,10 @@ fn app_with(chosen: Option<i32>) -> MonitorApp {
 
 fn render(app: &mut MonitorApp, scale: f32) -> (Vec<u8>, u32, u32) {
     app.set_scale(scale);
+    let size = app.ui.logical_size();
     let (w, h) = (
-        (SIZE.0 as f32 * scale).round() as u32,
-        (SIZE.1 as f32 * scale).round() as u32,
+        (size.0 as f32 * scale).round() as u32,
+        (size.1 as f32 * scale).round() as u32,
     );
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
@@ -344,6 +347,16 @@ fn click(app: &mut MonitorApp, name: &str) {
     send(app, Input::Pointer(Pointer::Motion { x, y }));
     send(app, Input::Pointer(Pointer::Press { x, y }));
     send(app, Input::Pointer(Pointer::Release { x, y }));
+}
+
+/// Presses a row of the menu behind the three dots.
+fn from_menu(app: &mut MonitorApp, name: &str) {
+    click(app, "Menu");
+    click(app, name);
+}
+
+fn bar(app: &mut MonitorApp, buttons: Option<i32>, focused: bool) {
+    app.set_bar(Place { buttons, focused });
 }
 
 fn type_text(app: &mut MonitorApp, text: &str) {
@@ -459,16 +472,14 @@ fn every_control_is_named() {
         a.go(page);
         assert!(a.ui.issues().is_empty(), "{page:?}: {:?}", a.ui.issues());
     }
-    // Off the Processes page End task is off, and a filter brings Processes back.
+    // End task is there for a chosen process, on the Processes page.
     a.select(Some(key_of(&a, 400)));
     a.go(Page::Cpu);
-    let end = a.control("End task").unwrap();
-    assert!(a.ui.semantics().iter().any(|s| s.id == end && s.disabled));
-    click(&mut a, "End task");
-    assert!(a.acted.is_empty());
-    click(&mut a, "Apps");
-    assert_eq!(a.page, Page::Processes);
-    click(&mut a, "All");
+    assert!(a.control("End task").is_none());
+    a.go(Page::Processes);
+    assert!(a.control("End task").is_some());
+    a.select(None);
+    assert!(a.control("End task").is_none());
     let wm = key_of(&a, 10);
     a.end(&wm, false);
     assert!(a.ui.issues().is_empty(), "warning: {:?}", a.ui.issues());
@@ -1024,12 +1035,8 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     use sash_ui::{app::Ctl, sidebar::SidebarMode};
     let mut a = app();
     a.set_surface_for_tests(WINDOW);
-    let toggle = a
-        .control("Hide sidebar")
-        .expect("the toggle, named for what it does");
-    assert_eq!(a.ui.is_on(toggle), Some(true), "pressed while shown");
     assert!(a.control("Startup apps").is_some());
-    click(&mut a, "Hide sidebar");
+    from_menu(&mut a, "Hide sidebar");
     assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
     assert!(a.sidebar.hidden_by_hand());
     let toggle = a.control("Show sidebar").expect("renamed");
@@ -1059,9 +1066,9 @@ fn the_sidebar_collapses_when_narrow_and_returns() {
     assert!(a.control("Show sidebar").is_some());
     a.set_size((611, 400));
     assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
-    click(&mut a, "Hide sidebar");
+    from_menu(&mut a, "Hide sidebar");
     a.set_size((500, 400));
-    a.set_size((1500, 1000));
+    a.set_size((1500, 978));
     assert_eq!(
         a.sidebar.mode(),
         SidebarMode::Hidden,
@@ -1132,4 +1139,321 @@ fn collapsed_sidebar_goldens() {
         w as u32,
         h as u32,
     );
+}
+
+/// The bar in front, behind, in a tile, with its menu open, and in small windows; each
+/// kind of page; dark and light (looked at before keeping).
+#[test]
+fn goldens_of_the_bar() {
+    let _one = GOLDENS.lock().unwrap();
+    let looks = [
+        ("front", Some(102), true),
+        ("behind", Some(102), false),
+        ("tile", Some(0), true),
+    ];
+    let save = |a: &mut MonitorApp, name: String| {
+        let (p, w, h) = render(a, 1.0);
+        golden(&name, &p, w, h);
+    };
+    for theme in ["dark", "light"] {
+        let mut a = app_with(Some(100));
+        a.set_value_for_tests("appearance", theme);
+        a.set_size((1200, 300));
+        for (look, buttons, focused) in looks {
+            bar(&mut a, buttons, focused);
+            save(&mut a, format!("bar-{look}-{theme}"));
+        }
+        bar(&mut a, Some(102), true);
+        a.set_size((640, 300));
+        click(&mut a, "Menu");
+        for scale in [1.0, 1.5, 2.0] {
+            let (p, w, h) = render(&mut a, scale);
+            golden(&format!("bar-menu-{theme}-{scale}"), &p, w, h);
+        }
+        a.set_scale(1.0);
+        send(&mut a, Input::Key(Key::Escape));
+        a.set_size((360, 300));
+        save(&mut a, format!("bar-small-{theme}"));
+        bar(&mut a, Some(0), true);
+        a.set_size((260, 300));
+        click(&mut a, "Search processes");
+        send(&mut a, Input::Text("fire".into()));
+        save(&mut a, format!("bar-search-{theme}"));
+        a.set_search("");
+        bar(&mut a, Some(102), true);
+        a.set_size((1000, 300));
+        a.go(Page::Cpu);
+        save(&mut a, format!("bar-charts-{theme}"));
+    }
+}
+
+/// How far back the charts go: the choice, and the pages it changes.
+#[test]
+fn the_charts_go_back_a_minute_five_or_an_hour() {
+    let _one = GOLDENS.lock().unwrap();
+    let mut a = app();
+    for step in 60..1500 {
+        a.set_snapshot(snapshot(step));
+    }
+    a.go(Page::Disks);
+    assert_eq!(a.span, Span::Minute);
+    assert!(a.control("60 seconds ago").is_some());
+    click(&mut a, "5 min");
+    assert_eq!(a.span, Span::FiveMinutes);
+    assert!(a.control("5 minutes ago").is_some());
+    let (p, w, h) = render(&mut a, 1.0);
+    golden("monitor-disks-5min-dark-x1", &p, w, h);
+    click(&mut a, "1 hour");
+    assert!(a.control("1 hour ago").is_some());
+    // It stays on the other pages.
+    a.go(Page::Cpu);
+    assert!(a.control("1 hour ago").is_some());
+    let (p, w, h) = render(&mut a, 1.0);
+    golden("monitor-cpu-hour-dark-x1", &p, w, h);
+}
+
+#[test]
+fn the_bar_leaves_the_buttons_and_room_to_drag() {
+    let mut a = app_with(Some(100));
+    let things = |page: Page| -> &'static [&'static str] {
+        match page {
+            Page::Processes => &[
+                "Search processes",
+                "All",
+                "Apps",
+                "Background",
+                "End task",
+                "Details pane",
+            ],
+            Page::Startup => &["Search startup apps", "Add an app", "Search processes"],
+            _ => &["1 min", "5 min", "1 hour", "Search processes"],
+        }
+    };
+    for page in [Page::Processes, Page::Cpu, Page::Startup] {
+        a.go(page);
+        for buttons in [Some(102), Some(0)] {
+            for width in (233..=1500).step_by(13) {
+                a.set_size((width, 400));
+                bar(&mut a, buttons, true);
+                let at = format!("{page:?} {width} {buttons:?}");
+                let mut items = a.bar_items().to_vec();
+                items.sort_by_key(|r| r.x);
+                assert!(!items.is_empty(), "{at}");
+                let (mut x, mut free) = (buttons.unwrap(), 0);
+                for r in items {
+                    assert!(r.x >= x && r.y >= 0 && r.bottom() <= 34, "{at}: {r:?}");
+                    free = free.max(r.x - x);
+                    x = r.right();
+                }
+                assert!(x <= width && free.max(width - x) >= 55, "{at}: {free} free");
+                let there: Vec<bool> = things(page)
+                    .iter()
+                    .map(|t| a.control(t).is_some())
+                    .collect();
+                let sidebar = a.control("Show sidebar").is_some();
+                if a.control("Menu").is_none() {
+                    assert!(sidebar && there.iter().all(|t| *t), "{at}: no menu");
+                    continue;
+                }
+                click(&mut a, "Menu");
+                for (thing, there) in things(page).iter().zip(there) {
+                    assert!(there || a.control(thing).is_some(), "{at}: {thing}");
+                }
+                let row = a.control("Hide sidebar").or(a.control("Show sidebar"));
+                assert!(sidebar || row.is_some(), "{at}: the sidebar");
+                assert!(a.bar_items().iter().any(|r| r.w >= width - 102), "{at}");
+                send(&mut a, Input::Key(Key::Escape));
+            }
+        }
+    }
+    // Under Sash's ordinary bar nothing of it is the app's.
+    bar(&mut a, None, true);
+    assert!(a.bar_items().is_empty());
+}
+
+#[test]
+fn the_bar_and_its_menu_by_keyboard() {
+    use sash_ui::app::Ctl;
+    let mut a = app_with(Some(100));
+    a.set_surface_for_tests(WINDOW);
+    let mut ctl = Ctl::detached();
+    bar(&mut a, Some(102), true);
+    a.ui.set_focus(None);
+    for name in [
+        "Search processes",
+        "All",
+        "End task",
+        "Details pane",
+        "Menu",
+    ] {
+        event(&mut a, &mut ctl, Input::Key(Key::Tab));
+        let focused = a.ui.focused().expect("a control");
+        assert_eq!(Some(focused), a.control(name), "{name}");
+        assert!(a.ui.fully_shown(focused), "{name}");
+    }
+    // The filter is one stop; the arrows go through it.
+    a.ui.set_focus(a.control("All"));
+    event(&mut a, &mut ctl, Input::Key(Key::Right));
+    assert_eq!(a.ui.focused(), a.control("Apps"));
+    a.ui.set_focus(a.control("Menu"));
+    event(&mut a, &mut ctl, Input::Key(Key::Enter));
+    assert_eq!(a.ui.focused(), a.control("Hide sidebar"));
+    // A new reading leaves the menu and the keyboard where they are.
+    a.set_snapshot(snapshot(60));
+    assert_eq!(a.ui.focused(), a.control("Hide sidebar"));
+    // Its keys are the menu's alone: Delete ends nothing.
+    event(&mut a, &mut ctl, Input::Key(Key::Delete));
+    assert!(a.acted.is_empty());
+    event(&mut a, &mut ctl, Input::Key(Key::Escape));
+    assert!(a.control("Hide sidebar").is_none());
+    assert_eq!(a.ui.focused(), a.control("Menu"));
+    // Up and Down in it, and a press beside it closes it, on the bar too.
+    a.go(Page::Cpu);
+    for y in [17.0, 300.0] {
+        click(&mut a, "Menu");
+        event(&mut a, &mut ctl, Input::Key(Key::Down));
+        assert!(a.ui.focused().is_some());
+        event(
+            &mut a,
+            &mut ctl,
+            Input::Pointer(Pointer::Press { x: 300.0, y }),
+        );
+        event(
+            &mut a,
+            &mut ctl,
+            Input::Pointer(Pointer::Release { x: 300.0, y }),
+        );
+        assert!(a.control("Hide sidebar").is_none(), "{y}");
+    }
+    // From a page of charts to the processes' search.
+    from_menu(&mut a, "Search processes");
+    assert_eq!(a.page, Page::Processes);
+    assert_eq!(a.ui.focused(), a.control("Search processes"));
+    a.go(Page::Memory);
+    event(&mut a, &mut ctl, Input::Shortcut('f'));
+    assert_eq!(a.page, Page::Processes);
+    assert_eq!(a.ui.focused(), a.control("Search processes"));
+}
+
+fn field_of(a: &MonitorApp) -> sash_ui::tree::NodeId {
+    a.control("Search processes").expect("the field")
+}
+
+#[test]
+fn the_search_in_a_narrow_bar() {
+    let mut a = app();
+    bar(&mut a, Some(0), true);
+    a.set_size((260, 400));
+    click(&mut a, "Search processes");
+    let field = a.control("Search processes").expect("the field");
+    assert_eq!(a.ui.focused(), Some(field));
+    assert!(a.control("Close search").is_some());
+    send(&mut a, Input::Text("web".into()));
+    // A new reading keeps what is selected in it.
+    a.ui.select_all_field(field_of(&a));
+    a.set_snapshot(snapshot(60));
+    send(&mut a, Input::Text("fire".into()));
+    let field = a.control("Search processes").expect("the field");
+    assert_eq!(a.ui.field_text(field), Some("fire"));
+    assert_eq!(a.shown().rows.len(), 1);
+    from_menu(&mut a, "Background");
+    assert_eq!(a.filter, Filter::Background);
+    click(&mut a, "Close search");
+    assert!(a.control("Close search").is_none());
+    assert!(a.shown().rows.len() > 1, "everything shows again");
+}
+
+/// Add an app: only installed apps that do not start yet, copied into a scratch folder;
+/// Undo takes the copy away again.
+#[test]
+fn adding_a_startup_app() {
+    let _one = GOLDENS.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("sash-monitor-startup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (installed, user) = (root.join("apps"), root.join("autostart"));
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    let mut entries = Vec::new();
+    for (id, name, more) in [
+        ("lantern", "Lantern", ""),
+        ("quill", "Quill", ""),
+        ("hidden", "Hidden helper", "NoDisplay=true\n"),
+    ] {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={id}\n{more}");
+        let path = installed.join(format!("{id}.desktop"));
+        std::fs::write(&path, &text).unwrap();
+        let id = format!("{id}.desktop");
+        entries.push(sash_ui::desktop::parse(text.as_bytes(), &id, "", Some(&path)).unwrap());
+    }
+    // Built in: no file to copy.
+    entries.push(entry("sash-files.desktop", "Files", "sash-files"));
+    std::fs::copy(installed.join("quill.desktop"), user.join("quill.desktop")).unwrap();
+    let mut a = MonitorApp::new(Apps::from_entries(entries), USER)
+        .with_loader(loader())
+        .without_acting()
+        .with_autostart(Some(user.clone()), Vec::new(), String::new());
+    a.set_size((1000, 400));
+    bar(&mut a, Some(102), true);
+    a.go(Page::Startup);
+    click(&mut a, "Add an app");
+    assert_eq!(a.ui.focused(), a.control("Search apps"));
+    assert!(a.control("Add Lantern").is_some());
+    for name in ["Add Quill", "Add Hidden helper", "Add Files"] {
+        assert!(a.control(name).is_none(), "{name}");
+    }
+    assert!(a.ui.issues().is_empty(), "{:?}", a.ui.issues());
+    for theme in ["dark", "light"] {
+        a.set_value_for_tests("appearance", theme);
+        let (p, w, h) = render(&mut a, 1.0);
+        golden(&format!("bar-add-{theme}"), &p, w, h);
+    }
+    send(&mut a, Input::Text("nothing".into()));
+    assert!(a.control("No app matches.").is_some());
+    assert!(a.control("Add Lantern").is_none());
+    send(&mut a, Input::Key(Key::Escape));
+    assert!(a.control("Search apps").is_none());
+    assert_eq!(a.ui.focused(), a.control("Add an app"));
+    click(&mut a, "Add an app");
+    click(&mut a, "Add Lantern");
+    let copy = user.join("lantern.desktop");
+    assert!(
+        std::fs::read_to_string(&copy)
+            .unwrap()
+            .contains("Exec=lantern\n")
+    );
+    assert_eq!(a.startups().len(), 2);
+    assert_eq!(a.ui.focused(), a.control("Undo adding the app"));
+    a.set_value_for_tests("appearance", "dark");
+    let (p, w, h) = render(&mut a, 1.0);
+    golden("monitor-startup-dark-x1", &p, w, h);
+    // The page's search.
+    click(&mut a, "Search startup apps");
+    send(&mut a, Input::Text("qui".into()));
+    assert!(a.control("Open at login: Quill").is_some());
+    assert!(a.control("Open at login: Lantern").is_none());
+    send(&mut a, Input::Text("x".into()));
+    assert!(a.control("No startup app matches.").is_some());
+    click(&mut a, "Undo adding the app");
+    assert!(!copy.exists());
+    assert_eq!(a.startups().len(), 1);
+    assert!(a.control("Undo adding the app").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// Smooth scrolling (owner, 2026-12-26): the process list, in a low window so that it
+/// has somewhere to go.
+#[test]
+fn the_process_list_glides() {
+    let _one = GOLDENS.lock().unwrap();
+    const LOW: (i32, i32) = (1100, 420);
+    let make = || {
+        let mut a = app();
+        a.set_size(LOW);
+        a.set_surface_for_tests(gliding::SURFACE);
+        gliding::Window::new(a, gliding::SURFACE, LOW)
+    };
+    gliding::glides_as_it_jumps("monitor", make, (600.0, 330.0), 2);
 }

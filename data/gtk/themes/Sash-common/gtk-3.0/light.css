@@ -30,10 +30,10 @@ window headerbar:first-child, window headerbar:first-child:backdrop {
   border-top-right-radius: 13px;
 }
 
-/* The title: Manrope, weight shows focus. */
+/* The title: DM Sans, weight shows focus. */
 .titlebar .title, headerbar .title {
   padding: 0 8px;
-  font-family: Manrope, sans-serif;
+  font-family: "DM Sans", sans-serif;
   font-size: 13px;
   font-weight: 500;
   color: @sash_ink;

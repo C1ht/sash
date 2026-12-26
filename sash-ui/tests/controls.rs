@@ -177,13 +177,13 @@ fn fonts() -> Vec<MenuItem> {
         "DM Sans",
         "IBM Plex Sans",
         "Inter",
-        "Manrope",
+        "Lato",
         "Noto Sans",
         "Source Sans 3",
         "Ubuntu",
     ]
     .iter()
-    .map(|l| MenuItem::new(*l).chosen(*l == "Manrope"))
+    .map(|l| MenuItem::new(*l).chosen(*l == "Inter"))
     .collect()
 }
 
@@ -198,7 +198,7 @@ fn long_scene(theme: Theme) -> Window {
         r,
         Dropdown {
             name: "Interface font".into(),
-            value: "Manrope".into(),
+            value: "Inter".into(),
             icon: None,
             width: 180,
             open: true,

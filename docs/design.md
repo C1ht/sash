@@ -17,9 +17,20 @@ at 5/8/12%, window outline black 10% (focused 18%), inactive dim black 4%.
 Default accent is teal (matches the browser); blue #6EA8FE/#007AFF stays
 a preset (dark value from the PANELS swatches; was #0A84FF).
 
-Type: Manrope. Ramp 13 (secondary, labels, titles), 17 (body, rows),
+Type: DM Sans, everywhere (owner, 2026-12-26; it was Manrope, and DM Sans only where
+a design asked for it), its optical size axis at the text's size. Code and the Text
+Editor's text: JetBrains Mono. Greek, Cyrillic, Vietnamese and other characters DM Sans
+lacks come from the installed fallback fonts (Noto Sans first). Ramp 13 (secondary, labels, titles), 17 (body, rows),
 21 (search, dialog titles), 34 (display). Weights 400/500/600. Section
-headers 13/600. Clock 17/500 tabular, date 13/400. Terminal 13 on 17.
+headers 13/600. Clock 17/500, date 13/400. Terminal 13 on 17.
+Figures: DM Sans has proportional ones only (a "1" is 0.34 of the size, a "0" 0.66; no
+tabular figures in the font), so where a design says tabular they are not. A value that
+changes by itself, with something beside it, has a slot of a fixed width (PROPOSAL): as
+wide as its text with every digit a "0", so nothing beside it moves. Where: System
+monitor's figures (the graph cards, the figures rows, memory's amounts, the swap, the
+drives' and the network's speeds), the time played on the lock screen's media card and in
+Gallery's video controls, and the screenshot tool's countdown. Inside such a value the
+digits still move a little; a centred clock moves with its own width, as before.
 
 Gaps: outer 13, inner 8 (each interior edge insets 4), everywhere:
 tiling, snap zones, maximize. Fullscreen none. Dock margin 13, dock zone
@@ -33,7 +44,8 @@ Windows: bar 34 (buttons 34, order close, maximize, minimize; glyphs 15 at
 2 px; hover square 21, radius 5; title centred, 13/500 focused, 13/400
 not; no hairline under the bar). Focus is shown by bar tone (#15191C
 focused, #1B2024 not), outline, shadow and inactive dim, never a coloured
-outline. Tiled windows have no bar.
+outline. Tiled windows have no bar, unless their app fills it ("WINDOW BAR", below, which
+also has the buttons' and the app's things).
 Outline at fractional scales (PROPOSAL, Scale S1, 2026-12-17): the window outline is
 one physical pixel at every scale; where the 1 px (logical) border band is wider than a
 pixel (scales 1.5 to 2) the rest of the band is the bar's tone, under the outline;
@@ -110,7 +122,7 @@ notifications take the panel's glass and keep their own edge ("CLOCK PANEL AND N
   parts 1 px, 5 above and below, 8 in from the sides. Widths: a menu 233, a submenu 165,
   the dock's own menu 291, a panel 377.
 - Where: 8 from the dock, centred on what was clicked, 13 from the screen's edges.
-- Text: DM Sans, on every one of them (the four designs; `look::panel`).
+- Text: DM Sans, as everywhere.
 - One at a time: a press on the dock closes the launcher or the panel that is open, and does
   what it does there; what opened a panel only closes it.
 - Colours (the tests read these lines; the menus' light lines and quiet text are a
@@ -136,6 +148,105 @@ notifications take the panel's glass and keep their own edge ("CLOCK PANEL AND N
   than above (PROPOSAL). With the glass effect off the same tints are solid.
 - The edge and the shadows: "THE EDGE OF THE GLASS", below.
 
+WINDOW BAR (owner, 2026-12-25, from the design 89 "One window bar"; logical px at 1x). It
+supersedes: the "Windows" lines above and M18b's bar where they differ (the title is the
+ordinary bar's only), the reserved third slot (it is minimise), M11b's "no menu, no
+double-click action", and the rows apps had under the bar (Calendar first; Files, Text
+Editor, Settings, Gallery, Software, System monitor and Calculator as they move).
+
+- The bar: 34 high on every window that is not in a tile or full screen, #15191C in front,
+  #1B2024 behind (light #E5E9EC, #EEF1F3). Drawn and handled by sash-wm, so a window whose
+  app hangs can still be moved and closed.
+- Buttons: close, maximise (restore while maximised), minimise, 34 x 34 from the bar's left
+  corner, 102 in all; glyphs 15, a 2 line, white 92% in front and 62% behind (light #1B2126,
+  #5A636A). Pointed at: a square 21, radius 5, behind the glyph: close #FF453A, the others
+  white 12% (light #1B2126 at 12%), the glyph at full ink. They act when let go over them.
+- Any other app: its name centred on the window, 13/500 (13/400 behind), cut with an
+  ellipsis, clear of 110 on both sides.
+- One of Sash's own apps may fill the rest of the same bar (the file dialog keeps the
+  ordinary one: PROPOSAL):
+  - Its things are 28 high, 3 from the top, radius 8, 3 apart, the last 5 from the right
+    edge. The first starts 113 from the bar's left; where there are no buttons, 5.
+  - A glyph button 28 x 28, glyph 17. Words 13/500, padding 0 13. Chosen or pressed: white
+    12% with the full ink; not chosen: the secondary token (the design's 72%).
+  - The middle is centred on the window: choices side by side, a name (13/500), a search
+    field or one button (padding 0 10, the chevron 13, 5 after the words). A search field:
+    28 high, radius 8, the small text field's fill; Gallery, Software and System monitor
+    420 wide (their own new designs; design 89 drew 233, 255 and 178).
+  - The path (design 87): each part padding 0 8, 2 apart, chevrons 13 between, the last one
+    600. The room after it, up to the 55 to drag, is a button that makes it a text field (28
+    high, radius 8, the small field's fill, no glyph). A search that fills the room has a
+    cross at its end: 24 x 24, glyph 15, 5 from the edge.
+  - A glyph with words (Calendar's New event): glyph 15, 8 apart, padding 0 16 0 12, 600. The
+    one thing to do (Gallery's Save a copy): the accent, its text the text on the accent.
+  - Tabs: at most 233 wide,
+    padding 0 24, the active one white 12% with its cross (13); at least 89 (PROPOSAL). One
+    that is not saved has a dot 7 in its ink at its left end, across from the cross (design
+    15 has it in the cross's place; here the cross stays: PROPOSAL).
+    End task: #F2879B, 600, padding 0 10.
+  - Behind another window all of it goes to the secondary token, together.
+  - The keyboard's focus ring is drawn inside a thing: 3 outside does not fit (PROPOSAL).
+- At least 55 of the bar is always free, in one piece, to drag the window by. When it gets
+  narrow the right's things go into the menu, the first one first; then choices in the
+  middle move off the window's middle as little as they need (PROPOSAL; the new Calendar
+  design at 720 shows them so); then the middle becomes one button; then a glyph with words
+  at the left is the glyph alone (PROPOSAL); then the left's go, the last one first; at last
+  the middle is left out (the order of the last two: PROPOSAL). A text field gets narrower
+  first, down to 89 (PROPOSAL).
+- The free part: drag moves, a double click maximises and restores (400 ms, 5 px:
+  PROPOSAL), a right click opens the window menu. A press on a thing is the app's. The
+  resize zones stay 8 inside the outline, except over the buttons.
+- In a tile: no buttons. The row stays when the app fills it (its things from 5) and there
+  is no bar otherwise. While a tile is dragged nothing changes. Full screen: no buttons and
+  no bar of sash-wm's; the app's row stays (PROPOSAL).
+- Menus under the bar (the app's, behind the three dots; the middle's list): 233 wide,
+  padding 5, radius 13, the popover surface (PROPOSAL: the design's is glass; a window's
+  own surface has none behind its menus), rows 34, radius 8, padding 0 10, gap 10, glyph 17,
+  text 13/500, the keys at the right 13/400, both at the secondary token; a line with 5
+  above and below. 4 under the bar; the app's ends at the three dots' right edge, the
+  middle's is centred on its button. The button stays pressed while its menu is open.
+- The window menu (a right click on any window's bar, or Super+W: PROPOSAL), drawn by the
+  shell, the same for every window, at the pointer (by keyboard under the bar's left end):
+  Minimise; Maximise or Restore; a line; Keep on top (a tick); Move to workspace (with the
+  displays when there are several); a line; Close. The values are the menus' above, on
+  glass. A row that can do nothing is disabled.
+- Keep on top (PROPOSAL): a floating window stays above the other floating ones, its dialogs
+  with it; under a full screen window, the dock and other panels, and the lock screen. For
+  the session only. A window that is tiled keeps the choice for when it floats again; the
+  row is disabled there and in full screen. It is no window mode.
+- Other programs: the portal answers button-layout `close,maximize,minimize:`, and the GTK
+  themes draw the same three glyphs.
+- Every app alike (PROPOSAL):
+  - The sidebar's toggle is the first thing at the left, only while the sidebar is not beside
+    the page; "Hide sidebar" (Ctrl+B) is otherwise the menu's last row, after a line. The Text
+    Editor's toggle is always in the bar, as design 15 draws it, and so not in its menu;
+    Files calls them places, its button is the menu glyph and "Hide places" is in the middle
+    of its menu (87 and 88);
+    Settings keeps its own in the page (89 draws only the bar). The sidebar over the page
+    closed by Escape or a press beside it gives the keyboard to the toggle (the Text Editor:
+    to the text).
+  - The menu: what did not fit in the bar, a line, what the app does, a line, Hide sidebar.
+    Rows have their glyph where the set has one (none for Save).
+  - Ctrl+F goes to the search with all of it selected, and closes a sidebar over the page
+    (Settings: shows the sidebar its search is in). With no room for the field Search is a
+    button, the field has the bar while it is used, and "Close search" (Escape) at the right
+    ends it and forgets what was typed.
+  - Dialogs darken the window under the bar, not the bar: it can still be moved and closed.
+  - The keyboard goes through the bar's things first, then the sidebar, then the page.
+- Apps that take their window buttons from the icon theme (libadwaita, Firefox): Sash's icon
+  theme (data/icons/Sash) holds only `window-close`, `window-maximize`, `window-restore` and
+  `window-minimize` (`-symbolic`): the same 15 px glyphs with their 2 px strokes, in the
+  middle of a 16 px icon, painted in the app's own text colour. Every other icon is the
+  theme's below it (Adwaita).
+- What an app has in its bar is its own design's to say (63, 67, 87, 39, ...); the bar itself is
+  as above. What an app can do and its design does not show is behind the three dots.
+- Calendar's bar (63 and 67): Show sidebar while it is not beside the page; New event with its
+  words; Day, Week, Month, Schedule; the search field (190), and the three dots. Typing shows
+  what is found; emptied, it goes back. With no room for the field, Search is in the menu and
+  the field takes the views' place while it is used (233, PROPOSAL). Its menu: New event, Add a
+  calendar; Your calendars, Sync now; Hide sidebar (PROPOSAL: the designs' Import, Print and
+  Calendar settings do not exist in Calendar).
+
 THE EDGE OF THE GLASS (owner, 2026-12-24, from the designs 76 to 81; supersedes every older
 line about a glass panel's edge, highlight or shadow; logical px)
 
@@ -160,6 +271,7 @@ line about a glass panel's edge, highlight or shadow; logical px)
   outside, under the panel's surface (sash_blur_v1.set_shadow), because the surfaces end at
   the panel's edge. A toast and the screenshot tool's bar draw all of it themselves: a
   toast's surface has the room, and the tool's shows its own frozen picture under the bar.
+  A toast's shadow is left out where the other toasts are, so none lies on their glass.
 - The shadow fades with a menu and the launcher as they come and go, and slides out with an
   auto-hiding dock (as strong as the part of the dock still on the screen). The indicator's
   and Identify's goes when they start to fade out.
@@ -187,7 +299,9 @@ dock, the launcher, the popovers, banners, the glass app windows): dark: seconda
 text white 72%, tertiary (hints, notification times) white 55%; light: secondary
 text #1B2126 at 80%, fills white (pressed and selected 34%, the owner's value; hover
 20% and strong 46%, PROPOSAL), lines white 50%. Plain surfaces and window bars keep
-their tokens.
+their tokens. The opaque page, cards and menus inside a glass window have the glass's
+text and the plain fills and lines (Calendar's "Today" on its white page is #1B2126 at
+8%, not white 34%).
 
 Glass settings (owner, 2026-12-15: three choices each, not sliders; in Settings >
 Appearance, Transparency under Blur strength): Transparency (the closed list's
@@ -199,7 +313,7 @@ Medium 55 (default), Strong 89. Low, High, Soft and Strong are a PROPOSAL.
 App icons (owner, 2026-12-15, from sash-app-icons.zip; they replace the stand-ins
 for Sash's own apps): Files, Software (store), Text Editor and Settings, full colour
 with their own rounded background, drawn as given (no plate, no tint) in the dock
-and the launcher. The zip's terminal icon has no Sash app and is not bundled; its
+and the launcher. The Terminal's icon is the one in its design (91); the zip's
 photos, system monitor, calculator and calendar icons came with Gallery, the System
 monitor, the Calculator and Calendar (sash-ui/icons/apps). Software's and Settings' were replaced by the
 owner's new store.svg and settings.svg (2026-12-23).
@@ -423,6 +537,9 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   right: another display is there") and Default layout (a dropdown 180, Tiled and
   Floating; "How new workspaces on this display start"). No new colour, size or
   radius: every value is one already in this entry or the design's tokens.
+- Desktop and dock, Windows (owner, 2026-12-23): after Animations a switch row as the
+  others, "Keep the desktop smooth", detail "Keeps memory for Sash; very large apps
+  may slow down. Not for Flatpak apps or background services" (the words PROPOSAL). No new value.
 - Displays, brightness (owner, 2026-12-20), PROPOSAL: after Orientation (one display or
   several) a Brightness row: the title and, as its detail, how it works: "Changes the
   display's own brightness" (DDC/CI or a laptop's backlight), "Dims the picture; the
@@ -463,15 +580,14 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
 - PROPOSALS, not in the mockup (for the owner): the blur slider has five
   stops, 13, 21, 34, 55 and 89 px (the mockup shows only "55 px" with the
   knob at 55% of the track, which suggests 0 to 100); the interface font
-  offers Manrope at 13, 14 and 15 px. A picker in place opens its choices
+  offers DM Sans at 13, 14 and 15 px. A picker in place opens its choices
   below its row (superseded for every other choice by the dropdown and its menu,
   mockups 40 to 47). The theme cards
   draw a small window in each appearance's tokens over the stand-in
   wallpaper (the mockup's preview gradients are not in this spec).
 SETTINGS, mockups 40 to 47 (owner, 2026-12-16): the shared values of the redesign.
 Every page uses them; the mockups' sample text (names, networks, fonts, counts) is
-sample data, and the mockups' chrome font (DM Sans) is not taken: Settings keeps
-Manrope.
+sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrope).
 - Tokens added (sash-theme): popover #262C31 (light #FFFFFF, PROPOSAL), the menus'
   and dialogs' surface; danger #F2879B (light #B4233F, PROPOSAL), its fill the danger
   at 16%, for actions that cannot be undone; muted text white 58% (light the
@@ -532,8 +648,12 @@ Manrope.
   accent ring, padding 0 10, gap 5: the keys held as caps (25 high, radius 6,
   padding 0 8, white 8% with a white 8% ring, 13/500) and the hint 13 at 62%; then
   "Esc to cancel" muted, 10 after it. Escape backs out.
-- Sub-page header (mockup 47): a back button 34 x 34, radius 8, white 8%, a chevron
-  left 15, named "Back to <page>"; 13 after it the page's name 13 at 62% over the
+- The window's bar (design 89, owner, 2026-12-25): in the middle the name of the page, or of
+  the sub-page; at the left, on a sub-page, the way back (a chevron left, "Back to <page>",
+  Escape). Nothing at the right. The page keeps its own heading, and the sidebar's toggle and
+  the search stay where they were (PROPOSAL: the design draws only the bar). The window is
+  1220 x 1014 with its bar.
+- Sub-page header (mockup 47), its back button now in the window's bar: the page's name 13 at 62% over the
   sub-page's title 21/600; the content 21 below. A row that opens a sub-page ends in
   its value (muted) and a chevron right 15 at 62%.
 - Wallpaper thumbnails: 89 high, radius 13, gap 13, padding 4; selected:
@@ -764,206 +884,253 @@ Manrope.
   notifications" at 13/400 secondary. The card is one keyboard group (Tab
   reaches it, the arrow keys move inside it).
 
-FILES (owner, 2026-12-13, from the mockup 15; logical px at 1x)
+FILES (owner, 2026-12-25, from the designs 87 (the window), 88 (menus and Properties) and
+93 (tabs); logical px at 1x; sash-files/src/app.rs, sash-theme's `Glass::App` and `files`)
 
-The window: the mockup draws 1500 x 960 with its own 47-high top row (window
-buttons and tabs). Sash keeps its server-side bar (owner: option A), so the window
-is 1500 x 947: the bar 34, then the content 913. Window glass as Settings
-(radius 13, glass; the glass-off surface when the window has no blur). The tab row
-(47 high: tabs 34 high radius 8, the active one white 12% with a 19 px close
-button of white 8%, the others text only at 62%; a 34 x 34 "+" of white 8%) comes
-with tabs (F3).
-  Tabs as built (F3): the row padding 0 13, gap 8; a tab's label 13/500 (92% shown,
-  62% the others), padding 0 13 (0 8 on the right of the shown tab, before its close
-  button), the close glyph 13 at 62%; the shown tab has a close button only when
-  there are two or more. PROPOSALS (the mockup shows widths only for its own titles):
-  a tab is at most 233 wide (the sidebar's width), the tabs share the row when it is
-  narrower (at least 34 each); at most 13 tabs, then "+" is disabled.
-  Other drives as built (F3): under System, each as the System row (the eject
-  button inside the row, at its end); a mounted drive has the usage bar and "212 GB
-  free"; PROPOSAL: a drive not mounted yet shows "64 GB, not opened" (13/400 at 58%)
-  where the bar would be.
-- Toolbar 55 high, padding 0 13, gap 8, a hairline below. Buttons 34 x 34,
-  radius 8, white 8%, glyph 17 (24 grid, stroke 1.8): back (92%), forward (62%
-  when it has nowhere to go), search, the list view and grid view (the chosen one
-  white 12% with a 1 px inner outline white 14%, glyph 92%; the other glyph 62%),
-  the details pane (chosen as the view buttons), the menu. The path: a field
-  filling the rest, 34 high, radius 8, white 8%, padding 0 13, gap 8; parents
-  13/400 at 62%, a chevron 13 (stroke 2.2) at 58% between, the current folder
-  13/600 at 92%.
-- Sidebar 233 wide, padding 5 10 13 13, on the glass. Group headers
-  ("Favourites" padding 8 10 6, "Devices" padding 16 10 6) 13/600 at 58%. Rows 34
-  high, radius 8, padding 0 10, gap 10, glyph 17, label 13/500 at 62%, a trailing
-  value 13/400 at 58%; selected: white 12%, label 92%. Favourites: Home, Documents,
-  Downloads, Pictures, Recent. A drive: the row (padding 0 10 8 around it), then a
-  usage bar 3 high radius 2 (track white 12%, the used part in the accent), then
-  "212 GB free" 13/400 at 58%, 6 below the bar; a removable drive has an eject
-  button 21 x 21, radius 11, white 8%, glyph 13. Trash at the bottom.
-- Content: the page colour (#1D2226) with a hairline on its left.
-  - Grid: padding 0 13 13; headings ("Folders", "Files") 13/600 with the count
-    13/400 at 58%, gap 8, padding 13 8 5. Cells at least 134 wide (columns fill
-    the width), gap 8, radius 13, padding 13 8 10, gap 8; the icon 64, the name
-    13/500 on at most two lines (line 17, cut with an ellipsis), the size 13/400
-    at 62%. An image's thumbnail fits 64 x 46, radius 4.
-  - List: padding 0 8 13. Header 44 high, padding 0 13 0 47, gap 13, 13/600, a
-    hairline below and 5 under it; Name (with the sort arrow, glyph 13), Modified
-    170 wide, Size 90 wide right-aligned. Rows 34 high, radius 8, padding 0 13,
-    gap 13, icon 21, the name 13/500, the date and size 13/400 at 62%.
-  - No "Compact" button (removed by the owner, 2026-12-14; a remembered
-    compact=on is ignored).
-  - Selected item: white 12% (PROPOSAL, as the sidebar; the mockup's selected
-    cell styles are not in its markup).
-- Details pane 280 wide, padding 21, a hairline on its left. The preview 212 high,
-  radius 13, white 8%, the picture centred (PROPOSAL: a thumbnail for images,
-  else the type icon at 89; the mockup draws stand-in pages). The name 17/600, 16
-  below the preview, line 1.3; the type and size 13/400 at 62%, 2 below; a
-  hairline, 16 above and 8 below; rows padding 8 0, gap 13, line 1.35, the label
-  13/400 at 62%, the value right-aligned 13/400 at 92%: Location, Modified,
-  Dimensions (images), Permissions, Owner ("you" for the user's own files). Then,
-  13 below, "Open" (34 high, radius 8, the accent fill, text on accent 13/600)
-  and a 34 x 34 menu button of white 8%, gap 8.
-- Status bar 34 high, a hairline above, padding 0 21, 13/400: "16 items, 1
-  selected, 1.2 MB" at 62% on the left, the hint at 58% on the right.
-- Light theme: not drawn (PROPOSAL: the same layout with the light tokens; white
-  12% and 8% become the light overlays).
-- The mockup's 58% (group headers, counts, trailing values, the hint) is drawn
-  with the tertiary token (45%), as Settings' sidebar (PROPOSAL: one level fewer;
-  the owner may ask for a 58% token instead).
-- Behaviour the mockup does not show (all PROPOSAL, F1):
-  - The window opens at 1500 x 947 (the compositor fits it to the output), at
-    least 720 x 480 as Settings.
-  - A double-click is two presses on the same item within 400 ms (GTK's default).
-  - Scrolling moves whole lines (a list row, a row of grid cells or a heading): one
-    line per 34 px of wheel or touchpad travel. Nothing scrolls by the pixel, so a
-    folder of any size only builds the lines that show.
-  - Thumbnails: PNG, JPEG and SVG files of at most 32 MiB, decoded on a worker
-    thread with the wallpaper loader's checks, at most 256 kept in memory (the
-    oldest go first), never written to disk.
-  - A folder shows at most 100 000 entries; past that the status bar says
-    "Showing the first 100 000". Hidden files (a name starting with ".") are not
-    shown (no switch in F1). Recent lists the newest 89 files.
-  - Dates as the mockup: "3 Apr, 09:24" this year, "3 Apr 2025" before (English
-    names, as the clock). Sizes in decimal units as the mockup ("84 KB", "0.8 MB",
-    "212 GB"): under 1000 bytes "n bytes", under 100 KB whole KB, then one decimal
-    under 10 and whole numbers above. Folders show "n items". The details pane's
-    Location is the parent folder with the home folder as "~", Permissions as
-    "rw-r--r--", Owner "you" for the user's own files, else "root" or "user n".
-  - The path: from "Home" inside the home folder, else from "System" (the root);
-    at most the last 4 parents, earlier ones as one "…" crumb.
-  - Search: the search button puts a search field (34 high, as the path) in the
-    path's place; it filters the folder by name as typed; Escape or the button
-    again closes it.
-  - Typing a path (owner, 2026-12-16; values PROPOSAL): a click on the path's empty
-    part (not on a crumb), Enter on the path or Ctrl+L puts the compact text field
-    (as the search field: 34 high, radius 8, white 8%, padding 0 10, 13/400; no
-    glyph; placeholder "Type a path") in the path's place, holding the folder's path
-    ("~" for the home folder) with all of it selected: the selection is the Text
-    Editor's (the accent at 35%), behind the text, the text's line high; typing
-    replaces it, Backspace empties the field, an arrow, Home or End only ends it.
-    Enter goes there ("~", "~/x" and absolute paths; a file opens its folder with it
-    selected); a path that is not there, not readable or not a path says "There is
-    nothing at that path", "This folder cannot be opened" or "Type a path starting
-    with / or ~" as the message row's error, and the field stays; Escape, a click
-    elsewhere or the keyboard leaving it brings the crumbs back. The field holds
-    up to 4096 characters.
-  - The menu button: a menu in the dock menus' style with Sort by name, modified
-    or size, and ascending or descending (the list's header sorts too).
-  - An empty folder says "This folder is empty", one that cannot be read "This
-    folder cannot be opened", both 13/400 secondary, centred.
-  - Keys: the arrows move the cursor (Shift extends the selection, Ctrl moves it
-    alone), Space selects, Enter opens, Backspace goes to the parent folder,
-    Ctrl+A selects all, Ctrl+F searches, Page Up and Page Down move a screen,
-    Home and End to the first and last, Ctrl+L types a path (PROPOSAL, 2026-12-16),
-    Alt+Left and Alt+Right go back and forward (also the toolbar's buttons: in a nested session Alt is Sash's
-    modifier and never reaches Files).
-- File operations (all PROPOSAL, F2; the mockup draws none of them, so every
-  surface reuses a style already in this section or the dock's):
-  - The menu: the dock menus' style (rows 34, the menus' padding and radius). On
-    items: Open, Cut, Copy, Rename, Move to Trash; on the folder's background:
-    New folder, Paste; in the Trash: Restore, Delete for good, and on its background
-    Empty Trash. Opened by the right button, the Menu key (Shift+F10) and the
-    details pane's 34 x 34 menu button (white 8%, gap 8 after Open, as the mockup).
-    An entry that cannot act now is shown disabled (secondary text), never hidden.
-  - The toolbar's menu button (the mockup's last button, named "Folder actions")
-    opens the folder menu with New folder, Paste, then the Sort entries of F1.
-  - Rename: the name becomes the compact text field (34 high, fill 8%, radius 8) in
-    the item's place, holding the name with the cursor at its end (sash-ui's field
-    has no selection yet); Enter renames, Escape or a click elsewhere keeps the old
-    name.
-  - The status bar is the message row (34 high, padding 0 21, as the status bar):
-    - after an operation, "Moved 3 items to the Trash" (13/400 at 92%) and an
-      "Undo" text button on the right (a text button: 34 high, radius 8, white 8%,
-      padding 0 13, 13/500); it stays until
-      the next operation (no timer);
-    - a long operation (over 0.5 s): "Copying 3 items" and a bar 233 wide, 3 high,
-      radius 2 (the drive's usage bar: track white 12%, done part the accent), then
-      "Cancel" (the text button);
-    - delete for good and Empty Trash ask in it, as the launcher's power confirmation:
-      "Delete 3 items for good? This cannot be undone.", Cancel (text button) and
-      "Delete" (the accent button); the only confirmations;
-    - an error: its text (13/400 at 92%), no names in it; gone with the next
-      operation.
-  - A name already taken gets the next free one ("Report 2.pdf", "New folder 2"),
-    never a question and never an overwrite.
-  - Undo (Ctrl+Z, and the Undo button) goes back one operation at a time, at most
-    34 kept: a trash is restored, a move or rename goes back, a new folder goes if it
-    is still empty, copies go to the Trash (never deleted), a restore goes back to
-    the Trash. Delete for good has no undo (hence its confirmation).
-  - Drag and drop: a drag of the selection starts after 8 px of motion (the snap
-    edge trigger's 8); dropped on a folder (an item, a sidebar place, the content's
-    background) it moves within one file system and copies across file systems;
-    Ctrl at the drop copies, Shift moves. A folder under the drag shows the selected
-    style (white 12%). Cut and paste does every move a drag does.
-  - The drag picture (PROPOSAL, 2026-12-15): what follows the pointer is the pressed
-    item's grid picture (its thumbnail 64 x 46 radius 4, else its type's icon 64, as
-    the grid draws it) on nothing (transparent), in a 72 x 72 picture: the item's
-    picture at the bottom left, 8 (the grid's gap) left free above and to its right.
-    Two or more items: the count on Software's accent badge (19 high, radius 10,
-    padding 0 5, text on accent 13/600) whose top right is the picture's top right
-    corner. The pointer stays on the spot of the item's picture it pressed (scaled
-    to 64; the picture's middle when the press was off it, on the name or a list row's
-    text).
-  - Keys: F2 renames, Delete moves to the Trash (in the Trash: asks to delete for
-    good), Shift+Delete asks to delete for good, Ctrl+C copies, Ctrl+X cuts, Ctrl+V
-    pastes, Ctrl+Z undoes, Ctrl+Shift+N makes a new folder, Escape cancels a drag,
-    a rename or a confirmation.
-  - The clipboard holds the selection as text/uri-list (file:// URIs) and
-    x-special/gnome-copied-files ("copy" or "cut", for other file managers); a paste
-    takes local file:// URIs only.
-- Favourites that can be changed (owner, 2026-12-17; the values PROPOSAL): kept in the
-  shared GTK bookmarks file ($XDG_CONFIG_HOME/gtk-3.0/bookmarks). Home stays first and
-  fixed; with no file the rows are Documents, Downloads and Pictures, as before.
-  - A favourite is a sidebar row as the others: the standard folders keep their glyphs,
-    any other folder the folder glyph; its label is the file's label, else the
-    standard folder's name, else the folder's own name (client text). At most 34 show.
-  - A favourite whose folder is gone stays: its glyph and label at the tertiary token
-    and "Missing" as its trailing value (13/400 at 58%, as the sidebar's trailing
-    values), so it never shows by colour alone; its name ends in ", missing".
-  - Its menu (the right button, the Menu key): Move up, Move down, Remove from
-    Favourites (each disabled where it cannot act). An item's menu gains "Add to
-    Favourites" (folders only, disabled when every chosen folder is one already).
-    Removing says "Removed from Favourites" in the message row with Undo (Ctrl+Z
-    too), which puts it back where it was ("Put back in Favourites"); adding says
-    "Added to Favourites" ("Added 3 folders to Favourites").
-  - Alt+Up and Alt+Down move the favourite with the keyboard (it keeps it).
-  - Dragging a favourite moves it: after 8 px of motion (as a file drag) its row shows
-    the selected style and the insertion marker shows at the edge nearest the pointer
-    between Home and Recent; the release puts it there; Escape, or the pointer leaving
-    the window, leaves it where it was.
-  - Folders dragged from the listing (or another app) onto the Favourites: within 8 px
-    of the edge between two rows (Home's bottom to Recent's top) the marker shows and
-    the drop adds them there (asked for as a copy: nothing moves); nearer a row's
-    middle the drop goes into that folder, as before.
-  - The insertion marker: a line 2 high, radius 1, in the accent, the rows' width
-    (210), centred on the edge between two rows, over them (nothing moves).
-  - Errors in the message row: "The favourites could not be saved.", "Favourites
-    cannot be changed: the bookmarks file is too large" (over 64 KiB or 4096 lines:
-    the defaults show and the file is never written), "Favourites cannot be changed:
-    the bookmarks file is a link" (a link is never replaced by a file).
+It replaces the window of mockup 15 (2026-12-13): the 47 px tab row, the 55 px toolbar with
+its grey boxes and the grey path field, the headers "Favourites" and "Devices", the usage
+bars, the headings "Folders" and "Files" with their counts, the sizes under names, the 44 px
+list header, the details pane's grey preview box and its Open button, and the status bar.
+Text: DM Sans, 13/500 where nothing else is said. The design draws dark and, for the window,
+light; light values of the menus' own, the pill's shadow and Properties are a PROPOSAL.
+
+- Colours (the tests read these lines):
+  - app window dark: tint #15191C at 74%, page #1D2226, pointed at white 8%, chosen white
+    12%, quiet text white 72%, lines white 8%.
+  - app window light: tint #E8ECF1 at 82%, page #F7F9FB, pointed at #1B2126 at 8%, chosen
+    #1B2126 at 12%, quiet text #454D54, lines #1B2126 at 10%.
+  - files dark: pill #2B3137 at 94%, pill line white 12%, pill shadow black 30%, held tab
+    #3C4248 at 98%, held shadow black 45%, picture shadow black 35%, dialog dim black 45%,
+    dialog shadow black 50%.
+  - files light: pill white 96%, pill line #1B2126 at 12%, pill shadow black 30%, held tab
+    white 98%, held shadow black 45%, picture shadow black 35%, dialog dim black 45%,
+    dialog shadow black 50%.
+  - Blur 55, saturation 135% in the design; Sash's glass keeps its own saturation (110%).
+- The window: 1500 x 947 with its bar, at least 506 x 340.
+- The bar: Files' things in Sash's own window bar ("WINDOW BAR"; without it the same row
+  under the ordinary one). They start over the files, 241 in: Back and Forward (with nowhere
+  to go: the quiet text), 8, the path; at the right Search, the view, Details and the three
+  dots ("Menu"). Bare: 8% when pointed at, 12% when on.
+  - The view: one button that shows the other view ("Show as a list", "Show as icons").
+  - The path: each part a button 28 high, radius 8, padding 0 8, 2 apart, a chevron 13
+    between; parents 13/500 quiet, the folder you are in 13/600. From "Home", else from
+    "System"; "Trash" and "Recent" by name. At most the last 4 parents, the ones before as
+    one "…" (PROPOSAL). The space after it lets you type.
+  - Under 720 wide only the folder's name shows.
+  - Typing a path (Ctrl+L): a field in the path's place, 28 high, radius 8, the 8% fill,
+    padding 0 13, the path selected (the accent at 35%). "~" and absolute paths; what is
+    wrong is said in the pill and the field stays; Escape brings the parts back.
+  - Searching (Ctrl+F): the same field, with a 24 x 24 cross "Stop searching" 5 from its
+    end. It looks in this folder and the ones inside it.
+- Places: 233 wide, on the glass, padding 0 13 13, rows 34, 1 apart, radius 8, padding
+  0 10, gap 10, glyph 19, quiet; the one you are in 12% with the full ink. Home and the
+  favourites, Recent; a line (1 px, 12 above and below, 10 in from the sides); System and
+  the drives; Trash at the bottom. A drive's free space at the row's end, 13/400 quiet,
+  "212 GB free"; in the danger colour when it is nearly full: under 10% or 10 GB free
+  (PROPOSAL; the design shows 8 GB). Pointed at, or with the keyboard on it, a drive that
+  can be ejected shows Eject there instead: 24 x 24, 5 from the edge, radius 6, the 8% fill.
+  - A drive not opened yet says "not opened" there (PROPOSAL).
+  - Under 720 wide they go behind a menu button, first in the bar, and show over the page
+    (PROPOSAL: on the popover surface, as in the other apps). Ctrl+B, and "Hide places" in
+    the three dots' menu, do the same at any width (PROPOSAL: the design has no button for
+    it; no control may be hidden).
+- The page: solid, its top left corner 13 (0 where the places are hidden), a 1 px line
+  around it.
+- Icons: padding 13 21 60. Cells at least 153 x 136, as many as fit, 5 between rows; padding
+  13 8 8, radius 13. The picture 64; 8 to the name, two lines of 17, centred. Folders first,
+  then 13, then the files; no headings, no sizes. A picture's thumbnail within 64 x 46,
+  radius 4, a shadow 0 1 3. Selected: 12%, no outline.
+- List: padding 5 13 60. The header 34, padding 0 13 0 47, gap 13: Name, Modified (170),
+  Size (90, at the right), quiet; the one sorted by in the full ink with its arrow, a click
+  sorts. Rows 34, radius 8, padding 0 13, gap 13, picture 21 (a thumbnail 21 x 15), the name
+  13/500, date and size 13/400 quiet with even figures. Narrow (a name under 144): the date
+  goes first.
+  - Dates: "Today, 14:20", "Yesterday, 21:07", "Monday, 10:55" (within the last week),
+    "12 Oct, 09:14", "3 Apr 2025" in another year (PROPOSAL).
+- Room under the files: 60, so the pill never covers the last row.
+- The pill, one place for all it says: 44 high, radius 22, 13 from the bottom, centred on the
+  files, padding 0 17 (5 at the right with a button), gap 13, a 1 px inner line and a shadow
+  0 8 34. Buttons 34 high, radius 17, padding 0 13, the 8% fill; the danger one the danger
+  colour at 16% under its text, 13/600; Cancel a cross 34 x 34. In this order: a question,
+  work, what was done, what is selected; nothing to say, no pill.
+  - A question: "Delete 3 items for good? This cannot be undone." Cancel, Delete. Delete for
+    good and Empty Trash are the only ones. The keyboard starts on Cancel.
+  - Work, only after half a second: "Copying 38 items", a bar 144 x 5, radius 3 (12%, the
+    accent), "16 of 38", Cancel.
+  - Done: "Moved 3 items to the Trash", Undo; it stays until something else is done.
+  - An error: "There is not enough space on Archive", OK. A drive's own name may be in it, or
+    an archive's ("Archives" below); another file's never.
+  - The selection: "1 selected, 1.2 MB"; with folders among it "3 selected, 6 items".
+  - In the Trash with nothing selected: "3 items, 11 MB", Empty Trash.
+  - "Showing the first 100 000" where a folder has more (PROPOSAL).
+  - Work goes on when Files is closed or behind another window: then a notification shows
+    it with its bar and Cancel, and says when it is done.
+- Renaming (F2): a field in the name's place, 28 high, radius 6, 2 px of the accent around
+  it; only the part before the last dot is selected. Enter renames, Escape or a click
+  elsewhere keeps the name.
+- Empty places, centred (13 above the middle's lower half): a glyph 44, 13, 17/600, 5, 13/400
+  quiet, 16, a button (34 high, radius 17, the 8% fill).
+  - "Nothing here yet", "Drop files here, or make a folder.", New folder.
+  - "You cannot open this folder", "It belongs to someone else."
+  - "Nothing called “leese”", "Looked in Documents and its folders.", Look in all of Home.
+  - PROPOSAL, not drawn: "This folder is not there", "It may have been moved or renamed.";
+    the Trash "The Trash is empty", "What you delete comes here first."; Recent "Nothing
+    recent", "Files you open show up here.".
+  - A folder you cannot write in says nothing until it matters; what cannot be done there is
+    dimmed in the menus (PROPOSAL).
+- Details: 280 wide, a 1 px line at its left, padding 34 21 21; closed until it is asked for,
+  remembered. The preview in a room 190 high, at most 144 wide, radius 4, shadows 0 1 2 and
+  0 8 21; the name 17/600 (line 22), 21 below; type and size 13/400 quiet, 2 below; 16; then
+  facts, at least 34 high, a 1 px line above each: Location, Modified, Dimensions
+  (pictures), Permissions in words ("Only you can change it"), Owner. No buttons. Nothing
+  selected: the folder you are in; several: the count and the size. No room beside a page
+  of 377: it waits.
+  - Not built: Pages (a PDF would have to be read).
+- Dropping: the folder under it 12% and 2 px of the accent inside its edge; what is dragged
+  at 45%. The picture at the pointer 55, with the count (when more than one) in a badge 21
+  high, #15191C on white 92%, 13/600.
+- Behaviour: a double click (400 ms) or Enter opens. A click on empty space selects
+  nothing. Dragging on empty space draws a box (the accent at 12%, its edge at 60%:
+  PROPOSAL, the snap preview's) and selects what it touches. Each folder remembers its view
+  and sorting (only a keyed hash of its path is kept). Undo one step at a time.
+  - Kept from before (all PROPOSAL): scrolling moves whole lines; at most 100 000 entries;
+    thumbnails of PNG, JPEG and SVG up to 32 MiB, 256 in memory, never on the disk; Recent the
+    newest 89; decimal sizes; a taken name gets the next free number; Undo keeps 34
+    steps; a drag starts after 8 px, moves on one drive and copies to another (Ctrl
+    copies, Shift moves); text/uri-list and x-special/gnome-copied-files on the clipboard.
+  - Searching stops at 10 000 found or 200 000 looked at, does not follow links or go into
+    other drives, and looks in hidden folders only while hidden files show (PROPOSAL).
+- Keys: arrows, Shift and Ctrl with them, Space, Enter, Backspace (the parent), Home, End,
+  Page Up and Down, Ctrl+A, C, X, V, Z, F, L, B; Ctrl+Shift+N a folder; Ctrl+H hidden
+  files; F2; Delete, Shift+Delete; Alt+Left and Right; Alt+Enter Properties; the Menu key.
+- Favourites (owner, 2026-12-17) are as they were but for the look: the shared GTK bookmarks
+  file, Home first and fixed, at most 34; a folder that is gone stays with "Missing" at its
+  end; a drag, the menu or Alt+Up and Down moves one; a folder dropped within 8 px of the
+  edge between two rows is added there, in a row's middle goes into that folder. The marker:
+  2 px of the accent, radius 1, as wide as the rows (207).
+
+FILES' TABS (design 93, which wins over 87's sketch of them)
+
+- A row only from the second tab: 38 high on the page, 5 around, no line below. A tab 28
+  high, radius 8, 3 apart, at most 233 and at least 121 wide, 13 in, the name 13/500 at the
+  left; narrower, the row scrolls (a fade of 55 at its right end) and the open one stays in
+  sight. Open 12% and the full ink; the others quiet, 8% when pointed at. The cross on the
+  open one and the one pointed at: 22 x 22, radius 6, glyph 13, 3 from the edge, 12% when
+  pointed at. New tab: 28 x 28, glyph 17, 3 after the last. At most 13 tabs (PROPOSAL).
+- Two with the same name say where they are: "Invoices" and, quiet, "in 2025".
+- Something dragged over a tab: 8% and 2 px of the accent; after half a second it opens.
+- A tab being moved: the held tab's colour, a 1 px line of 12% inside, a shadow 0 8 34; its
+  place a 1 px ring of 12%. Below the row it leaves the window: let go there it gets a
+  window of its own, over another Files window it joins that one.
+- The files go down 38 in 144 ms when the row comes, at once with Animations off.
+- A new tab opens Home, right after this one, and goes there. A folder opened in one (its
+  menu, the middle button, Ctrl+Enter) opens behind. A tab keeps its folder, view, sorting,
+  selection, place and history; places, Details and the clipboard are shared. Closing the
+  last but one takes the row away; closing the last closes the window. A drive that goes
+  takes its tabs with it; the only tab goes Home.
+- A tab's menu: Duplicate, Move to its own window, Add to places; Close; Close the others.
+- Keys: Ctrl+T, Ctrl+W, Ctrl+Shift+T the last closed again, Ctrl+Tab and Ctrl+Shift+Tab,
+  Alt+1 to 8 and Alt+9 the last, Ctrl+Shift+Page Up and Page Down move it.
+- A folder another app opens: a new tab in the Files window on the workspace you see, else a
+  new window.
+- PROPOSAL, not drawn: a folder another app opens that a tab shows already goes to that tab; a
+  window nobody has used yet goes there itself; something dropped on a tab before it opened
+  goes into its folder; Left and Right go along the tabs from a focused one; a tab being
+  moved is drawn inside its window only.
+
+FILES' MENUS AND PROPERTIES (design 88)
+
+- Menus: "SHARED PANEL AND MENU LOOK", as a menu over a panel: 233 wide, padding 5, radius
+  13, rows 34, radius 8, padding 0 10, gap 10, glyph 17, keys at the end 13/400 quiet; lines
+  1 px, 5 above and below, 8 in; the count of several 25 high, 13/500 quiet. What cannot be
+  done is dimmed, never left out. Submenus 199 (apps) and 178, 5 over the menu, level with
+  their row. A menu opens at the pointer; arrows, Enter, Escape and the first letter work.
+  - A file: Open, Open with; Cut, Copy, Rename, Compress; Move to Trash; Properties. A
+    folder: Open, Open in a new tab, Add to places; the rest the same. Several: how many and
+    how large, Open, Open with, Cut, Copy, Rename (dimmed), Compress, Move to Trash,
+    Properties. An archive: Extract here (Enter), Extract to, Open with; the rest the same.
+  - Extract to opens beside it, 178 wide: Home, Downloads, Pictures; Choose a folder (the
+    file dialog).
+  - Empty space and the three dots: New folder, New tab, Paste; Sort by: Name, Date, Size,
+    Reverse order; Show hidden files, Hide places; Open in Terminal; Properties.
+  - In the Trash: Put back, Delete for good (in the danger colour); Properties; on empty
+    space Empty Trash.
+  - A place: Open in a new tab; Move up, Move down; Remove from places. A drive: Open, Eject;
+    Properties.
+  - Open with: the apps that open its type with pictures of 21, "Usual" at the end of the
+    usual one; Another app (every app, PROPOSAL: the submenu's rows become them). The file
+    opens with it; the usual one is changed in Properties.
+- Properties: a window of its own, 377 wide, that floats over Files, also in tiling, on the
+  page's colour, with Sash's bar for its Close (PROPOSAL: the design draws its own header
+  of 44 and corners of 21). Padding 0 21 21. A picture 89 in the middle, 13, the name 17/600,
+  the type; several: three pictures of 72, turned -8, 0 and 8 degrees (PROPOSAL: not turned,
+  34 apart), and "2 documents, 1 spreadsheet".
+  - Rows 39 (44 where they can be pressed), a 1 px line above each, the name quiet: Size
+    (pointed at: the bytes; a folder's counts up), Location with a 24 x 24 button that
+    copies it, Created, Modified, Opens with (the app and an arrow: "For every PDF", the apps,
+    Another app; it changes at once, by Settings' own code), Permissions (in words, opens a
+    page of its own).
+  - The choices open a menu 199 wide, 8 below, its right edge on the choice's, a tick on the
+    one chosen.
+  - Permissions: Back, 34 high, 15/600; You, Your group, Everyone else: "Can change it",
+    "Can only read it", "No access"; "Can run as a program" with a switch, "For scripts and
+    apps you trust"; for a folder "Do the same for everything inside". It changes at once
+    and can be undone. What is not yours shows its choices dimmed.
+
+ARCHIVES (design 88; owner, 2026-12-25)
+
+- Files makes .zip, .tar.xz and .7z and opens those and .tar, .txz, .tar.gz, .tgz and .gz
+  (owner, 2026-12-26: the gzip kinds are only opened). A double click, Enter
+  or Extract here takes one apart beside itself: one thing inside comes out as it is,
+  several in one folder named as the archive. A taken name gets a number, nothing is ever
+  replaced, and the archive stays. What came out is selected; Undo moves it to the Trash.
+- Dialogs are in the window, over it: the window under the bar 45% darker and waiting (88
+  darkens the bar too; "Every app alike"); 377 wide, in the middle, right under the bar,
+  padding 21, radius 21, the popover surface, a 1 px inner line, a shadow 0 13 55 of 50%
+  black (none on the bar); higher than the window it scrolls. The title 17/600 (22), 3, a line 13/18 quiet, 16. Buttons 34 high, radius 8, padding 0 16, 8
+  apart, at the right, 21 above; one that cannot be pressed yet 45%. Escape cancels, Enter
+  is the accent button.
+  - Compress: what goes in and how large ("Lease agreement.pdf, 1.2 MB"); the name, filled in
+    and selected, in a field 39 high (radius 8, the 8% fill, padding 0 5 0 13, 2 px of the
+    accent while typed in) with the kind at its end (29 high, radius 6, padding 0 8, an arrow
+    13). The kinds' menu 233 wide, 10 below, its right edge on the field's: .zip "Opens
+    everywhere", .tar.xz "Smaller, for Linux", .7z "Smaller, lockable".
+  - A name that is there: the danger colour around the field and "There is already one with
+    that name here." 8 below. PROPOSAL: the name filled in is a free one ("Notes 2"); several
+    things are named after their folder; "That name cannot be used.".
+  - Lock with a password: a row 44 high with a switch (45% for .tar.xz, which has no lock);
+    on, a field with an eye 29 x 29 (glyph 17) that shows the password, and "If you forget
+    it, nobody can open the archive.".
+  - Locked: "Tax papers.7z is locked", "Nothing is written until the password is right.", the
+    field; Cancel, Extract. A wrong one: the field is emptied, "That password didn’t work. Try
+    again.", Extract at 45% until something is typed.
+  - Damaged: "This archive is damaged", "Scans 2025.zip ends too early. What was written so far
+    has been removed. Downloading it again usually helps.", OK. PROPOSAL, in the same form:
+    not enough space, an archive that tries to write outside its folder, one with too much in
+    it, one packed in a way Files does not know.
+- The pill: "Extracting Scans 2025.zip", its bar, "62 of 148 MB", the cross; "Extracted Scans
+  2025.zip", Undo ("Making Notes.zip", "Made Notes.zip": PROPOSAL). PROPOSAL: what was not
+  made is said, "Extracted Things.tar, 2 items left out".
+- Files closed or behind: the notification says the same, "62 of 148 MB, about 10 seconds
+  left" (after 3 s, in steps of 5 s, then minutes: PROPOSAL); at the end "Extracted Scans
+  2025.zip", "In Documents", Show in Files.
+  - Several that differ: "Not the same for all". Escape closes.
+- PROPOSAL, not drawn: Right opens Open with, Left closes it; a menu opened with the keyboard
+  starts on its first row; Open and Open with take at most 13 items; Home's menu dims Move
+  and Remove; a drive with no folder open yet has its Properties dimmed, a whole drive says
+  what is free instead of a size; more than 21 pieces in a menu scroll at 13 rows; up to 8
+  Properties windows (the oldest goes); "Only its owner can change this." under what is not
+  yours; no page counts and no administrator's password for what is not yours.
 
 FILE DIALOG (PROPOSAL, owner 2026-12-17, docs/file-chooser-investigation.md; step C1
 as built; logical px at 1x)
 
+- "As Files'" below means Files as it was in mockup 15, which the dialog keeps (the design
+  87 of the window does not draw it): DM Sans; the toolbar 55 with buttons 34 x 34, radius 8,
+  white 8%, glyph 17, the chosen view white 12% with a 1 px inner outline; the path in a
+  field 34 high, radius 8, white 8%, padding 0 13, parents 13/400, the folder 13/600; the
+  sidebar 233 with padding 5 10 13 13, headers 13/600, rows 34, glyph 17; grid cells 134, the
+  icon 64, headings 13/600 with counts; list rows 34, the picture 21, dates 170, sizes 90.
 - Files' window in the dialog role, under Sash's bar (option A; the title is the
   app's, as client text). 987 x 610, at least 610 x 377 (PROPOSAL). Window glass as
   Files (radius 13; the glass-off surface without blur).
@@ -1031,13 +1198,17 @@ as built; logical px at 1x)
 SOFTWARE (owner, 2026-12-22, from the designs 62, 64 and 65; logical px at 1x;
 replaces the mockup 16)
 
-The window: 1500 x 1000, under Sash's server-side bar (owner: option A), so the designs'
-window buttons are not drawn. DM Sans. Type: page and app names 34/600, section headings
+The window: 1500 x 978. Its things are in the window's bar ("WINDOW BAR"; owner, 2026-12-25,
+from the designs' new versions, superseding the 55 row under it). DM Sans. Type: page and app names 34/600, section headings
 21/600, app names in rows 17/600, reading text 17/400, everything small 13/400.
-- Toolbar 55 high, padding 0 13, gap 8, a hairline below: the sidebar's toggle, back and
-  forward (34 x 34, radius 8, white 8%, glyph 17), the search field in the middle, 420 x
-  34, "Search apps and games". Typing opens a list 3 below the field: the popover
-  surface, radius 13, padding 5, apps in rows of 55 (icon 34), words in rows of 34.
+- The bar: Show sidebar while it is not beside the page, back, forward; the search field in
+  the middle, "Search apps and games", 420 wide, 340 in a window under 900. With no room for
+  it Search is a button, and the field has the bar while it is used, "Close search" at the
+  right (Escape; PROPOSAL). Its menu (PROPOSAL; the designs draw no three dots here): Check
+  for updates (Ctrl+R); Hide sidebar. Typing opens a list 3 below the field, under
+  the bar (the design lets it lie 4 over the bar's foot): the popover surface, radius 13,
+  padding 5, apps in rows of 55 (icon 34), words in rows of 34.
+- Dialogs and the large pictures darken the window under the bar, not the bar (PROPOSAL).
 - Sidebar 233, padding 13 10 13 13, rows 34, radius 8, gap 10, glyph 17, label 13/500,
   counts 13/400 at the tertiary token, the selected row the overlay at 12%: Discover,
   Installed, Updates; "Categories": Create, Work, Play, Develop, Internet, Listen and
@@ -1104,36 +1275,18 @@ window buttons are not drawn. DM Sans. Type: page and app names 34/600, section 
 TEXT EDITOR (owner, 2026-12-14, from the design 17 "Text editor (Markdown and
 config)"; logical px at 1x)
 
-- The window: 1500 x 960 (the compositor fits it to the output), the glass (as
+- The window: 1500 x 938 (the compositor fits it to the output), the glass (as
   Settings: tint #15191C at 82%, blur 55, saturation 110%), radius 13 and the outline
-  (sash-wm's). Superseded (owner, 2026-12-18): Sash's server-side bar as for Files
-  (option A; the window buttons and the title on it, the title "<file> – Text
-  Editor"); the editor draws no window buttons of its own and no minimize.
-- The top row (the tabs and the tools, under Sash's bar), PROPOSAL (owner,
-  2026-12-18): 47 high (was 55), padding 0 13 (was 0 13 0 3), as Files' tab row; gap
-  5, a hairline (the hairline token) under it. (The window buttons that were here,
-  three 34 x 34 slots with 15 px glyphs and 21 px hover squares, are removed.)
-  - A tab: 34 high, radius 8, padding 0 13 (0 8 0 13 with the dot), gap 8, a file
-    glyph 15 (stroke 1.8), the name 13/500; the current tab white 12% (the overlay
-    at 12%) with the text token, the others no fill and secondary. Unsaved: an accent
-    dot 8 (radius 4) in a 19 slot after the name; "Untitled" for a new text. Every
-    tab keeps that slot (padding 0 8 0 13), so nothing moves when the close button
-    shows. The close button (owner, 2026-12-15: shown while the pointer is over the
-    tab; PROPOSAL values): in the slot, 19 x 19, radius 5, the close glyph 13 in the
-    tab's text level, over the dot; the overlay at 12% and the text token while the
-    pointer is on it. Closing another tab keeps the shown one; a tab with changes
-    asks first. Ctrl+W and the menu close the shown tab. Many tabs (owner,
-    2026-12-15: they scroll, as in a browser): the names are cut with an ellipsis, all
-    to the same width, down to 34; below that the row scrolls by tabs, with an arrow
-    at each end (21 x 34, radius 8, chevrons 15 at 62%, 45% when there is nothing
-    more that way; PROPOSAL); the wheel over the row moves it a tab a notch, and
-    Ctrl+Tab brings the tab it shows into view. (The 55 kept empty to move the
-    window by is removed with the editor's own top row: Sash's bar moves it.)
-  - The right buttons, 34 x 34, radius 8, 8 apart, glyph 17 (stroke 1.8): Find (a
-    magnifier), the sidebar (a panel; X2) and the menu (three lines); the overlay at
-    8% with a secondary glyph; on (Find open, the sidebar shown): the overlay at 12%,
-    an inner ring white 14% and the text token. "+" (34 x 34, the overlay at 8%,
-    glyph 17 at 62%) after the tabs opens a new tab.
+  (sash-wm's). Its title is "<file> – Text Editor".
+- In the window's bar ("WINDOW BAR"; design 15, owner, 2026-12-25), nothing under it: the
+  tabs, then New tab (Ctrl+T); at the right Find, the sidebar's toggle (both white 12% while
+  on) and the three dots.
+  - The tab under the pointer has its cross too (owner, 2026-12-15); closing another tab
+    keeps the shown one, and a tab with changes asks first. "Untitled" for a new text.
+  - Tabs that do not fit are the menu's first rows ("Not saved" at the end of the row); the
+    wheel over the bar moves the tabs a tab a notch, Ctrl+Tab brings the one it shows into
+    the bar.
+  - The menu: New tab, New window, Open; Save, Save as; Close tab, Close window.
 - The text, on the page token, a hairline on its left (when the sidebar shows):
   - JetBrains Mono 14 px (weight 400; bold 700), lines 23 high, 16 above the first
     line; the gutter 55 wide, the numbers right-aligned 16 before the text, 13 px in
@@ -1352,9 +1505,8 @@ and the rest hide, any key or click shows them again):
   password view (owner, 2026-12-14); a key, or a click anywhere else, does. This holds
   in every place: the music widget is the only one that takes input while locked; a
   click on another widget, or on an empty spot of a place, wakes.
-- The type is DM Sans (owner, 2026-12-14), bundled beside Manrope (sash-text/fonts,
-  OFL), at the sizes and weights above; its optical-size axis follows the size.
-  Tabular figures are not applied yet (sash-text has no feature switch): known limit.
+- The type is DM Sans (owner, 2026-12-14), bundled (sash-text/fonts, OFL), at the sizes and weights above; its optical-size axis follows the size.
+  DM Sans has no tabular figures: known limit.
 - Only notifications that arrived since the lock began, one card per app (at most 3,
   the newest apps first), "N new notification(s)" and the newest's time; the icon only
   by theme name, never a notification's own picture; no cards with Do not disturb.
@@ -1416,9 +1568,11 @@ from "Motion" above; with Animations off everything jumps):
 - A question (Restart, Power off) opens with the focus on Cancel.
 
 After a login (owner, 2026-12-25), over the first desktop: the same rise as at an unlock
-(233 ms, the same curve). Before it, on the login screen, all but the picture, the date and
-the time fades out in 144 ms, in place. The picture then stands still until the desktop is
-ready under it: at most 377 ms on the display (PROPOSAL), gone after 987 ms whatever happens
+(233 ms, the same curve). Until the desktop is ready to come, the login screen stays as it was
+while the password was checked: the avatar, the name, the field with "Checking…" (owner,
+2026-12-25: it was cleared at once and the clock stood alone). Then all but the picture, the
+date and the time fades out in 144 ms, in place, and the display is handed over (at most 233 ms
+for both, PROPOSAL). The picture then stands still until the desktop is drawn under it: at most 377 ms on the display (PROPOSAL), gone after 987 ms whatever happens
 (PROPOSAL). Animations off: neither.
 
 LOGIN SCREEN (owner, 2026-12-16: "looks like the lock screen"; 2026-12-23: "it should
@@ -1534,6 +1688,9 @@ switchers close-up with dimensions"; logical px at 1x)
 - Each window: 8 apart, padding 8, radius 21. The preview box 233 high; the preview
   in the window's shape, at most 377 wide (wider windows are 377 wide, lower, centred
   in the box); radius 8; live, drawn by sash-wm into the rectangle the shell reports.
+  One of Sash's own apps is shown whole, with its bar: the bar's tone, the app's things
+  and the three buttons, never lit (a button under 4 px is left out). An ordinary
+  window's own bar is not in the picture. The dock's menu shows them the same way.
   Selected: white 12% behind, a 2 px accent ring outside the preview. Not selected: a
   1 px outline (the focused-window outline token, PROPOSAL for the mockup's white 14%).
 - The label 10 under the box, 21 high: the app's icon 21, 8, the title DM Sans 13/500
@@ -1571,7 +1728,8 @@ are Claude's)
   takes no key and no click; Super+Tab during it holds it.
 - Card (PROPOSAL): white 8% (the fill token) under the windows; each window, not
   minimized, is its live picture (drawn by sash-wm, its last picture on a hidden
-  workspace) in its place, the client area under its bar, radius 3, cropped to the
+  workspace) in its place, the client area under its bar (with the bar where the app fills
+  it, as in the window switcher), radius 3, cropped to the
   card. This replaces the mockup's tile with the app's icon (the previews cover what
   the shell draws); icons on the tiles are not built.
 - Label (PROPOSAL): the apps DM Sans 13/500 (the text token on the selected card, the
@@ -1673,9 +1831,9 @@ The Wi-Fi and Bluetooth lists (design 80):
 GALLERY (owner, 2026-12-15, from the mockup 25 "Photos app": Library, Viewer, Video,
 Edit; the app is called Gallery; logical px at 1x)
 
-The window: 1500 x 1000 under Sash's server-side bar (option A, as Software); the
-mockup's top row stays inside as a toolbar without the window buttons. Window glass as
-Files; at least 720 x 480 (PROPOSAL, as Software).
+The window: opens at 1500 x 978, at least 440 x 300; window glass as Files. What it does is
+in the window's bar ("WINDOW BAR"; owner, 2026-12-25, from the mockup's new version,
+superseding the 55 row under it).
 - Colours (sash-theme `Theme::gallery`; the page, hairline, overlays, text levels and
   the accent are the theme's tokens):
   - dark: stage #0F1215, plate #111111, badge black 55% with white text, round buttons
@@ -1688,17 +1846,17 @@ Files; at least 720 x 480 (PROPOSAL, as Software).
     thirds white 35%, histogram #1B2126 at 34%, dial marks #1B2126 at 62% and #1B2126 at
     30%, video controls' edge white 8%, seek track white 22%, secondary text on a
     picture white 62% (PROPOSAL; what is drawn over a picture keeps the dark values)
-- Toolbar 55 high, padding 0 13, gap 8, a hairline below; buttons 34 high, radius 8,
-  white 8% (the overlay at 8%), glyphs 17, labels 13/500; a toggle that is on: the
-  overlay at 12% with a 1 px edge of white 14% (the outline token of a focused window).
 Library
-- The toolbar: the search field (the compact field) in the middle, 420 wide, "Search by
-  date, folder or file name" (a name, a folder or a date: "november", "2025"). The
-  thumbnail size: a pill 34 high, padding 0 10, gap 8, white 8%, a zoom-out glyph 17, a
-  slider 76 wide, a zoom-in glyph 17; five sizes, row heights 89, 120, 150, 190 and 233
-  (PROPOSAL; the mockup's rows are about 150, the middle size). Select (13/500,
-  padding 0 13); while selecting, "Add N to Favourites" (the heart glyph) and Done
-  (PROPOSAL: the one action on a selection).
+- The bar: Show sidebar while it is not beside the page; the search field in the middle,
+  420 wide, "Search by date, folder or file name" (a name, a folder or a date: "november",
+  "2025"). At the right the thumbnail size, 142 x 28 with no plate: a zoom-out glyph 15, a
+  slider 76 wide, a zoom-in glyph 15, each glyph a button 25 wide (PROPOSAL), 3 from the
+  slider, 5 at the ends; five sizes, row heights 89, 120, 150, 190 and 233 (PROPOSAL; the
+  mockup's rows are about 150, the middle size). Then Select (13/500, padding 0 13); while
+  selecting, "Add N to Favourites" (the heart glyph) and Done (PROPOSAL: the one action on a
+  selection). With no room for the field Search is a button, and the field has the bar while
+  it is used, "Close search" at the right (Escape; PROPOSAL).
+- Its menu (PROPOSAL): Smaller thumbnails, Larger thumbnails; Hide sidebar.
 - The sidebar 233, padding 13 10 13 13: rows 34, radius 8, padding 0 10, gap 10, glyph
   17, label 13/500 (secondary; the selected row the overlay at 12% and the text
   token), the count after it in the tertiary token. Timeline (the photo glyph),
@@ -1731,11 +1889,13 @@ Library
     Videos folders show here." 13 secondary, 55 from the top (PROPOSAL); "Nothing
     matches" for a search; "No favourites yet" on Favourites.
 Viewer (also a picture opened from Files: its folder's pictures around it)
-- The toolbar: back (the arrow glyph), the name 13/600 over the time 13 secondary
-  ("Today, 01:12", "Friday 30 October, 17:46"), padding-left 5; at the right
-  Favourite (the heart; filled and on when it is one), Edit (the sliders glyph and
-  "Edit", padding 0 13 0 10; a video cannot be edited) and Details (the pane glyph, a
-  toggle, on at first). No share, delete or menu buttons (nothing behind them yet).
+- The bar: back (the arrow glyph), the name 13/600 and, 8 after it, the time 13 secondary
+  ("Today, 01:12", "Friday 30 October, 17:46"), padding-left 5; at the right Favourite (the
+  heart; filled and on when it is one), Edit (the sliders glyph and "Edit"; a video cannot
+  be edited) and Details (the pane glyph, a toggle, on at first). The name is part of what
+  the window is dragged by; the time goes before the name is cut, and the name keeps 55
+  (PROPOSAL). The design's Share, Rotate and Delete do not exist here.
+- Its menu (PROPOSAL): Show in Files; Set as wallpaper (not for a video).
 - The stage, the stage colour: the picture fitted inside it inset 21 at the sides and 42
   at the top and bottom, radius 3; the thumbnail until the whole picture is decoded.
   Previous and next: round buttons 44 (radius 22), the round button colour and edge,
@@ -1780,7 +1940,7 @@ Viewer (also a picture opened from Files: its folder's pictures around it)
   press); Set as wallpaper is unavailable unless sash-wm started Gallery, and for a
   video. A note above them after an action ("Set as the wallpaper", "Saved as ...") 13
   secondary, 8 above the buttons.
-Video (owner, 2026-12-20, from the mockup 25's video view; the viewer's toolbar, strip
+Video (owner, 2026-12-20, from the mockup 25's video view; the viewer's bar, strip
 and details pane as for a picture, Edit unavailable)
 - The stage as for a picture: the video's frames fitted inside it inset 21 at the sides
   and 42 at the top and bottom, radius 3; a 16:9 plate of the plate colour until the
@@ -1839,11 +1999,12 @@ and details pane as for a picture, Edit unavailable)
   a frame about a tenth in (the badge and the film glyph stay on it); until it is made,
   and for a video GStreamer cannot read, the plate.
 Edit
-- The toolbar: Cancel (padding 0 13), "Edit" 13/600 over the name 13 secondary
-  (padding-left 5); at the right Reset and "Save a copy": the accent fill, padding 0 16,
+- The bar: Cancel (padding 0 13), "Edit" 13/600 and, 8 after it, the name 13 secondary
+  (left out under 34: PROPOSAL); at the right Reset and "Save a copy": the accent fill,
   13/600 in the text-on-accent token (the mockup's #0B1F1E); both unavailable while
   nothing is changed. Saving makes "<name> (edited).png" next to the original, then
-  "(edited 2)" and on; never over a file (PNG: docs/plan.md "Gallery").
+  "(edited 2)" and on; never over a file (PNG: docs/plan.md "Gallery"). Its menu
+  (PROPOSAL): Rotate, Flip.
 - The stage as the viewer's (inset 21 and 42, no radius): the edited picture, and the
   crop: the shade outside it, a 1 px edge of the crop edge colour, the thirds 1 px, and
   white corner handles 21 long and 3 thick just outside each corner. A corner is dragged
@@ -1870,9 +2031,9 @@ SYSTEM MONITOR (owner, 2026-12-15, from the mockups 26 "System monitor (processe
 details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" and 28
 "System monitor menus, warnings, search and alerts"; logical px at 1x)
 
-- The window: 1500 x 1000 when it opens, at least 720 x 480 (PROPOSAL, as Software);
-  radius 13; glass as Software. Under Sash's own bar (option A): the mockup's 55 row
-  without its window buttons is the toolbar inside the window.
+- The window: 1500 x 978 when it opens, at least 564 x 300; radius 13; glass as Software.
+  Its things are in the window's bar ("WINDOW BAR"; owner, 2026-12-25, from the mockups' new
+  versions, superseding the 55 row under it).
 - Colours (sash-theme's `monitor`): CPU teal #5EC4BE, memory purple #A78BFA, disks
   amber #E8B04B, network blue #6EA8FE, graphics green #7BD389 (the accent presets'
   swatches); danger pink #F2879B with text #3A0E18 (End task, Force quit, the
@@ -1881,14 +2042,18 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
   #0550AE, graphics #116329, danger #B42345 with white text, warning #7D4E00, scrim
   #080A0C at 30%. The mockup's 58% text is drawn at the tertiary token (as in the
   Text Editor).
-- Toolbar: 55 high, padding 0 13, gap 8, a hairline below. The search field 420 x 34
-  (radius 8, white 8%, the magnifier 15, 13 px, "Search processes") centred in the
-  room left; the filter, a segmented control 34 high (white 8%, radius 8, padding
-  0 3, gap 2; segments 28 high, radius 6, padding 0 10, 13/500 at the secondary
-  token; the chosen one white 12% with a ring white 14% and the text token): All,
-  Apps, Background; End task 34 high (radius 8, padding 0 13, gap 8, the danger hue
-  at 14% with a ring of it at 30%, its text 13/600 in the danger hue, a cross 17);
-  the details pane's button 34 x 34 (white 8%, radius 8, glyph 17).
+- The bar, Processes: Show sidebar while it is not beside the page; the search field in the
+  middle, 420 wide, "Search processes"; at the right All, Apps, Background; End task (the
+  danger hue, 600, a cross) while a process is chosen, disabled for one that is not yours;
+  the details pane's glyph button, disabled where the pane has no room. The mockup's "Mine"
+  is not built: only your own processes and the system's are listed ("Everyone" is left out),
+  so it would have one choice.
+- The bar, the pages of charts: 1 min, 5 min, 1 hour at the right. Startup apps: the search
+  field, "Search startup apps", 420 wide; "Add an app" with a plus at the right.
+- With no room for the field Search is a button, and the field has the bar while it is used,
+  "Close search" at the right (Escape). Ctrl+F goes to the page's search, from the charts to
+  the processes'. The menu: Search processes (not on Processes); Hide sidebar; all of this
+  PROPOSAL.
 - Sidebar 233 wide, padding 13 10 13 13: rows 34 (radius 8, padding 0 10, gap 10,
   glyph 17, 13/500; the chosen row white 12% and the text token, the others the
   secondary token), each with its figure at the tertiary token (13/400); headers
@@ -1930,8 +2095,13 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
   token) and "100%" (5 from the top) and "50%" 13 at
   the tertiary token, 13 from the right; the line 2 wide in the hue, the area under it
   the hue at 34% fading to nothing at the bottom; a foot "60 seconds ago" and "Now"
-  (13 tertiary, padding 8 21 10, a hairline on top). A minute of readings fills the
-  width; fewer are drawn from the right edge, one step per second (PROPOSAL).
+  (13 tertiary, padding 8 21 10, a hairline on top); with 5 min "5 minutes ago", with 1 hour
+  "1 hour ago" (PROPOSAL). The time chosen fills the width; fewer readings are drawn from the
+  right edge (PROPOSAL). The choice holds for every page and the cores until the window
+  closes. Five minutes are a value a second, the hour the mean of every 12 seconds. Nothing
+  is read while the window is not shown: up to 5 s are filled with the next reading, a longer
+  time is left empty (PROPOSAL). Disks and network: the scale is the largest rate shown, at
+  least 1 MB/s.
 - CPU: "Cores" 13/600 (margin 21 0 8); a tile per core 193 x 70 (radius 8, raised, a
   hairline ring, gap 8, wrapping): its number 13 secondary at 10, 7, its figure
   13/600 right 10, a chart 40 high at the bottom (line 1.5, the hue at 30%). Then the
@@ -1967,6 +2137,12 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
   "Opens at login", 13 secondary) and rows 55 with a hairline on top: the icon 34
   (gap 13), the name 13/600 over "Set by the app" or "Added by you" (13 secondary),
   the switch 44 x 25 at the right.
+- Add an app (PROPOSAL; the mockup draws only the button): a list 4 under the bar at the
+  button's right edge, 377 wide, at most 377 high, the menus' surface, padding 5: a search
+  field "Search apps", then rows of 34 (icon 21, gap 10, 13/500), at most 55, then "Type to
+  find the others.". Only installed apps that are shown and do not start yet, as Settings
+  lists them; what Sash starts itself is left out (it has no file to copy). Adding one shows
+  "<App> opens when you log in" with Undo over the card, 34 high, 13 above it.
 - The menu (a right click on a row, or the Menu key). Owner, 2026-12-15: it matches
   the other apps' menus (Files, the dock) instead of the mockup's 250 wide, padding 5,
   radius 13, glass: the raised surface with its hairline, opaque; padding 8; as wide
@@ -1978,8 +2154,8 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
   content's left edge. Rows: End task (Delete), Force quit (Shift+Delete, in the
   danger hue), a divider, Pause or Continue, Priority (a submenu: Low, Normal, High),
   a divider, Show in Files, Copy details (Ctrl+C), a divider, Details (Enter).
-- The warning before ending something the desktop needs: the scrim over the window,
-  a card 440 wide 190 from the top (padding 26, radius 21, the raised token, a ring
+- The warning before ending something the desktop needs: the scrim over the window under its bar,
+  a card 440 wide 134 under the bar (padding 26, radius 21, the raised token, a ring
   white 14%): the chip glyph 29 on a tile 44 (radius 10, white 8%), the title 21/600
   16 below, the text 13 (line 1.5, secondary, margin 8 0 21), Cancel (white 8%, the
   focus ring) and the danger button (gap 10, 34 high, 13/600). Cancel has the focus
@@ -1993,18 +2169,15 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
 CALCULATOR (owner, 2026-12-15, from the mockup 32 "Calculator (basic, scientific,
 history, convert)"; logical px at 1x)
 
-- The window: Basic 377 x 518, Scientific 610 x 518 (its grid 220 and a gap 13 more),
-  the History pane 233 more; at least 377 x 518; radius 13; glass as Software. Under
-  Sash's own bar (option A): the mockup's 55 row without its window buttons is the
-  first row inside the window. A floating window takes its mode's width when the mode
+- The window (design 1, owner, 2026-12-25): Basic 377 x 497, Scientific 610 x 497 (its grid
+  220 and a gap 13 more), the History pane 233 more; radius 13; glass as Software. A floating window takes its mode's width when the mode
   or the pane changes (PROPOSAL); a tiled, snapped or maximized one keeps its size and
   the keypad's columns flex (Flex 220 : 335).
 - Type: DM Sans throughout.
-- The top row: 55 high, padding 0 13. The mode menu centred: 34 high, radius 8,
-  padding 0 8 0 12, gap 5, 13/600, a chevron 15 (stroke 2) at the secondary token. The
-  History button 34 x 34, radius 8, the glyph 17 (stroke 1.8) at the secondary token;
-  open: white 12% (the mockup's 13%) with a ring white 14% and the glyph at the text
-  token. Convert has no History button.
+- In the window's bar ("WINDOW BAR"): the mode in the middle, always one button with its
+  chevron, its menu 4 under the bar; History at the right (glyph 17, white 12% while the pane
+  is open; not in Convert). With the pane beside it the bar's things end where the pane
+  starts, and the pane goes up to the window's top.
 - The display: the space left, padding 21, right aligned: the sum 17/400 (line 21) at
   the secondary token, after "=" ending " ="; the result 55/400 (line 64) 8 below,
   shrinking to 44, 34, 28 and 21 while it does not fit (PROPOSAL); a sum or result too
@@ -2031,7 +2204,7 @@ history, convert)"; logical px at 1x)
   padding 8, radius 8, right aligned: the sum 13 at the secondary token and the result
   17/600 2 below; groups 13 apart. "No sums yet" (13, tertiary) when empty. A window
   narrower than its mode and the pane together (a tile) shows the pane alone under the
-  top row, full width (PROPOSAL); Page Up and Page Down move the list by five entries
+  bar, full width (PROPOSAL); Page Up and Page Down move the list by five entries
   (PROPOSAL).
 - Convert: padding 13 21 21. The kind picker: 34 high, radius 8, white 8%, padding 0 8
   0 12, gap 5, 13/500, the chevron 15; at the right "Rates from Fri 6 Nov" (13, the
@@ -2063,9 +2236,9 @@ history, convert)"; logical px at 1x)
 CALENDAR (owner, 2026-12-22, from the designs 66 "Calendar" and 67 "Calendar, adding and
 changing"; logical px at 1x; step 1: calendars on this computer)
 
-- The window: opens at 1500 x 1000, at least 420 x 300 (PROPOSAL), radius 13, glass as
-  Software. Under Sash's own bar (option A): the design's 55 row without its window
-  buttons is the first row inside the window. Type: DM Sans throughout.
+- The window: opens at 1500 x 978, at least 420 x 300 (PROPOSAL), radius 13, glass as
+  Software. Its things are in the window's bar ("WINDOW BAR"; owner, 2026-12-25, superseding
+  the 55 row under it). Type: DM Sans throughout.
 - Calendar colours, the same in both appearances: Teal #5EC4BE, Blue #6EA8FE, Violet
   #A78BFA, Rose #F2879B, Orange #F0965A, Amber #E8B04B, Green #7BD389, Grey #AEB6BE. The
   design has eight swatches; Orange and Grey are a PROPOSAL. Text and ticks on a full
@@ -2074,10 +2247,8 @@ changing"; logical px at 1x; step 1: calendars on this computer)
   tinted 30% with the colour, the time and place white 80%. Light (PROPOSAL): 30% and
   15%, the name #12161A tinted 30%, the rest #12161A at 80%, a calendar's line or name on
   the page #12161A tinted 45%. The event chosen: the full colour.
-- The top row: 55 high, padding 0 13: the sidebar's toggle, New event (34 high, the
-  accent, 13/600), the views (Day, Week, Month, Schedule) as segments in the middle, the
-  search 190 x 34. Under 760 wide the search is a button, under 560 New event is its
-  glyph and under 500 the views are a dropdown (PROPOSAL).
+- The bar: "WINDOW BAR". The sidebar is shown and hidden from the menu there and with
+  Ctrl+B (superseding the toggle of "COLLAPSIBLE SIDEBARS" here).
 - The sidebar: 233, collapsing as "COLLAPSIBLE SIDEBARS"; the narrowest page beside it 528
   (PROPOSAL). The small month: cells 29, today on an accent circle, the days shown on a
   band white 8%. The calendars: a 17 tick box in the calendar's colour and the name;
@@ -2425,6 +2596,15 @@ APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
   launcher, long menus, quick settings' lists, the Calculator's history, the Text
   Editor's sidebar and tabs) goes one row a notch. Both follow the scroll speed setting;
   the volume and brightness indicator stays at one step a notch at most.
+- Smooth scrolling (owner, 2026-12-26; the values PROPOSAL): in Sash's own apps a notch,
+  a page key and a widget brought into view by the keyboard glide there, 144 ms on the
+  one curve ("Motion"). Notches in a row add up: each brings its own 144 ms glide, so a
+  spin moves faster and is at rest 144 ms after its last notch. A jump further than 1.5
+  times the view's height glides only its last 1.5 heights. Turning the other way starts
+  from what is drawn. Fingers, fine wheels and a dragged scroll bar are followed at once,
+  with no glide. What is drawn is always on whole physical pixels. A press stops a glide
+  where it is drawn. Off with "Smooth scrolling" or "Animations" off.
+- Lists of rows show the row cut at their lower edge at rest, and at both while they glide.
 - Scroll bar of a scroll container: the long menu's bar (3 wide, the faint text tone,
   radius 1.5), inset 5 from the right, top and bottom (the inset is PROPOSAL); shown
   only while the content overflows.
@@ -2439,18 +2619,22 @@ at 1x; all PROPOSAL)
 - The toggle: 34 x 34, radius 8, the sidebar glyph (Tabler layout-sidebar) at the app's
   toolbar glyph size (17; Settings 15), the overlay at 12% while the sidebar shows and 8%
   while hidden (Files and Gallery: their on-style, the 12% fill with the focused outline);
-  first in the toolbar (Settings: at 13, 13 from the window's corner, 34 + 8 left of
+  first in the toolbar (Settings: at 13, 13 from the corner under the bar, 34 + 8 left of
   the search field while docked, a 47 px band above the page card while hidden; Text
   Editor: where it was). Shortcut Ctrl+B. Settings' page column keeps an 8 px margin on
   its left while the sidebar is not docked.
-- The narrowest page beside the docked sidebar: 377 (Software, Files, the file dialog,
+  In Calendar, Gallery, Software and System monitor (owner, 2026-12-25) it is one of the window bar's
+  glyph buttons, only while the sidebar is not beside the page; Hide sidebar is in the menu.
+- Files (design 87, "FILES") docks its places from 720 wide and has the menu button only while
+  they are hidden.
+- The narrowest page beside the docked sidebar: 377 (Software, the file dialog,
   Gallery, System monitor, Text Editor: collapses under 233 + 1 + 377 = 611); Settings
   472 (collapses under 705).
 - The sidebar over the page: its own width (233) and a 1 px hairline on its right edge,
   the popover surface, full height under the toolbar, no scrim.
-- Minimum window sizes: Settings 480 x 300, Software 425 x 300, Files 506 x 340, the
+- Minimum window sizes: Settings 480 x 334 (with its bar), Software 425 x 300, Files 506 x 340, the
   file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text Editor
-  420 x 300, Calculator 300 x 300 (opens at 377 x 518), Calendar 420 x 300. Each is the toolbar's fixed
+  420 x 300, Calculator 300 x 300 (opens at 377 x 497), Calendar 420 x 300. Each is the toolbar's fixed
   controls with a search or path field of 144 (the menus' minimum width), except
   Settings (every row keeps a readable label), Text Editor (the find bar) and
   Calculator (the keypad's four columns).
@@ -2680,3 +2864,58 @@ DISK MAP (design 69, and the row on Storage from design 42) (owner, 2026-12-22;
 - Contrast: the size at 76% on a dark box is 4.02:1 on teal, 4.36:1 on blue and 3.94:1 on
   amber, under 4.5:1 (the design's value; for the owner). Names are 4.9:1 or more. The light
   values are PROPOSAL.
+
+## TERMINAL (owner, 2026-12-26, from the design 91; logical px at 1x)
+
+Step 1 of docs/terminal-investigation.md: one window, one shell. What the design shows of
+tabs, splits, marks, links, search, settings and the drop-down comes with their steps. Values
+marked PROPOSAL are not in the design.
+
+- The window: 826 x 570 as it opens (100 columns, 30 lines), at least 280 x 120, corners 13.
+- One sheet of glass from edge to edge, blurred as every glass window: sheet dark #15191C at
+  90%, sheet light #F3F6F9 at 92%; it follows Transparency; solid with the glass effect off. The
+  bar has the sheet's own tone, no line under it.
+- Text: JetBrains Mono, 13 at first, on a cell of 8 x 17 at that size (0.6 and 1.302 of the
+  size, each rounded to whole device pixels), bold 700, no ligatures, 13 of padding on every
+  side. Size 8 to 34 in steps of 1 (PROPOSAL), for the window only until the app has settings.
+  White 92%, in light #1B2126.
+- The sixteen colours (cyan is the accent as it is set; these are teal's):
+  - Black dark #2B3238, bright #9AA4AB; Black light #1B2126, bright #59626A
+  - Red dark #F2879B, bright #FFA9B8; Red light #B4233F, bright #A31C37
+  - Green dark #8FCF9A, bright #AEE3B6; Green light #2A6A39, bright #1F5C2E
+  - Yellow dark #E8C07A, bright #F6D79B; Yellow light #7A5200, bright #6B4700
+  - Blue dark #7FB0F5, bright #A5C8FA; Blue light #1F5FB8, bright #174F9E
+  - Magenta dark #C3A6F5, bright #D9C6FA; Magenta light #7A3FB0, bright #692F9E
+  - Cyan dark #5EC4BE, bright #8ADAD5; Cyan light #0B6E6E, bright #075C5C
+  - White dark #C9D0D5, bright #FFFFFF; White light #4C555C, bright #12171B
+
+  All of them but dark Black, which is for what is behind text, keep 4.5:1 on the sheet over
+  black and over white. The other 240 are the usual cube and greys. Faint text is at 62%
+  (PROPOSAL).
+- Selected: selected text dark the accent at 34%, selected text light the accent at 24%.
+- The cursor: a line 2 wide in the text's colour, an outline of the cell while the window is not
+  in use; it does not blink. A program may ask for a block or an underline.
+- The bar ("WINDOW BAR"): in the middle the folder the shell is in, or the program that runs; at
+  the right the menu (New window, Clear, Text size). No bar in a tile, but its slim row while
+  the next two show:
+  - a password is typed: a lock and "Hidden as you type";
+  - an administrator's program runs: a shield and "Administrator", the bar #7E2036 in both
+    appearances, on it white 92% and white 62%. With both, the lock's words on the red.
+- At the bottom, 13 above the edge, in the middle: "Back to the bottom" (34 high, fully round,
+  padding 0 13 0 10, an arrow of 17, gap 8, 13/500) while the view is further up; "The shell has
+  ended" (44 high, padding 0 5 0 17, gap 13) with "Start again" (accent, 600) and "Close" (white
+  8%), 34 high, padding 0 13, 5 apart. Both on Files' pill (its fill, line and shadow). The text
+  size shows there as a number while it changes; "The shell could not start", "A program copied
+  text", "This cannot be pasted" and "The program is not reading" too (PROPOSAL), for 1.6 s
+  (PROPOSAL). On a narrow window the words take more lines (PROPOSAL).
+- Questions, on Files' card (377 wide, padding 21, corners 21) right under the bar, with black
+  45% over the text and not over the bar; the keys start on Cancel:
+  - "Paste 2 lines?", when lines would run as they are pasted or one has "sudo": "They run as
+    soon as you paste them, one as administrator.", then the first 5 lines (PROPOSAL) in
+    JetBrains Mono 13 on 17 in a box with corners 8 and padding 8 13, "sudo" in the danger
+    colour, "and 3 more lines" below (PROPOSAL); quoted lines dark black 28%, quoted lines
+    light black 6% (PROPOSAL). Cancel, Paste.
+  - "Close this window?", when a program runs: "**cargo** is still running and will be
+    stopped." Cancel, Close (in the danger colour, not filled).
+- The menu on the text (right click, the Menu key): Copy, Paste; without a bar also what the
+  bar's menu has.

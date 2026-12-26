@@ -30,6 +30,7 @@ use sash_ui::{
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, Symbol, SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
+    window_bar::{self, Bar, Button, HEIGHT as BAR, Place, Thing},
 };
 
 mod about;
@@ -91,8 +92,8 @@ const INSTALLED_WAKE: u64 = 4;
 /// A level the user just set wins over replies this long.
 const LEVEL_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The window (docs/design.md, "PANELS": 1220 x 980, radius 13).
-pub const WINDOW: (u32, u32) = (1220, 980);
+/// The window (docs/design.md, "PANELS": 1220 x 980, radius 13) with its bar.
+pub const WINDOW: (u32, u32) = (1220, 980 + BAR as u32);
 const WINDOW_RADIUS: u32 = 13;
 const SIDEBAR: i32 = 233;
 const ROW: i32 = 34;
@@ -504,6 +505,13 @@ pub struct SettingsApp {
     scrolled: (Page, Option<u16>, bool),
     /// The window's content and the layer over it (menus, dialogs).
     main: NodeId,
+    /// The window's bar: where it is built, what the compositor said of it, and what in it
+    /// is Settings'.
+    bar_slot: NodeId,
+    bar: Place,
+    bar_items: Vec<Rect>,
+    /// The sub-page being built: what goes back from it, and its title.
+    sub_shown: Option<(Target, Text)>,
     layer: NodeId,
     /// The collapsible sidebar and its places (sidebar.rs).
     side: sidebar::Places,
@@ -551,11 +559,15 @@ impl SettingsApp {
         let root = Node::stack().named("Settings");
         let mut ui = Ui::new(root, theme, Surface::Chrome);
         let window = ui.root();
-        let root = ui.add(
-            window,
-            Node::row().width(Size::Flex(1)).height(Size::Flex(1)),
+        let fill = |n: Node| n.width(Size::Flex(1)).height(Size::Flex(1));
+        // The window's bar, then everything under it.
+        let main = ui.add(window, fill(Node::column()));
+        let bar_slot = ui.add(
+            main,
+            Node::column().width(Size::Flex(1)).height(Size::Fixed(BAR)),
         );
-        let main = root;
+        let body = ui.add(main, fill(Node::stack().align(Align::Start)));
+        let root = ui.add(body, fill(Node::row()));
         let loader = Rc::new(RefCell::new(IconLoader::system()));
         // The sidebar's place (empty while it is hidden or over the page), the page
         // column with its head (the toggle while the sidebar is hidden) and the card.
@@ -588,7 +600,7 @@ impl SettingsApp {
         );
         // Over the content and under the menus and dialogs: the sidebar over the page.
         let over_host = ui.add(
-            window,
+            body,
             Node::stack()
                 .width(Size::Flex(1))
                 .height(Size::Flex(1))
@@ -601,6 +613,7 @@ impl SettingsApp {
             window,
             Node::stack().width(Size::Flex(1)).height(Size::Flex(1)),
         );
+        ui.set_dialog_top(BAR);
         let icon_themes = loader.borrow().installed_themes();
         let mut app = Self {
             ui,
@@ -685,6 +698,10 @@ impl SettingsApp {
             sub: None,
             scrolled: (Page::Appearance, None, false),
             main,
+            bar_slot,
+            bar: Place::default(),
+            bar_items: Vec::new(),
+            sub_shown: None,
             layer,
             side,
             menu: overlay::MenuState::default(),
@@ -704,7 +721,7 @@ impl SettingsApp {
             app_id: "sash-settings".into(),
             size: WINDOW,
             min_size: sidebar::MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         let backends = Backends {
             audio: self.audio_backend.take(),
@@ -788,15 +805,86 @@ impl SettingsApp {
         // What is typed in the layer's fields (a dialog's) survives the build.
         let typed = self.layer_fields();
         self.ui.begin_batch();
-        self.rebuild_now();
+        let bar = self.rebuild_now();
         self.ui.end_batch();
         self.ui.begin_batch();
         self.build_overlay(layer_focus);
         self.restore_layer_fields(&typed);
         self.ui.end_batch();
+        self.note_bar(&bar);
     }
 
-    fn rebuild_now(&mut self) {
+    /// The window's bar (docs/design.md, "WINDOW BAR"; design 89): the way back from a
+    /// sub-page and the name of the page shown.
+    fn build_bar(&mut self) -> window_bar::Built<Target> {
+        let info = page_info(self.page);
+        let (left, name, back) = match self.sub_shown.clone() {
+            Some((back, title)) => {
+                let to = format!("Back to {}", info.title);
+                let button = Button::glyph(Symbol::ChevronLeft, to, back.clone()).keys("Esc");
+                (vec![Thing::Button(button)], title, back)
+            }
+            None => (Vec::new(), info.title.into(), Target::Sub(None)),
+        };
+        let bar = Bar {
+            from: 0,
+            left,
+            middle: Some(Thing::Label(name)),
+            right: Vec::new(),
+            menu: back,
+            has_menu: false,
+            menu_open: false,
+        };
+        self.clear(self.bar_slot);
+        let built = window_bar::add(&mut self.ui, self.bar_slot, &self.loader, &bar, self.bar);
+        self.targets.extend(built.controls.iter().cloned());
+        built
+    }
+
+    /// Lays the window out at `size`, the bar's things at its width.
+    pub fn set_size(&mut self, size: (u32, u32)) {
+        let before = self.ui.logical_size().0;
+        self.set_width(size.0);
+        self.set_map_window(size);
+        View::configure(&mut self.ui, size);
+        if self.ui.logical_size().0 != before {
+            // Only the bar again: the page follows by its layout.
+            let slot = self.bar_slot;
+            let focused = self.ui.focused().filter(|f| self.ui.is_within(*f, slot));
+            let focused = focused.and_then(|f| self.target(f));
+            let ui = &self.ui;
+            self.targets.retain(|(n, _)| !ui.is_within(*n, slot));
+            self.ui.begin_batch();
+            let bar = self.build_bar();
+            if let Some(t) = focused {
+                let again = bar.controls.iter().find(|(_, c)| *c == t).map(|(n, _)| *n);
+                self.ui.refocus(again);
+            }
+            self.ui.end_batch();
+            self.note_bar(&bar);
+        }
+    }
+
+    fn note_bar(&mut self, bar: &window_bar::Built<Target>) {
+        let over = self.sidebar_mode() == sash_ui::sidebar::SidebarMode::Over;
+        self.bar_items = bar.items(&self.ui, self.bar, self.overlay_shown || over);
+    }
+
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is Settings' (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
+    fn rebuild_now(&mut self) -> window_bar::Built<Target> {
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let query = self
@@ -843,7 +931,18 @@ impl SettingsApp {
             self.ui.set_scroll_offset("settings.page", 0);
         }
         self.build_sidebar();
+        self.sub_shown = None;
+        let of_sidebar = self.targets.len();
         self.build_page();
+        // A page's own controls stand in its card, never among the sidebar's pages.
+        debug_assert!(
+            self.targets[of_sidebar..]
+                .iter()
+                .all(|(n, _)| self.ui.is_within(*n, self.card)),
+            "a control of {:?} lies outside its page",
+            self.page
+        );
+        let bar = self.build_bar();
         if let (Some(field), Some(text)) = (self.password_field, password.as_deref()) {
             self.ui.set_field_text(field, text);
         }
@@ -875,7 +974,8 @@ impl SettingsApp {
                 (FocusAfter::ShortcutsOpened, _) => live(self, &Target::Shortcuts(None)),
                 (FocusAfter::ShortcutsClosed, _) => live(self, &Target::Shortcuts(Some(0))),
                 (FocusAfter::Opener(key), _) => {
-                    return self.ui.refocus(live(self, &Target::Open(key)));
+                    self.ui.refocus(live(self, &Target::Open(key)));
+                    return bar;
                 }
                 _ => None,
             }
@@ -904,6 +1004,7 @@ impl SettingsApp {
             let again = live(self, &t);
             self.ui.refocus(again);
         }
+        bar
     }
 
     /// The page's column (at most CONTENT_MAX wide, centred in the card).
@@ -1493,8 +1594,12 @@ impl SettingsApp {
                     }
                 }
                 UiEvent::Scroll(by) => {
-                    let rows = self.ui.wheel_rows(by);
-                    self.menu_scroll(rows);
+                    let notch = sash_ui::input::WHEEL_NOTCH as i32;
+                    let list = sash_ui::controls::MENU_CHOICES;
+                    if !self.ui.follow_rows(list, by, notch) {
+                        let rows = self.ui.wheel_rows(by);
+                        self.menu_scroll(rows);
+                    }
                 }
                 UiEvent::Menu(node) => rebuild |= self.map_menu(node),
             }
@@ -1503,6 +1608,7 @@ impl SettingsApp {
             self.apply_theme();
             self.rebuild();
         }
+        self.menu_settle();
         out
     }
 
@@ -1525,6 +1631,7 @@ impl SettingsApp {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 
@@ -1645,6 +1752,11 @@ impl SettingsApp {
         true
     }
 
+    /// The window as if the compositor had made it.
+    pub fn set_surface_for_tests(&mut self, surface: SurfaceId) {
+        self.surface = Some(surface);
+    }
+
     pub fn apply_settings_for_tests(&mut self) {
         self.apply_theme();
         self.rebuild();
@@ -1706,14 +1818,17 @@ impl App for SettingsApp {
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { size, .. } => {
-                self.set_width(size.0);
-                self.set_map_window(size);
-                View::configure(&mut self.ui, size);
+                self.set_size(size);
                 // A menu sits under its dropdown, wherever the new size put it.
                 if self.overlay_shown {
                     self.rebuild();
                 }
                 self.apply_blur(ctl, size);
+                self.flush(ctl);
+            }
+            Event::WindowLook { look, .. } => {
+                self.set_bar(Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { .. } => ctl.quit(),
             Event::Input { input, now, .. } => {
@@ -1888,6 +2003,10 @@ impl App for SettingsApp {
 
     fn frame(&mut self, surface: SurfaceId, now: std::time::Duration, ctl: &mut Ctl) {
         for rect in View::frame(&mut self.ui, now).rects() {
+            ctl.damage(surface, *rect);
+        }
+        self.menu_settle();
+        for rect in self.ui.take_damage().rects() {
             ctl.damage(surface, *rect);
         }
         self.map_frame(now);

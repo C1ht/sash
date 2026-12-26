@@ -5595,6 +5595,62 @@ in both directions as far as each app's content allows.
 - Tests: tests/scroll_speed.rs (a window gets 10 scaled to 5, 20 and 30; only the stops
   are accepted; 120ths scaled); sash-settings look (the slider sends 150).
 
+## Smooth scrolling (owner, 2026-12-26), as built
+
+- A new key on the closed settings list, `pointer.smooth_scrolling` (on, off; default on),
+  under Scroll speed in Settings > Keyboard and mouse. sash-wm only keeps it and sends it:
+  the wheel events every client gets are the same. Values: docs/design.md, "APPS AT SMALL
+  WINDOW SIZES", "Smooth scrolling".
+- The shared piece is `sash_ui::scroll`. `Glide` is one axis on its way: its target is
+  where it scrolled to, at once; what is drawn is that less what is left of its steps.
+  `sash_ui::app` applies the settings and tells a wheel's notch from a finger; the apps
+  do nothing for it. A tree with no runtime (a test) jumps unless it asks to glide.
+- Logic never waits: a scroll container is laid out at its target; a glide only shifts
+  what is drawn in it, by whole physical pixels, and moves no text by a fraction. What
+  the pointer hits is what is drawn: hover and presses go through the same shift, and a
+  press ends the glide where it is, so the release lands on the same widget.
+- Lists that build only the rows that show (`Ui::place_rows`): the list says its rows'
+  heights and the first row, and gets the range to build (the rows seen on the way too);
+  `follow_rows` and `roll_rows` scroll it, `row_at_top` and `rows_stale` say after an input
+  or a frame whether it must be built again. Files, the file dialog, Gallery, System
+  monitor, the Calculator's history, long menus and the Text Editor's sidebar use it. The
+  Text Editor's text holds two `Glide`s of its own.
+- Unchanged, each a step and not a page: tabs in a bar, the month under the calendar
+  popover's wheel, sliders, the volume wheel, mod+scroll. The Text Editor's minimap and an
+  event dragged to an edge follow the pointer.
+- Fixed on the way: in Files a wheel could not scroll past the focused item while the pill
+  covered it.
+- Tests: sash-ui scroll.rs and tests/glide.rs (a clock of their own), one in each app with
+  tests/support/gliding.rs (a glide ends on the picture a jump gives), sash-wm
+  tests/scroll_speed.rs, sash-settings look.
+- The Terminal's history glides too, but rests on whole lines only. The engine is at its
+  place at once; `Picture::set_away` draws the lines on the way, one more than fit while
+  the first and the last show in part. A press ends it on the whole line that keeps the
+  line seen under the pointer. Not in full-screen programs or while selecting; a
+  touchpad still goes line by line.
+- Made for it: Gallery keeps its tiles' pictures as scaled (64 MiB at most, the longest
+  unused go first) and scales a new row's on several threads; sash-ui keeps the last
+  shaped labels (never what is typed) across rebuilds; opaque and clear stretches of
+  pictures, icons and text are blended eight pixels at a time.
+- Time for one gliding frame, page work and drawing the whole window (release, headless,
+  the owner's computer while others were building, 600 frames of quick spins; p50 / p95 /
+  p99 in ms; a frame at 240 Hz is 4.17):
+
+  | | 1100 x 700 | 2560 x 1440 | 5120 x 1440 |
+  |---|---|---|---|
+  | Settings (Appearance) | 1.28 / 1.37 / 1.43 | nothing scrolls | nothing scrolls |
+  | Files, list, 1000 files | 0.41 / 0.59 / 0.79 | 1.19 / 1.60 / 1.88 | 3.95 / 4.83 / 5.28 |
+  | Files, grid, 1000 files | 0.40 / 0.58 / 1.09 | 1.43 / 2.93 / 5.25 | 5.65 / 8.58 / 13.86 |
+  | Text Editor, a long file | 1.20 / 1.29 / 1.33 | 2.91 / 3.31 / 3.76 | 5.29 / 6.17 / 6.53 |
+  | Gallery, 600 pictures | 1.10 / 2.34 / 3.98 | 3.25 / 4.95 / 6.20 | 7.84 / 10.96 / 17.45 |
+  | Terminal | 1.64 / 1.72 / 1.87 | 2.21 / 2.65 / 2.98 | 4.40 / 5.39 / 6.06 |
+
+  Before the work above Gallery took 15.5, 42.5 and 76.4 (p50) and Files' grid 1.0, 4.7
+  and 13.4. Known limit: one window over the whole 5120 x 1440 does not make every frame
+  at 240 Hz in the Files grid, Gallery, the Text Editor and the Terminal; the motion goes
+  by time, so it takes as long with fewer pictures. Moving the pixels already drawn and
+  drawing only the new strip is not built. sash-wm's upload of the frame is not in these.
+
 ## Multi-monitor build plan (2026-12-19)
 
 - docs/multi-monitor-plan.md turns section 5 of docs/display-workspaces-investigation.md
@@ -7664,10 +7720,7 @@ loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.
   screen's `LockScreen::clock_view` (picture, date, time: what the other displays show
   already), made by the same code from the same files, so the two are the same pixels
   (sash-shell/tests/login_to_desktop.rs: none may differ, at scales 1, 1.5 and 2).
-- The login screen (greeter/last.rs): with SASH_DM_STAY, Sash chosen and animations on, its
-  view and the clock view are mixed over 144 ms, only in the 64 px squares that differ, so
-  the clock stands still. sash-greeter ends when sash-wm says the last mix shows, at the
-  latest after 377 ms (PROPOSAL). Input does nothing meanwhile.
+- The login screen: "The login screen stays until the desktop is ready", below.
 - The shell (shell/arrival.rs): SASH_ARRIVAL=1 on the login's start. It reads the user's
   shared look and picture before it shares anything itself, decodes the picture on a thread at
   the main display's size, and makes one overlay surface named "arrival" per display. No
@@ -7701,6 +7754,53 @@ loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.
 - Tests: arrival.rs, tests/arrival.rs (`gpu_arrival` draws it, two displays, three scales),
   greeter/last.rs, greeter/tests.rs, tests/login_to_desktop.rs, and `the_slide` in
   tools/vm/login.py, in the guest's own pictures.
+
+## The login screen stays until the desktop is ready (owner, 2026-12-25), as built
+
+- The owner, after trying the slide: the right password cleared the screen, and the clock and
+  the wallpaper stood alone "like 3 sec" before the slide.
+- Where the time went, from the journal of the owner's three tries (ms after "a login was
+  accepted"; HDMI, NVIDIA, no mode change):
+
+  | | 5120x1440 | 3440x1440 | 3440x1440 |
+  | --- | --- | --- | --- |
+  | sash-greeter faded and gone | 185 | 192 | 201 |
+  | the PAM session open | 246 | 255 | 285 |
+  | the desktop's sash-wm started | 266 | 275 | 305 |
+  | it is ready (`R`), sash-dm switches | 688 | 596 | 628 |
+  | its session is in front | 769 | 682 | 705 |
+  | the input devices open (264, 203, 197 of it) | 1034 | 885 | 902 |
+  | the first frame shows | 1055 | 992 | 920 |
+
+  After it the picture stood at most 377 ms and rose in 233 (not logged then), with a probe of
+  the connector, about 190 ms of nothing drawn, in the middle. The logs account for about 2 s
+  at most, not 3.
+- The fade comes last: greeter/last.rs draws the clock view on a surface of its own
+  ("login-last", the top layer) under the login screen's and ends when two frames were shown
+  since. sash-wm (farewell.rs) keeps the textures of both as it draws them, and mixes them when
+  sash-dm says so, over what is on the display already: 144 ms, the last frame the clock view's
+  own pixels. Then it hangs up, which is what sash-dm waits for (docs/sash-dm.md, "The
+  overlap"). Nothing to fade (another desktop, Animations off, a sash-greeter of before), or
+  the terminal not in front any more: the socket hangs up at once.
+- The display is still handed over without going off (takeover.rs): on HDMI, where no link says
+  that it is bad, that asked for the very picture seen at READY, which the fade now replaces.
+  Another one is as good for 987 ms (PROPOSAL), with our mode on our path both times. Found in
+  the guest, where 2 of 11 displays went off for a moment.
+- The input devices of a desktop that starts behind the login screen are opened once the
+  picture has risen, at the latest 500 ms after the display is taken; not before the display
+  is even asked for, as until now. If the display is refused, they are opened 233 ms after the
+  session came to the front (PROPOSAL). Until then no key does anything, the VT switch neither;
+  what is typed in that time is lost, as it was before while they were being opened.
+- No probe of a connector while the picture stands or rises: it runs right after.
+- sash-greeter's remembered choices are no longer synced to the disk: in the test guest, on a
+  busy disk, that held a login up for 1.3 s once and for more than 5 s once.
+- While a password is checked nothing has the focus, on the lock screen too: it went to the
+  next pill, whose ring then showed for as long as the login screen stays (seen in the guest).
+- The journal now says when the picture shows, rises (and how long it stood) and is gone, and
+  on the login screen when it starts and ends its fade.
+- Tests: farewell.rs and tests/farewell.rs (`gpu_farewell` draws it at three scales),
+  greeter/tests.rs, tests/login_to_desktop.rs, waiting.rs, sash-dm's tests/overlap.rs, and
+  `the_slide` in tools/vm/login.py.
 
 ## The login that could not start (owner's try, 2026-12-24), as fixed
 
@@ -7862,3 +7962,453 @@ loses its signal and the text console never shows. sash-dm's side: docs/sash-dm.
 - Known limits: a menu's shadow falls on the dock under it; it stops at its own
   display's edge; the indicator's and Identify's come at once and go as they start to
   fade out.
+
+## Keep the desktop smooth (owner, 2026-12-23), as built
+
+- What it is for: a local AI model filled the memory and the shell stood still (one main
+  loop turn of 252 s, 0 frames in it). Everything Sash started ran in the login session's
+  own control group beside sash-wm and sash-shell, so the kernel took their memory as
+  readily as the model's.
+- The setting `session.keep_smooth` (on, off; default on; only Settings sets it), in
+  Settings > Desktop and dock > Windows. Applied by the shell, only when sash-wm runs the
+  session: never nested, never on the login screen, never in tests.
+- **Apps in groups of their own** (sash-ui/src/scope.rs). An app is started on a thread and
+  held between fork and exec until the user's systemd has put it into a transient scope,
+  `sash-app-<random>.scope` in `sashapps.slice`, at most 250 ms (PROPOSAL); then it runs
+  where it is. If one wait ran out, the next apps are asked for as well but do not wait until
+  systemd answers again; they are moved while they run.
+  A failed start is one line on stderr, as before; the caller no longer learns of it. Apps
+  get the normal priority (Sash's own may be raised by ananicy). The scope's name must not
+  start with `app-`: xdg-desktop-portal would take an app id from it.
+- **The limit** (sash-shell/src/system/reserve.rs): MemoryHigh on `sashapps.slice`, the
+  memory less a tenth, at most 3 GiB less (PROPOSAL). It slows apps down past that and
+  closes nothing. A small process, `sash-shell --hold-reserve`, holds it and takes it away
+  when its input closes: switched off, the shell ended or crashed. One at a time (a lock in
+  the runtime folder). It sleeps until the kernel says the limit was reached. One that
+  ends by itself is undone by the shell and started again after 1, 2, 4, 8 and 16 s, then no
+  more until the switch or the next login (PROPOSAL). When the limit is first set it logs its
+  size and what is used outside the apps' slice, in MiB.
+- **A late systemd** (likely just when memory is short) changes nothing: only the holder's own
+  thread asks it, no answer keeps the limit and is asked again (100 ms, doubling to 10 s), and
+  the swap is looked at meanwhile. Lifting goes to the kernel's own file first. Only
+  "systemd-oomd watches the apps" ends the limit. The shell never waits for systemd either.
+- **Nothing makes systemd-oomd close an app it leaves alone today** (owner: later). It picks
+  among the groups below one it watches; today's apps are below none. app.slice is not
+  used because distributions have it watched (CachyOS has a generator that does so for every
+  user slice; Debian's systemd-oomd package has the whole user manager watched), and
+  `ManagedOOMPreference=omit` does not protect a user's group from the swap rule. So before
+  every start: `user@UID.service`, `user-UID.slice`, `user.slice` and `-.slice` of the system must not be
+  watched, else no groups and no limit; the user manager's `-.slice` and `sashapps.slice`
+  are set to "auto" at run time and read back, unless a later file or a rule would win.
+  What `-.slice` said is noted in the runtime folder (sash-reserve.before) and put back once
+  the switch is off and no `sash-app-*.scope` is left (looked at every 60 s, PROPOSAL).
+  The limit pushes apps' memory into swap earlier, and systemd-oomd acts when memory and
+  swap are both over 90%: so it is lifted while the free swap is at what systemd-oomd leaves
+  plus a twentieth or 1 GiB, and set again with a twentieth more. With no swap
+  systemd-oomd's rule never applies, but what apps have written can go nowhere and all of them
+  would crawl at the limit: there it is lifted when their anonymous and shared memory is
+  in its last twentieth, and set again once it was a tenth below at 3 looks 2 s apart
+  (PROPOSAL). An app's OOM score is not raised: +200 is a fifth of all memory and swap, so small
+  apps would be ended before the big program outside, and more of them.
+- **sash-wm's own starts** (sash-wm/src/launch.rs, sash_shell_v1 version 28): Files,
+  Settings, the file dialog, the recovery terminal and the rest start on a thread too;
+  sash-wm waits for the fork only. The shell says `place_apps` (1, or 2 while systemd is slow);
+  then each app's pidfd goes to it (`app_started`) and the app waits to be moved, as above
+  (with 2 it does not wait). sash-wm speaks no D-Bus. A
+  descriptor meant for one program loses close-on-exec only in that program's own child:
+  other threads fork too. The shell, the login screen and the screen reader stay as they were.
+- **Graphics**: the DRM backend asks for a context with a high priority (at the start and
+  after a lost context) and takes one as before when refused; what it got is logged. Not
+  part of the switch.
+- **Root files** (tools/install-sash.sh; docs/sash-dm.md): 256 MB of the session never taken
+  back, 512 MB only at the last. Without them everything above still works.
+- **The logs**: the shell's stall lines say the time outside every phase, how many phases of
+  which kind there were and the major page faults; sash-wm logs a turn over 100 ms
+  (PROPOSAL; at most one a second) with its clients', input's, frames' and other time.
+- **The load test**: tools/measure/smooth.sh (a stand-in desktop and a memory hog in a slice
+  of their own with hard limits). It reports the least that was left for the stand-in, and
+  what the real limit leaves on this computer now. With the owner's word only. Tried once
+  (2026-12-25, one short run): stopped by hand while it was still writing its 6 GiB file, because the
+  owner's session was waiting for the disk (full, avg10: 36%). No arm ran, so there is no
+  result: nothing measured says yet that the reserve helps. The script watched memory only
+  (0.00 all along); it now stops for the session's disk too. On the drive the session lives
+  on it would most likely stop again: the arms read that file without a pause.
+- **What the tenth leaves** (the same day, 5 minutes after a start, no Flatpak app open, an
+  estimate from the groups' figures): about 1.4 GiB of the 3 GiB is used by the kernel, the
+  graphics driver, the services and Sash itself, so about 1.6 GiB is over. Flatpak apps
+  and a long day come out of that.
+- Known limits:
+  - The size (owner: the memory less a tenth) is not what is left for Sash: everything
+    outside the apps' slice shares it, the kernel, the system's and the user's services and
+    Flatpak apps too. When those use more than the tenth, nothing is left over. The log and
+    the load test give the figures for choosing again.
+  - Flatpak apps move themselves to app.slice, as before, so the limit does not cover them;
+    nor background services and other programs started by D-Bus or systemd. The Settings row
+    says so.
+  - Near a full swap, or without swap near the limit, there is no limit: then it is as before.
+  - An app that did not wait may have started programs before it was moved; they stay beside
+    Sash.
+  - A program left running on purpose after logging out (tmux started from a terminal) now
+    ends with the user manager, about 10 s after the last logout. The way out is lingering
+    (`loginctl enable-linger`), which keeps the user manager.
+  - `-.slice` stays "auto" while the switch is on or an app started with it runs, also over a
+    restart of the shell; `sashapps.slice`, which is Sash's own, until the last logout. With
+    it, slices of the user's without words of their own are not watched either; app.slice on
+    CachyOS has its own.
+  - Between a crash of the holder and
+    the shell's clean-up the limit stands a moment longer; if both are killed at the same
+    instant it stands until the shell starts again with the switch on, or the last logout.
+- Tests: sash-ui/tests/scope.rs, sash-shell/src/system/reserve/tests.rs (a stand-in systemd
+  on private buses, scratch files for /proc and /sys), sash-wm's launch.rs, stall.rs and
+  tests/smooth.rs. Only a program's main.rs names the real systemd (a test reads the
+  sources for it), and the real shell in sash-wm's tests is sealed off with its holder
+  (tests/sealed.rs: no bus, the control groups read only).
+- With a real systemd: `the_reserve` in tools/vm/login.py (the test guest, Debian 13,
+  systemd 257, no swap, no systemd-oomd): the login screen has no holder and no group; after a
+  login the limit is the memory less a tenth, a startup app and a terminal of sash-wm's
+  have scopes of their own, Sash is in the session with its kept memory; after logging out
+  holder, limit and groups are gone; switched off, nothing of it is there.
+- With the login: the shell starts before the graphics card is set up, but asks for nothing
+  before sash-wm serves it, and sash-wm waits for no part of this. The time to the first
+  frame in the guest, without and with the reserve: the first login after a start 603 and
+  620 ms (medians of 8 runs each; 572 to 662 and 588 to 669), a second login 240 and
+  228 ms (4 each). No difference beyond the runs' own spread.
+- Not verified: systemd-oomd running beside it, a full memory (the load test), the
+  graphics card's priority, swap, systemd 262 (the owner's).
+
+## One window bar for every app (owner, 2026-12-25; design 89), as built
+
+- Values: docs/design.md, "WINDOW BAR". Step 1: the shared part and Calendar; the other apps
+  follow one by one and keep their rows until then.
+- `protocols/sash-window-bar-v1.xml` (version 1): offered only to the apps sash-wm started
+  itself (their connection's role); not to the shell, the file dialog or any other client.
+  The app's surface then starts at the top of the bar: sash-wm draws the bar's tone behind it and the three buttons over it,
+  hit-tests the buttons itself whatever the app says, and sends the app only the presses on
+  the rectangles it named (`set_items`, at most 64). `buttons(width)` comes with the configure
+  it belongs to, so the size, the states and the row change in one batch.
+- `Decoration` has `row` (the app fills the bar) beside `bar`: the client's rectangle holds the
+  bar's rows then. Everything else (gaps, snap, maximise, coverage) works on outer rectangles
+  as before.
+- sash_shell_v1 version 29: `window_menu` (a window's identifier, its display, the place and
+  what its rows can do), `set_maximized`, `set_on_top`. The shell draws the menu on an overlay
+  surface with the dismiss grab. Never while locked. The keybind is mod+W (Alt+Space would
+  clash in a nested session). A client's `show_window_menu` works for the button press it still
+  holds, its `set_minimized` for the focused window.
+- Keep on top is a flag per window in the floating stacking, for the session: raising keeps the
+  windows with it above those without; dialogs follow their parent.
+- sash-ui: `window_bar` (the widget; its header says how an app uses it), `WindowSpec::fills_bar`,
+  `Event::WindowLook`'s `bar_buttons`, `Ctl::set_bar_items`, `Ui::set_clear_top`.
+- An app started any other way draws the same row under the ordinary bar.
+- The widget's things: buttons (a glyph, words, or both), choices, text fields (with a cross,
+  or as wide as there is room for), a page's name, a path whose free room can be typed in,
+  tabs, a place the app draws itself, and space. What an app shows is its own design's; what
+  that leaves out goes behind the three dots.
+- Calendar (63 and 67): the search field stays in the bar while it fits; else Search is in the
+  menu and the field takes the views' place while it is used.
+- Calculator (1): `window_bar::add_in` keeps the bar's things beside the History pane; its
+  menus stay popups. The window is 21 lower than before.
+- Text Editor (15): the 47 px row is gone. The arrows beside the tabs are gone too: the tabs
+  that do not fit are in the menu, and the wheel still moves them. However its window is
+  closed (the bar's Close, the window menu, mod+C, a tab's cross, Ctrl+W, its own menu), text
+  that is not saved asks first.
+- Settings (89 only): the page's name, and on a sub-page its title and Back, which left the
+  page for the bar. The keyboard still goes to Back when a sub-page opens; from there Tab
+  passes the search and the page list before the page's own controls. The window is as high
+  as before with its bar (1014, at least 334).
+- System monitor (12 to 14): the charts go back 1 minute, 5 minutes or 1 hour. Each history
+  keeps 300 values of a second and 300 means of 12 seconds, four bytes each: 2400 bytes, never
+  more, in memory only. There are 7 of them and one per processor thread, and 2 for the
+  chosen process: 50 KB with 12 threads, 79 KB with 24. Add an app copies the installed app's
+  own desktop file with sash-ui's `autostart`, as Settings does.
+- The apps joined: one behaviour for all of them (docs/design.md, "Every app alike"); the
+  toggle and its menu row come from `window_bar::sidebar_button` and `sidebar_entries`.
+  Gallery and Settings got Ctrl+F. Settings' dialogs keep off its bar. Settings and the
+  System monitor offer the same apps to start at login (`autostart::can_add`): shown in the
+  launcher, read from a file, not in the list yet. Settings offered Sash's own apps too,
+  whose entries are built in: adding one always failed.
+- Pictures of every app with sash-wm's bar around it: `gpu_capture_app_bars`
+  (sash-wm/src/tests/app_bars.rs), from the apps' own golden pictures.
+- Known limits: in an app that hangs, its own things in the bar do nothing until it answers;
+  the free part and the buttons do. The rectangles are applied at once, not with the
+  surface's commit, so for a frame after a resize a press may meet the old ones.
+- Render time, 10 windows with bars, release, headless GPU (p50/p95/p99, ms; the middle of the
+  runs): 5120x1440 before 0.87/2.03/2.22, after 0.87/2.04/2.23, filled bars 0.87/1.99/2.21;
+  3440x1440 before 0.77/1.99/2.14, after 0.77/1.99/2.15, filled 0.74/1.94/2.12.
+
+## Files: archives (owner, 2026-12-25), as built
+
+- Compress and Extract inside Files: `sash-files/src/archive.rs` (the work), `read.rs`,
+  `zip_view.rs`, `tree.rs`, `stage.rs`, `write.rs`; `pack.rs` (the kinds, `Secret`);
+  `app/ask.rs` (the dialogs), `app/choose.rs` and `choose.rs` (the file dialog, shared with
+  Settings' Add pictures); `notices.rs`. Looks and words: docs/design.md, "ARCHIVES".
+- Crates: zip 9.10.1, sevenz-rust2 0.30.0, tar 0.4.47, lzma-rust2 0.27.0, exact versions, no
+  default features, no C, no bzip2. 15 crates new to Cargo.lock and second major versions of
+  aes, block-buffer, cbc, cipher, crypto-common, digest, inout and sha2. Only Files' window
+  links them: `io::Io::start` takes the archive code as a function pointer, and the shell's
+  desktop gives none.
+- deflate is flate2's Rust backend, the one every crate here has. zlib-rs is twice as fast at
+  packing, but Cargo turns it on for the whole workspace: the shell and Settings would get it
+  too, and every PNG written would change.
+- Measured (a release build at low priority, 300 MB, zip with the final backend 100 MB; text
+  and random data, MB/s, the most memory):
+  - zip: packs 40 and 61, opens 479 and 5745, 4 MiB; with a password 40 and 58, 428 and 1344.
+  - 7z and tar.xz pack with the same code: level 6 on one thread 2.7 and 3.9 MB/s with 96 MiB;
+    level 6 on four threads 7.6 and 11.5 with 603 to 774 MiB; level 4 in blocks of 8 MiB on
+    four threads 13.9 (text) with 267 MiB, for 91.2 MB instead of 85.4: the one used.
+    Random data at level 4 with blocks of 16 MiB: 14.6 with 402 MiB.
+  - Opening 7z 185 and 7400, with a password 181 and 2241; tar.xz 146 and 625; 3 to 13 MiB.
+  - liblzma's own `xz -6` on the random data: 102 s on one thread, 32 s on four.
+- Everything goes to a hidden folder beside the result first (`.sash-work-` and 16 random hex
+  digits, 0700, held by a descriptor and an flock), written through descriptors of folders,
+  each opened with O_NOFOLLOW; then one renameat2 with RENAME_NOREPLACE. Dropping the folder
+  removes it: on success, cancel, error, a wrong password and a panic alike.
+- After a crash or a power cut such a folder stays. When Files lists the folder it is in, a
+  thread at low priority removes it if it has our name, mode 0700, the user's uid, is over a
+  minute old and nobody holds its lock. Where the file system has no locks it is left.
+- What is refused, whole: a name with "..", NUL, over 64 KiB or 128 folders deep; over
+  500 000 entries; a zip list over 32 MiB, one whose entries share bytes or whose count is
+  not what is in it; a declared size that does not fit; a decoder over 256 MiB (320 for the
+  dictionaries of a 7z block together); more than 1 MiB of header for a tar entry.
+- What is changed or left out: an absolute path loses its start; a part over 255 bytes is
+  shortened, its ending kept; clashing names are numbered (also where only the disk finds them
+  the same); set-id and sticky bits never come out, the owner always keeps reading and
+  writing; devices, pipes and sockets are not made, nor links that leave the folder; symbolic
+  links are made last, so nothing is written through one; a hard link is only made to a file
+  that came out. A single thing whose name starts with a dot stays in a folder named after the
+  archive, so nothing hidden lands in a home by itself. What was left out is counted and said.
+- Real sizes are held by the room on the disk, looked at every 64 MiB or 1024 files: 1 GiB
+  stays free, or a twentieth of a small disk, or a quarter of what is free. There is no cap
+  on the ratio: Cancel works at every block.
+- Passwords: in the field, then in `Secret` (overwritten when the last holder goes; the job
+  that comes back has none), never in Debug, a log, a file, a notification or a command line.
+  The crates make copies of their own that Files cannot overwrite (known limit). While one is typed the compositor keeps the keys from the screen reader.
+- A locked zip is written with AES-256 and its names show; a locked 7z hides the names
+  too. The old ZipCrypto is never written. It is read, with the password: a wrong one is
+  caught by the one check byte or by the checksum at the end, and until then nothing leaves
+  the hidden folder.
+- The work runs on a thread of its own (nice 10, which gives it the disk's lowest best-effort
+  place). A panic in a crate ends that thread and is an error; its message is never printed.
+- Not opened: .tar.bz2 and .tar.zst, .rar; zip entries packed with bzip2, LZMA, PPMd or
+  zstd; 7z blocks with Deflate, bzip2 or PPMd; archives in parts. They say "Files cannot open
+  this archive" or stay with another app.
+- .tar.gz, .tgz and .gz (owner, 2026-12-26): only opened. flate2 is a direct dependency, the
+  version and Rust backend already in the tree. The gzip says nothing of what is in it: a tar
+  file is known by its first header, or by the name .tar.gz or .tgz; anything else is one
+  file, named as the archive less ".gz" (the name inside the gzip is not looked at, its date
+  is used). Several gzips in one file are read as one, each with its checksum. Zeros behind it
+  are padding. Other bytes there are ignored after a tar file's end, as tar does; before that
+  end, and behind a single file, they are damage. Its own fields are at most 64 KiB each.
+- Nothing waits for a named pipe (2026-12-26; `sash_ui::plain`, the one
+  opener of sash-ui, Files, the shell and Settings): what lies in a user's folder is opened with
+  O_NONBLOCK and then looked at through the descriptor, also when it was swapped after
+  the listing: copying, thumbnails and picture sizes, the Trash's info, archives and the
+  small files each keeps, startup entries, desktop files, icons, wallpapers, the default apps
+  and recent-files lists, VPN files, covers. Links work where they did. Listing, sizes and
+  rights open no file. Each has a test with a deadline. sash-wm has its own small opener
+  (sash-wm/src/plain.rs), as it does not depend on sash-ui:
+  - An X lock (`/tmp/.X<n>-lock`, where any user may put anything): only a plain file of at
+    most 11 bytes, what a lock holds, is read; never a link. Anything else means the number is
+    taken and stays as it is; only a plain lock of a process that is gone is removed.
+  - The X socket folder must be root's or the user's own, a real folder, and sticky if others
+    may write to it; otherwise there are no X11 apps. A number whose three socket names cannot
+    be freed is passed over.
+  - Without the shim Smithay looks for a number itself and opens each lock it finds, so sash-wm
+    gives it one that is free. Known limit: in the instant between sash-wm freeing its lock and
+    Smithay making its own, another user could still put a pipe there; only a change in
+    Smithay closes that.
+  - The settings file: a link to one still works. One that cannot be read (too large, not text,
+    not a regular file) gives the defaults, logged in fixed words, and stays as it is until a
+    setting changes, which replaces it, as before. The temporary file is always a new one.
+- Notifications: with a result, "Show in Files" asks org.freedesktop.FileManager1 to show it,
+  with the click's activation token. After its window is closed Files waits for that button or
+  for the notification to go, at most 10 minutes (PROPOSAL), with no window and no connection
+  to the compositor.
+
+## The window buttons' icon theme (owner, 2026-12-25), as built
+
+libadwaita and Firefox ignore the GTK theme and take their window buttons from the icon theme
+(`window-close-symbolic` and the like). Sash's icon theme gives them Sash's shapes.
+
+- `data/icons/Sash`, installed as `/usr/share/icons/Sash` by tools/install-sash.sh: an
+  index.theme (from sash-theme) with `Inherits=Adwaita,hicolor` and four symbolic SVGs (from
+  sash-wm's `glyphs.rs`, as the GTK themes' are). One filled path each: no colour, clip or
+  transform. `SASH_WRITE_GTK_THEME=1 cargo test -p sash-wm -p sash-theme` rewrites them;
+  tests fail when a file is out of date, refused by Sash's SVG limits, or not the shape
+  sash-wm draws. No icon cache: GTK lists a folder without one, and an old cache hides icons.
+- `Inherits` is fixed in a root-owned file, so one theme cannot stand over whatever is chosen.
+  The portal therefore answers `org.gnome.desktop.interface` `icon-theme` like this:
+
+| Settings > Icon theme | GNOME's own setting (the gtk backend) | Answer |
+|---|---|---|
+| a theme, installed | any | that theme (its own window buttons) |
+| System, or a theme no longer installed | Adwaita (GNOME's default) | Sash |
+| the same | another theme | none: the gtk backend's answer stands |
+| the same | no answer | none, as before |
+
+- So a chosen theme never loses an icon, and never gets Sash's buttons. The other way, a theme
+  made for each installed one, would need root at every change or files in the user's folders.
+- New for GTK apps: the icon theme chosen in Settings now reaches them, live; before, it was
+  only Sash's own apps'. Nothing is written to dconf, settings.ini or the user's folders.
+- The gtk backend is asked at each read, over the bus, never started for it. Only installed
+  themes are named: GTK 4 told of a missing theme shows no theme icon at all (GTK 3 falls back
+  to Adwaita).
+- Sash's own apps: no change. The theme is not in Settings' list (`Themes::installed`), and
+  the default lookup never reads it.
+- Who reads the key:
+  - GTK 3 (GTK_USE_PORTAL=1) and GTK 4 (GDK_DEBUG=portals), so the apps Sash starts;
+  - Firefox through GTK 3: its style sheet names these four icons (read in the installed
+    package, not run);
+  - Qt 6 asks the portal for gtk-theme and color-scheme, not for icons (from its strings);
+    only its GTK 3 platform plugin follows GTK's icon theme;
+  - Flatpak apps through the portal; Flatpak shows them the host's icon folder
+    (`/run/host/share/icons`), so they should find the theme (not run).
+- Probe (tools/gtk-theme/icon-cases.sh: the headless harness, a private bus, a throwaway
+  home; GTK 3.24.52, GTK 4.24.2, libadwaita 1.10.0): with `Sash` answered, the four buttons are
+  Sash's and every other of the 1109 to 1128 names, at 16, 24, 32, 48 and 128 px, is the same
+  file as under Adwaita, in all three; a change to another theme and back is followed live by
+  a running libadwaita window. Its header bar was drawn and looked at.
+- Known limits: libadwaita draws its round plate behind each button (its own style); the close
+  shape also shows where such apps use that icon (closing a tab, a toast); when the choice goes
+  back to System with no gtk backend, running apps keep the old theme until restarted; a change
+  of GNOME's own setting is passed on by the portal to running apps as it is, whatever Settings
+  says, until they are restarted; apps not started by Sash read GSettings.
+
+## DM Sans everywhere (owner, 2026-12-26), as built
+
+- One typeface for every interface text: sash-text's default face is DM Sans, so the apps, the
+  shell, the dialogs, the lock and login screens and sash-wm's titles follow. The second way of
+  asking for it by name is gone (`Family` is DM Sans or JetBrains Mono). Its optical size is the
+  text's size in logical px (9 to 40), one rule in one place (`FontData::variations`). Code and
+  the Text Editor's text stay JetBrains Mono. Sizes and weights are unchanged.
+- Manrope, its licence and its NOTICE entry are gone from the repository. The setting for the
+  interface font still chooses only the size. The portal's font-name answer and the GTK themes
+  name DM Sans.
+- tools/install-sash.sh installs DM Sans with its licence in /usr/share/fonts/sash. It removes
+  the Manrope file it installed before only when that is a plain file with exactly the checksum
+  Sash shipped, and only once the installed shell no longer uses it; anything else stays. An app
+  already running keeps the font it has open until it restarts; a program that still asks for
+  Manrope by name then gets fontconfig's nearest font.
+- Characters:
+
+| | Manrope | DM Sans |
+|---|---|---|
+| characters | 678 | 403 |
+| Danish, the usual accents | yes | yes |
+| Greek, Cyrillic, Vietnamese, some signs (№ ₿ ₩, raised and lowered figures) | yes | no (315) |
+
+  The fallback fonts catch them, Noto Sans first, in the regular weight only; of the 315 only
+  ↵, ∅ and 6 private-use characters are not in Noto Sans Regular. On Debian that is the package
+  fonts-noto-core. The fallback fonts are now also found where Arch puts them (`ELSEWHERE`);
+  before, a computer with Arch had only the colour emoji, so Greek or Chinese text would now
+  have been boxes.
+- Figures: DM Sans has no tabular ones. `Node::steady` gives a label the width of its text with
+  every digit a "0" (docs/design.md, "Type", has the places), so what stands beside it stays
+  still. The price: a little more room after a figure with "1"s in it.
+- Lines are lower (1.302 of the size, Manrope 1.366; 17 px instead of 18 at 13): rows made of
+  text are 1 px shorter a line, pages 2 to 5 px, dialogs about 4. Password dots stand closer. A
+  few long texts wrap a word earlier or lose a letter or two before the "…"; nothing is cut that
+  was whole except such names in Disk Map's boxes and a few search hints.
+- Sizes (release, this computer, 8b1752e before): every program that draws text is about 160 KB
+  smaller (sash-wm 20 449 688 to 20 284 440 bytes, sash-shell 30 382 968 to 30 223 760,
+  sash-greeter 15 330 520 to 15 169 264); sash-dm is the same.
+- Time: a new title in a bar 16 µs before, 18.5 µs after (medians of 200, four runs each); a
+  width change 9.6 and 9.3 µs; an unchanged title 40 ns both. A 40-character line, cold: 54 to
+  61 µs before, 59 to 64 after at scale 1. 1000 titles: the glyph cache 5, 7 and 11 KiB before,
+  4, 7 and 10 after (scales 1, 1.5 and 2), the heap 1 to 3 KiB less.
+
+## Bugs found while the README pictures were made (2026-12-26), as fixed
+
+- Disk Map's note, "Show all files" and Count again lay in the sidebar under "About": they
+  were placed beside the last control there was, which was the page's Back button until that
+  moved into the window's bar. The page header now gives its row to the page
+  (`controls::add_sub_header`). Every debug build checks that each control of a page lies in
+  its card (`rebuild_now`), so every test of Settings does.
+- The switchers and the dock's menu cut the bar off the pictures of Sash's own apps. They show
+  the whole window now: sash-wm draws the tone behind and the buttons over the app's surface
+  (`decorations::preview_elements`), as on the window itself; the Terminal's too, with its own
+  tone, its slim row in a tile and the administrator's red.
+- Calculator: Enter pressed the control a mouse click had left the focus on. Only a control
+  reached with the keyboard (the focus ring shows) is pressed now.
+- Toasts: each is a surface of its own with its shadow in it, so one's shadow lay on the next.
+  The shell tells each toast where the others are drawn and it leaves the shadow out there.
+- Light theme, glass on: the glass's fills (white 34%) were used on the opaque white page of
+  the glass windows too, so Calendar's "Today" and arrows, Gallery's and Software's plain
+  buttons had no visible shape. What stands on an opaque surface in such a window has the
+  plain fills and lines now (`Ui::theme_at`); its text keeps the glass's tokens, so dark is
+  unchanged. Most apps' kept pictures have the glass off, so they never showed it. Files has
+  its own tokens and is unchanged.
+
+## Terminal, step 1 (owner, 2026-12-26; design 91), as built
+
+- docs/terminal-investigation.md, the owner's answers all as recommended: `alacritty_terminal`
+  0.26.0 (default features off, pinned) and what it brings (vte, parking_lot, parking_lot_core,
+  lock_api, signal-hook, rustix-openpty, home, a second base64; miow is in Cargo.lock for
+  Windows and never built); the crate and program `sash-terminal`, shown as "Terminal"; Super+Enter;
+  foot behind it; the slim row in a tile for a password and an administrator. Not asked, so not
+  built: one process for windows made of tabs, any setting. Tabs, splits, marks, links, search,
+  the finished notice, settings and the drop-down are steps 2 to 5.
+- Parts (sash-terminal/src): `shell` (the pseudoterminal and its thread), `guard` and `engine`
+  (alacritty_terminal behind our own interface; its own processes and event loop are not used),
+  `atlas` and `grid` (the letters and the picture), `keys`, `mouse`, `paste`, `front` (what the
+  kernel says runs), `app` (the window).
+- Starting: Files' small role; `start_terminal` and `App::Terminal` for `start_new` (sash_shell_v1
+  version 30); the dock and the launcher as the other apps. mod+Return opens a Terminal each time;
+  another terminal (foot, as before) when it is not installed or not root's, when 16 run, when it
+  ends with an error or without a window, and beside it when no window shows within 5 s
+  (PROPOSAL). sash-wm does this alone, so it is also the way out while the shell is dead.
+- sash_window_bar_v1 version 2: `set_tone` (the sheet's colour, the administrator's red, behind
+  the bar), `set_content` (in a tile: the first 34 rows are text) and `new_window` (another
+  window of the asking app itself; only while its window has the keyboard).
+- The shell: the user's from the password database when /etc/shells lists it, else bash, else sh;
+  interactive, not a login shell; a session and a terminal of its own; the environment apps get
+  plus TERM, COLORTERM, TERM_PROGRAM and SHELL; every descriptor but 0, 1 and 2 close-on-exec;
+  signals as by default. Its end is seen by a pidfd; closing the window hangs up.
+- What is printed is untrusted. The engine's known faults are held off in `guard`: too many
+  keyboard modes (a panic), titles put aside, accents on one letter and commands without an end
+  (memory), the view and what is selected left beyond the history (a panic when it is copied),
+  a character cut between two reads (vte 0.15.0 loses letters after it). If it panics all the same, the screen starts over
+  empty and the window lives. A program's title is not shown anywhere. Reading the clipboard is
+  never answered; writing it (OSC 52) only while the window is in use, and it is said. Links and
+  the bell are ignored until their steps. Nothing printed, typed or pasted is logged; a panic
+  names a place only; core dumps are off (the shell gets its own limit back).
+- Caps: 256 KiB printed and not read (the program waits), 16 MiB typed and not taken, 64 KiB of
+  answers, 4 MiB pasted, 10 000 lines, 64 KiB a command, 9 accents, 4096 letters or 8 MiB in the
+  store.
+- Drawing: each letter once per size and weight as a mask, cells of whole device pixels, only
+  lines that look different, on up to 4 threads from 700 000 pixels on. At most 2 ms of reading
+  before the window looks at its other events, so Ctrl+C stays quick; after a picture of 4
+  million pixels or more, 8.3 ms until the next (about 120 a second).
+- Keys go to the program raw (`App::raw_keys` in sash-ui): the usual codes, and kitty's when a
+  program asks. The window's own: docs/design.md and the menu; Ctrl and plus, minus, 0 for the
+  text's size; Shift with Page Up and Page Down.
+- Passwords: the kernel's word for "echo off, line by line"; then the bar says it, the emoji
+  picker does not open and the screen reader gets no keys.
+- Measured (release, this computer, the real program in a tile under sash-wm's test harness with
+  a fixed shell; microseconds p50/p95/p99; `the_real_window_measured`). "All" is all of the
+  window's own work for a picture: reading, looking and drawing. Copying the buffer and showing
+  it are not in it.
+
+  | Window (pixels) | Cells | Typing, all | Everything new, all | Its drawing | Printed without a pause, all | Memory at first / full history |
+  |---|---|---|---|---|---|---|
+  | 826x570 | 100x32 | 23/70/82 | 652/893/968 | 543/763/810 | 546/897/1259 | 17 / 43 MB |
+  | 2558x1438 | 316x83 | 25/77/105 | 2524/3074/3381 | 1887/2403/2618 | 2562/3433/4455 | 39 / 115 MB |
+  | 2556x1436, scale 2 | 156x40 | 68/114/150 | 1424/2013/2333 | 1233/1810/2017 | 2042/3178/3472 | 43 / 77 MB |
+  | 5118x1438 | 636x83 | 28/78/93 | 5558/6289/6519 | 4333/5032/5279 | 5852/8884/9436 | 70 / 221 MB |
+
+  A 240 Hz picture has 4.17 ms: all but the widest window is within it when everything changes
+  (the p99 of 2558x1438 with printing is 4.5). Idle: 0 pictures in 3 s, in every run.
+- Two faults the measuring found, both mended: the sheet was blended over the empty window by the
+  general path (6.9 of 8.5 ms at 2558x1438), now it is set; and wakes that came while one was
+  handled were handled first, so a flood held keys and pictures back for 73 to 144 ms (now 0.5
+  to 6).
+- The long random run (`any_output_long_run`, release): 374 000 random sessions of up to 120 steps in 300 s, nothing found.
+- Tried in the window by hand-made tests with a scratch home: nvim (typing, the wheel, another
+  size, leaving), fish and bash (keys, Ctrl+C, history's place), all 256 colours, true colours
+  and box drawings. Not tried, as they are not installed here: vim, less, htop, tmux.
+- Known limits: programs that write very many differently coloured underlines or accents into the
+  whole history can take about 1 GB (10 000 lines of 636 columns); emoji made of several are drawn
+  one by one; no input methods; right-to-left text is not turned; no selecting by keyboard and
+  no screen reader for the text until step 6; Clear keeps only the last line of a prompt of
+  several; the pointer stays an arrow over the text; the text's size is forgotten with the window;
+  an administrator is seen when the program in front runs as root, not a root shell on another
+  computer (step 2).

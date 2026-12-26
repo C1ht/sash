@@ -707,11 +707,22 @@ pub(super) fn frame_at_scale(
     state: &crate::state::Sash,
     scale: f64,
 ) -> (usize, usize, Vec<u8>) {
+    frame_of(renderer, state, (800, 600), scale)
+}
+
+/// `frame_at_scale` on a logical output of `size`.
+#[cfg(debug_assertions)]
+pub(super) fn frame_of(
+    renderer: &mut GlesRenderer,
+    state: &crate::state::Sash,
+    size: (i32, i32),
+    scale: f64,
+) -> (usize, usize, Vec<u8>) {
     use smithay::backend::renderer::ExportMem;
     use smithay::utils::{Buffer, Physical, Rectangle};
     let (w, h) = (
-        (800.0 * scale).round() as i32,
-        (600.0 * scale).round() as i32,
+        (f64::from(size.0) * scale).round() as i32,
+        (f64::from(size.1) * scale).round() as i32,
     );
     let size: Size<i32, Physical> = (w, h).into();
     let buffer_size = Size::<i32, Buffer>::from((w, h));
@@ -1692,16 +1703,19 @@ fn gpu_motion_draws_at_the_drawn_rectangle() {
 /// Writes `pixels` (RGBA, 800x600 at `scale`) as `name` into SASH_CAPTURE_DIR, if set.
 #[cfg(debug_assertions)]
 pub(super) fn save_frame(name: &str, scale: f64, pixels: &[u8]) {
+    let side = |v: f64| (v * scale).round() as u32;
+    save_picture(name, (side(800.0), side(600.0)), pixels);
+}
+
+/// `save_frame` for a picture of `size` (device pixels).
+#[cfg(debug_assertions)]
+pub(super) fn save_picture(name: &str, size: (u32, u32), pixels: &[u8]) {
     let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) else {
         return;
     };
     let path = std::path::Path::new(&dir).join(name);
     let file = std::fs::File::create(&path).expect("png file");
-    let (pw, ph) = (
-        (800.0 * scale).round() as u32,
-        (600.0 * scale).round() as u32,
-    );
-    let mut encoder = png::Encoder::new(file, pw, ph);
+    let mut encoder = png::Encoder::new(file, size.0, size.1);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("png header");
@@ -3396,6 +3410,119 @@ fn gpu_menu_preview_draws_the_window_where_it_said() {
     let (_, _, frame) = frame_at_scale(&mut gpu, &harness.server.state, 1.0);
     let after = at(&frame, cx, cy);
     assert!(green(after), "taken away: {after:?}");
+}
+
+/// The picture of a window whose app fills its bar has the bar too: sash-wm's tone behind
+/// the app's row and, on a window with them, the three buttons over it. The app's surface
+/// is clear here, so what shows in the row is sash-wm's own; below it, what is under the
+/// picture. The Terminal's too: a tone of its own, its slim row in a tile, the
+/// administrator's red with the glyphs that are read on it.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_a_preview_has_the_apps_bar`.
+#[cfg(debug_assertions)] // frame_at_scale is debug-only
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_a_preview_has_the_apps_bar() {
+    let red = sash_theme::Theme::DARK.terminal().admin;
+    let sheet = sash_theme::Theme::LIGHT.terminal().sheet.at(100);
+    preview_has_the_bar(true, None, false);
+    preview_has_the_bar(true, Some(red), false);
+    preview_has_the_bar(false, None, false);
+    preview_has_the_bar(false, Some(red), false);
+    // Its row is text in this tile; the tone is still what is behind it.
+    preview_has_the_bar(false, Some(sheet), true);
+}
+
+#[cfg(debug_assertions)]
+fn preview_has_the_bar(floating: bool, tone: Option<sash_theme::Color>, content: bool) {
+    use super::client::layer::LayerSpec;
+    use crate::layout::WindowId;
+    use wayland_client::Connection;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut harness = Harness::new();
+    let own = super::window_bar::app(&mut harness);
+    let stream = harness
+        .server
+        .state
+        .privileged_connection_for_tests_as(crate::trust::Role::Shell);
+    let placed = harness.run_with_remote(move |server| {
+        let mut app = super::window_bar::client(own);
+        let (mut w, row) = super::window_bar::filled(&mut app);
+        w.color = 0;
+        w.toplevel.set_title("clear".into());
+        if let Some(tone) = tone {
+            row.set_tone(0xFF00_0000 | tone.rgb);
+        }
+        row.set_content(content.into());
+        if floating {
+            // It has the buttons then.
+            server.on_server(|h| h.chord(&[ALT, F]));
+        }
+        app.roundtrip();
+        app.ack_and_commit(&w);
+        app.roundtrip();
+        let mut shell =
+            TestClient::from_connection(Connection::from_socket(stream).expect("connection"));
+        let panel = shell.map_layer(&LayerSpec::centered(
+            Layer::Top,
+            (233, 300),
+            KeyboardInteractivity::None,
+        ));
+        shell.commit_layer_clear(&panel);
+        shell.dispatch_until("listed", |e| e.shell.identifier("clear").is_some());
+        let id = shell.events.shell.identifier("clear").unwrap();
+        shell
+            .shell()
+            .set_menu_preview(&panel.surface, id, 10, 10, 213, 280);
+        shell.dispatch_until("placed", |e| !e.shell.menu_placed.is_empty());
+        let placed = shell.events.shell.menu_placed[0].clone();
+        std::mem::forget((app, w, row, shell, panel));
+        placed
+    });
+    for _ in 0..10 {
+        harness.step();
+    }
+    let (_, x, y, w, _) = placed;
+    let state = &harness.server.state;
+    let size = state.windows.by_id(WindowId(1)).expect("the window");
+    let k = f64::from(w) / f64::from(size.window.geometry().size.w);
+    let mut gpu = renderer();
+    let (fw, _, frame) = frame_at_scale(&mut gpu, state, 1.0);
+    let at = |x: i32, y: i32| {
+        let i = (y as usize * fw + x as usize) * 4;
+        [frame[i], frame[i + 1], frame[i + 2]].map(i32::from)
+    };
+    let far = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).max().unwrap();
+    // On the output: the panel's origin plus the placed rectangle.
+    let (left, top) = (283 + x, 150 + y);
+    let tone = tone.unwrap_or(state.theme().bar(true));
+    let tone = [tone.r(), tone.g(), tone.b()].map(i32::from);
+    let mid = |v: f64| (v * k).round() as i32;
+    let bar = at(left + w - 20, top + mid(17.0));
+    assert!(far(bar, tone) <= 3, "the bar's tone: {bar:?}, not {tone:?}");
+    let below = at(left + w - 20, top + mid(60.0));
+    assert!(
+        far(below, tone) > 3,
+        "the app's own part is clear: {below:?}"
+    );
+    // A glyph in each button's place, none in a tile.
+    for button in 0..3 {
+        let mut most = 0;
+        // Round the button's centre, inside the picture's rounded corner.
+        let centre = f64::from(button * 34 + 17);
+        for px in mid(centre - 6.0)..=mid(centre + 6.0) {
+            for py in mid(11.0)..=mid(23.0) {
+                most = most.max(far(at(left + px, top + py), tone));
+            }
+        }
+        if floating {
+            // Minimize is a half-pixel line here.
+            assert!(most > 30, "button {button}: {most}");
+        } else {
+            assert!(most <= 3, "no button {button} in a tile: {most}");
+        }
+    }
 }
 
 /// Frames drawn into one target with one damage tracker, as on DRM (each frame draws

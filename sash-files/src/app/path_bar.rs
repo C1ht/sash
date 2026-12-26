@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sash_ui::tree::{Node, NodeId};
+use sash_ui::tree::NodeId;
 
 use super::{FilesApp, Place, Target, actions::Message};
 
@@ -59,9 +59,7 @@ impl FilesApp {
             self.cancel_rename();
         }
         if self.search_open {
-            self.search_open = false;
-            self.search.clear();
-            self.reshow();
+            self.toggle_search();
         }
         self.path_open = true;
         self.path_typed = self.path_shown();
@@ -139,24 +137,6 @@ impl FilesApp {
             self.path_typed = self.ui.field_text(field).unwrap_or_default().to_owned();
             self.path_all = self.ui.field_all_selected(field);
         }
-    }
-
-    /// The field in the toolbar, as the search field (the compact field), holding what
-    /// was typed.
-    pub(super) fn build_path_field(&mut self, bar: NodeId) {
-        let field = self.ui.add(
-            bar,
-            Node::text_field(PATH_NAME, None).small().limit(PATH_CHARS),
-        );
-        if !self.path_typed.is_empty() {
-            let text = self.path_typed.clone();
-            self.ui.set_field_text(field, &text);
-        }
-        if self.path_all {
-            self.ui.select_all_field(field);
-        }
-        self.path_field = Some(field);
-        self.targets.push((field, Target::PathField));
     }
 
     /// What was typed changed: a message about the last path goes.

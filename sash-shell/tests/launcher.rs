@@ -1159,3 +1159,55 @@ proptest::proptest! {
         }
     }
 }
+
+/// Smooth scrolling (owner, 2026-12-26): the apps glide in a low launcher, and a click on
+/// the way starts the app seen under the pointer.
+#[test]
+fn the_apps_glide() {
+    use sash_ui::scroll;
+    let low = || {
+        let mut m = Made::new("glide");
+        m.launcher.set_output((1280, 720), 605);
+        m.launcher.reset(&m.apps, Vec::new());
+        m.configure();
+        m.click("All apps");
+        m
+    };
+    let wheel = |m: &mut Made, at: Duration| {
+        let input = Input::Pointer(Pointer::Scroll { dy: 55.0 });
+        m.launcher.input(input, at, &m.apps);
+        m.configure();
+    };
+    let (x, y) = (420.0, 330.0);
+    let mut jumped = low();
+    jumped.pointer(Pointer::Motion { x, y });
+    let before = jumped.draw(1.0).0;
+    let now = jumped.now;
+    wheel(&mut jumped, now);
+    let end = jumped.draw(1.0).0;
+    assert!(before != end, "it scrolls here");
+    scroll::set_smooth(true);
+    let mut m = low();
+    m.pointer(Pointer::Motion { x, y });
+    assert!(m.draw(1.0).0 == before);
+    let start = m.now;
+    wheel(&mut m, start);
+    let ms = Duration::from_millis;
+    assert!(m.launcher.ui.scrolling());
+    m.launcher.ui.advance(start + ms(12));
+    let seen = m.launcher.ui.hit(x, y);
+    m.launcher.ui.advance(start + ms(144));
+    assert!(!m.launcher.ui.scrolling());
+    assert!(m.draw(1.0).0 == end, "where a jump ends");
+    // Again, pressed on the way: what was seen has it, and stays there.
+    let mut m = low();
+    m.pointer(Pointer::Motion { x, y });
+    m.draw(1.0);
+    let start = m.now;
+    wheel(&mut m, start);
+    let press = Input::Pointer(Pointer::Press { x, y });
+    m.launcher.input(press, start + ms(12), &m.apps);
+    assert!(!m.launcher.ui.scrolling());
+    assert_eq!(m.launcher.ui.hit(x, y).is_some(), seen.is_some());
+    scroll::set_smooth(false);
+}

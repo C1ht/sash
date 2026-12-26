@@ -65,7 +65,7 @@ fn timing_and_memory() {
         })
         .collect();
     eprintln!(
-        "load Manrope + every fallback file (first line needing them): median {:?}",
+        "load DM Sans + every fallback file (first line needing them): median {:?}",
         median(loads)
     );
     eprintln!("fonts: {:?}", TextStack::new().fonts());

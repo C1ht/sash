@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sash_settings::app::{COLLAPSES_UNDER, MIN_WINDOW, PAGES, Page, SettingsApp, WINDOW};
 use sash_ui::{
-    Canvas, Input, Key, Pointer, Rect, View,
+    Canvas, Input, Key, Pointer, Rect,
     app::{App, Ctl, Event},
     sidebar::SidebarMode,
 };
@@ -64,6 +64,7 @@ fn defaults() -> SettingsApp {
         ("accent", "teal"),
         ("effects.dim", "on"),
         ("effects.animations", "on"),
+        ("session.keep_smooth", "on"),
         ("effects.glass", "on"),
         ("glass.blur", "55"),
         ("transparency", "medium"),
@@ -82,6 +83,7 @@ fn defaults() -> SettingsApp {
         ("pointer.speed", "0"),
         ("pointer.acceleration", "on"),
         ("pointer.scroll_speed", "100"),
+        ("pointer.smooth_scrolling", "on"),
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
         ("cursor.size", "24"),
@@ -116,8 +118,7 @@ fn sample() -> SettingsApp {
 
 /// Settings laid out and drawn at a size.
 fn draw_at(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
@@ -224,6 +225,25 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     );
 }
 
+/// Ctrl+F goes to the search with all of it selected; the sidebar shows for it.
+#[test]
+fn ctrl_f_goes_to_the_search() {
+    let mut app = sample();
+    let _ = draw_at(&mut app, WINDOW);
+    let search = |app: &SettingsApp| named(app, "Search settings").expect("the search field");
+    send(&mut app, Input::Shortcut('f'));
+    assert_eq!(app.ui.focused(), Some(search(&app)));
+    send(&mut app, Input::Text("dark".into()));
+    send(&mut app, Input::Shortcut('f'));
+    send(&mut app, Input::Text("sound".into()));
+    assert_eq!(app.ui.field_text(search(&app)), Some("sound"), "replaced");
+    let _ = draw_at(&mut app, MIN_WINDOW);
+    assert_eq!(app.sidebar_mode(), SidebarMode::Hidden);
+    send(&mut app, Input::Shortcut('f'));
+    assert_eq!(app.sidebar_mode(), SidebarMode::Over);
+    assert_eq!(app.ui.focused(), Some(search(&app)));
+}
+
 /// Under COLLAPSES_UNDER the sidebar hides by itself and comes back when the window
 /// grows, unless the user hid it by hand (kept across any resize).
 #[test]
@@ -296,12 +316,12 @@ fn a_narrow_window_shows_the_sidebar_over_the_page() {
 fn every_page_fits_from_the_minimum_size_in_each_state() {
     for page in PAGES {
         for (w, h) in [
-            (360, 300),
+            (360, MIN_WINDOW.1),
             MIN_WINDOW,
             (MIN_WINDOW.0, 480),
-            (COLLAPSES_UNDER - 1, 300),
-            (COLLAPSES_UNDER, 300),
-            (900, 300),
+            (COLLAPSES_UNDER - 1, MIN_WINDOW.1),
+            (COLLAPSES_UNDER, MIN_WINDOW.1),
+            (900, MIN_WINDOW.1),
         ] {
             let reach = w >= MIN_WINDOW.0;
             for toggled in [false, true] {
@@ -342,4 +362,77 @@ fn collapsed_sidebar_goldens() {
         w,
         h,
     );
+}
+
+/// The window's bar (docs/design.md, "WINDOW BAR"): the name of the page, and on a sub-page
+/// its title and the way back, which is all of Settings' in it; the rest moves the window.
+/// While a menu or the sidebar over the page shows, the whole bar is Settings', and a press
+/// on it closes the sidebar.
+#[test]
+fn the_things_in_the_bar() {
+    use sash_ui::window_bar::Place;
+    let place = |buttons, focused| Place {
+        buttons: Some(buttons),
+        focused,
+    };
+    let (w, h) = (900, 610);
+    let whole = Rect::new(0, 0, w as i32, 34);
+    let mut app = defaults();
+    app.set_bar(place(102, true));
+    let px = draw_at(&mut app, (w, h));
+    golden("settings-bar-dark-x1", &px, w, h);
+    assert_eq!(app.bar_items(), [], "a name is the window's to drag by");
+    app.page = Page::Keyboard;
+    app.rebuild();
+    let _ = draw_at(&mut app, (w, h));
+    click(&mut app, "Layouts");
+    let back = named(&app, "Back to Keyboard and mouse").expect("the way back");
+    assert_eq!(app.ui.focused(), Some(back));
+    assert_eq!(app.bar_items(), [Rect::new(113, 3, 28, 28)]);
+    let px = draw_at(&mut app, (w, h));
+    golden("settings-bar-sub-dark-x1", &px, w, h);
+    app.set_bar(place(0, false));
+    let px = draw_at(&mut app, (w, h));
+    golden("settings-bar-sub-tile-behind-dark-x1", &px, w, h);
+    assert_eq!(app.bar_items(), [Rect::new(5, 3, 28, 28)]);
+    // Another width, the keyboard on Back: it stays there.
+    let back = named(&app, "Back to Keyboard and mouse");
+    app.ui.set_focus(back);
+    let _ = draw_at(&mut app, (w + 100, h));
+    let back = named(&app, "Back to Keyboard and mouse");
+    assert!(back.is_some() && app.ui.focused() == back);
+    let _ = draw_at(&mut app, (w, h));
+    click(&mut app, "Back to Keyboard and mouse");
+    assert!(named(&app, "Back to Keyboard and mouse").is_none());
+    assert_eq!(app.ui.focused(), named(&app, "Layouts"));
+
+    // A menu, and the sidebar over the page.
+    let mut app = defaults();
+    app.set_bar(place(102, true));
+    app.page = Page::Power;
+    app.rebuild();
+    let _ = draw_at(&mut app, (w, h));
+    click(&mut app, "Turn the screen off after");
+    assert_eq!(app.bar_items(), [whole], "a menu is open");
+    send(&mut app, Input::Key(Key::Escape));
+    assert_eq!(app.bar_items(), []);
+    let _ = draw_at(&mut app, MIN_WINDOW);
+    send(&mut app, Input::Shortcut('b'));
+    assert_eq!(app.sidebar_mode(), SidebarMode::Over);
+    assert_eq!(app.bar_items().len(), 1);
+    send(
+        &mut app,
+        Input::Pointer(Pointer::Press { x: 180.0, y: 17.0 }),
+    );
+    assert_eq!(app.sidebar_mode(), SidebarMode::Hidden);
+    assert_eq!(app.bar_items(), []);
+
+    // In light, and narrow.
+    let mut app = defaults();
+    app.values.insert("appearance".into(), "light".into());
+    app.set_bar(place(102, true));
+    app.apply_settings_for_tests();
+    let (w, h) = MIN_WINDOW;
+    let px = draw_at(&mut app, (w, h));
+    golden("settings-bar-narrow-light-x1", &px, w, h);
 }

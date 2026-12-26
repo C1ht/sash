@@ -590,7 +590,7 @@ fn an_own_app_takes_it_in_its_text_field() {
                 app_id: "form".into(),
                 size: (400, 300),
                 min_size: (144, 89),
-                own_bar: false,
+                fills_bar: false,
             });
         })
         .expect("the app");

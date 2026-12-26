@@ -9,7 +9,7 @@ use std::{rc::Rc, time::Duration};
 
 use sash_text::ClientText;
 use sash_ui::{
-    Input, Pointer, View,
+    Input, Pointer, Rect, View,
     app::{Ctl, SurfaceId},
 };
 
@@ -669,6 +669,32 @@ impl Shell {
         ctl.set_input_region(surface, Some(region.clone()));
         ctl.damage_all(surface);
         self.blur_card(surface, region[0], ctl);
+        self.shade_banners(ctl);
+    }
+
+    /// Tells every toast where the others are drawn now, so no shadow lies on a card.
+    fn shade_banners(&mut self, ctl: &mut Ctl) {
+        let shapes: Vec<_> = self
+            .banners
+            .iter_mut()
+            .map(|b| (b.drawn, b.banner.shapes()))
+            .collect();
+        for (i, b) in self.banners.iter_mut().enumerate() {
+            let others = shapes
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, (top, shapes))| {
+                    let down = top - b.drawn;
+                    shapes
+                        .iter()
+                        .map(move |(r, radius)| (Rect::new(r.x, r.y + down, r.w, r.h), *radius))
+                })
+                .collect();
+            if b.banner.set_others(others) {
+                ctl.damage_all(b.surface);
+            }
+        }
     }
 
     /// The blur behind a toast's card only (one region per surface: the shadow and the
@@ -705,6 +731,7 @@ impl Shell {
             sliding |= b.slide.is_some();
             top += b.banner.card_height() + banner::GAP;
         }
+        self.shade_banners(ctl);
         if sliding && !self.sliding {
             self.sliding = true;
             ctl.timer(NOTIFY_SLIDE, SLIDE_STEP);
@@ -728,6 +755,7 @@ impl Shell {
                 sliding = true;
             }
         }
+        self.shade_banners(ctl);
         self.sliding = sliding;
         if sliding {
             ctl.timer(NOTIFY_SLIDE, SLIDE_STEP);

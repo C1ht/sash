@@ -41,6 +41,7 @@ use crate::{
 };
 
 pub mod dock;
+pub mod window;
 
 /// The gap between the menu and what it belongs to.
 pub const GAP: i32 = look::OPEN_GAP;
@@ -192,6 +193,8 @@ pub enum Action {
     DoNotDisturb(bool),
     CopyClock,
     OpenCalendar,
+    /// The window menu's rows about its window.
+    Window(String, window::WindowAct),
     /// Ask these windows to close.
     Close(Vec<String>),
     /// End these windows' apps at once (the row asks first, `ask_force_quit`).
@@ -233,6 +236,8 @@ pub enum Action {
 pub enum Owner {
     DockApp(usize),
     DockWindow(String),
+    /// A window, from its bar.
+    Window(String),
     LauncherApp(usize),
     LauncherFile(crate::launcher::FileRef),
     /// A tray item's own menu (com.canonical.dbusmenu).

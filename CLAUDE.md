@@ -30,6 +30,8 @@ change this file without the owner's approval.
     see "Calculator").
   - `sash-calendar` — the Calendar (approved by the owner, 2026-12-23; see
     "Calendar").
+  - `sash-terminal` — the Terminal (approved by the owner, 2026-12-26; see
+    "Terminal").
   - `sash-dm` — the display manager, a root daemon (approved by the owner,
     2026-12-23; see "Display manager"). Its library is only the wire format
     sash-shell shares; it depends on libc and nix only (tools/check-deps.sh).
@@ -50,12 +52,16 @@ change this file without the owner's approval.
   a record for when it resumes. Building with what trixie ships is unchanged.
   Everything must build and run with what trixie ships (see "Target
   constraints").
+- Debian comes later (owner, 2026-12-26): no debian:trixie build after a step, superseding
+  the lines below that ask for one, until the desktop is mostly done and the owner says so.
+  The login test in the virtual machine stays.
 
 ## Names
 
 - Use only: sash, sash-wm, sash-ui, sash-text, sash-theme, sash-shell,
   sash-settings, sash-files, sash-software, sash-text-editor, sash-gallery,
-  sash-system-monitor, sash-calculator, sash-calendar, sash-dm (owner, 2026-12-23),
+  sash-system-monitor, sash-calculator, sash-calendar, sash-terminal (owner, 2026-12-26),
+  sash-dm (owner, 2026-12-23),
   sash-greeter (a binary of sash-shell; owner, 2026-12-16).
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
@@ -226,12 +232,13 @@ change this file without the owner's approval.
   (minimize, E5) is reserved: no glyph, no hover, no action of its own; it
   is bar (a drag moves the window, a press focuses and raises it, as on
   the rest of the bar), so the title does not move when E5 adds it.
+  Superseded (owner, 2026-12-25): it is minimise ("One window bar").
 - Glyphs and the title: the text token when the window is focused, the
   secondary token when not (white 92% / 62% dark; #1B2126 / #5A636A
   light). A hovered button's glyph is the text token in both states (the
   secondary token on the close square is 2.07:1 dark and 1.80:1 light,
   under 3:1; found by the contrast test, for the owner to confirm).
-- The title is untrusted text (sash-text's client text): Manrope 13 px,
+- The title is untrusted text (sash-text's client text): DM Sans 13 px,
   weight 500 focused and 400 not, centred in the width left after
   reserving 3 x 34 + 8 px on BOTH sides of the bar, cut with an ellipsis,
   laid out as one isolated run (an RTL or mixed title never reaches the
@@ -710,6 +717,88 @@ change this file without the owner's approval.
   remove with progress, Installed, Updates), W2 (Flatpak apps in the launcher and
   dock: .desktop files and icons); a report and a STOP after each.
 
+## One window bar (owner, 2026-12-25; design 89)
+
+- Every window has Sash's bar, 34 px: close, maximise and minimise at the left, drawn and
+  handled by sash-wm, so an app that hangs can still be closed. Sash's own apps fill the rest
+  of it with their tabs, path, search and tools (`sash_window_bar_v1`, only for apps sash-wm
+  started itself; not the shell or the file dialog); 55 px always stay free to drag. What a
+  design does not show, or does not fit, goes behind the three dots.
+- A double click maximises or restores; a right click or mod+W opens the window menu
+  (minimise, maximise, keep on top, move to workspace, close), drawn by the shell. Keep on top
+  is for floating windows and the session only.
+- A tile has no bar and no buttons; an app that fills its bar keeps its own row there.
+- It supersedes M18b's reserved third slot, M11b's "No minimize, no menu, no double-click
+  action", M4's ignored show_window_menu and the rows under the bar in Sash's own apps.
+  Live previews show Sash's own apps with their bar.
+- Details: docs/design.md ("WINDOW BAR"), docs/plan.md ("One window bar for every app").
+
+## Files redesigned (owner, 2026-12-25; designs 87, 88 and 93)
+
+- Replaces mockup 15; docs/design.md ("FILES", "FILES' TABS"). The file dialog keeps the
+  older look. A folder another app opens is a new tab in the Files window on the workspace
+  shown, else a new window (`sash_files_v1` version 2; `open_window`, from Files only); a
+  dialog is never that window. View and sorting are remembered per folder as keyed hashes.
+  "Open with" opens once; Properties changes the default app, and permissions of your own
+  files only.
+- Archives: Compress makes .zip, .7z and .tar.xz, with a password (AES-256) for .zip and
+  .7z; Extract opens those and .tar.gz, .tgz and .gz (owner, 2026-12-26; opened only). Crates
+  zip, sevenz-rust2, tar, lzma-rust2 and flate2 (approved), no bzip2.
+- An archive is untrusted: everything goes to a hidden 0700 folder beside the result first
+  and is moved into place only when whole; absolute paths, "..", devices and links that leave
+  the folder never come out; caps on entries, depth and memory, and room stays free on the
+  disk. Cancel, an error or a wrong password leaves nothing behind and the archive as it was.
+  Archive names and passwords are never logged. Details: docs/plan.md ("Files: archives").
+- Nothing Sash reads from a folder a user or others can write to may wait for a named pipe:
+  every such open goes through `sash_ui::plain` (sash-wm has its own `plain.rs`; Gallery and
+  the Text Editor have theirs), each with a test that has a deadline.
+
+## Terminal (owner, 2026-12-26; design 91)
+
+- docs/terminal-investigation.md, the owner's answers as recommended. The crate and binary
+  sash-terminal, shown as "Terminal". Started by sash-wm like the Calculator (fixed list,
+  Files' small role; sash_shell_v1 version 30), several windows. The engine is
+  `alacritty_terminal` 0.26.0 (approved with its crates) behind Sash's own guards; the
+  pseudoterminal and the drawing are Sash's own.
+- Super+Enter opens it; the backup terminal (foot) when it is missing, fails or shows no
+  window in 5 s (PROPOSAL). sash-wm does this alone, also while the shell is dead.
+- What is printed is untrusted. Nothing printed, typed, pasted, titled or pathed is logged or
+  recorded; a program never reads the clipboard; the shell inherits no Sash descriptor.
+  Password and administrator come from the kernel, never from what is printed.
+- In a tile the slim row shows only for an administrator, another computer, a password or
+  several tabs. "It finished" says the time and whether it worked, never what was printed.
+- Its settings stay with the app, outside the closed list. The drop-down terminal is Super
+  and the key above Tab.
+- Tests run a fixed shell in a scratch folder, never the owner's.
+- Steps, a stop and the owner's try after each: 1 one window (built), 2 tabs, search and
+  links, 3 the shell script and finished notices, 4 splits and settings, 5 tabs dragged out
+  and the drop-down, 6 the screen reader. Details: docs/plan.md ("Terminal").
+
+## Smooth scrolling (owner, 2026-12-26)
+
+- In Sash's own apps a wheel notch, a page key and keyboard focus glide to their place in
+  144 ms; notches add up, turning starts from what is drawn. Fingers, fine wheels and a
+  dragged scroll bar are followed directly. One shared piece, `sash_ui::scroll`; no app has
+  its own.
+- Logic is at the target at once; only the drawing follows, by whole physical pixels. A
+  press hits what is seen and stops the glide there. 0 frames at rest.
+- `pointer.smooth_scrolling` (on by default), under Scroll speed; nothing glides with
+  Animations off. sash-wm sends every client the same wheel events as before.
+- Lists show a cut row at their lower edge. The Terminal rests on whole lines.
+- Known limit: a window over the whole 5120 x 1440 does not make every frame at 240 Hz in
+  Files, Gallery, the Text Editor and the Terminal. Details: docs/plan.md ("Smooth
+  scrolling").
+
+## Keep the desktop smooth (owner, 2026-12-23)
+
+- `session.keep_smooth`, in Settings > Desktop and dock: apps run in `sashapps.slice` with
+  MemoryHigh at the memory less a tenth (at most 3 GiB less), so a program that fills the
+  memory slows down before the desktop does. Applied by the shell, only when sash-wm runs the
+  session. It closes nothing: closing an app when memory is full is a later question.
+- Known limits: Flatpak apps and background services are not covered; the gain is not
+  measured. The load test (tools/measure/smooth.sh --run) runs only with the owner's yes.
+  Details: docs/plan.md ("Keep the desktop smooth").
+
 ## Text Editor (owner, 2026-12-14)
 
 - docs/text-editor-investigation.md, with the owner's answers. The crate and binary
@@ -726,8 +815,9 @@ change this file without the owner's approval.
   now). sash-wm still draws the outline, the rounding and the dim, and keeps its
   resize zones; it draws no bar for it. Superseded (owner, 2026-12-18): the editor uses
   Sash's server-side bar like Files (option A); its tabs and tools sit in one 47 px row
-  under the bar; it draws no window buttons.
-- JetBrains Mono (SIL OFL 1.1) is bundled for the text, like Manrope and DM Sans: the
+  under the bar; it draws no window buttons. Superseded (owner, 2026-12-25): they are in
+  the window's bar ("One window bar").
+- JetBrains Mono (SIL OFL 1.1) is bundled for the text, like DM Sans: the
   licence beside the font, listed in NOTICE.
 - Unsaved changes when a window or tab closes: ask "Save changes?" (Save, Don't save,
   Cancel).
@@ -1091,7 +1181,9 @@ change this file without the owner's approval.
   login screen) and sash-wm lets it rise with the unlock's 233 ms and curve once the desktop
   under it is drawn. Only a picture: no keyboard, pointer or lock, in no screenshot, at most
   987 ms (PROPOSAL); a real lock ends it. Not with Animations off, through another login
-  manager, or when anything about it fails.
+  manager, or when anything about it fails. The login screen stays as it was
+  ("Checking...") until the desktop is ready, fades in 144 ms, and the rise starts with the
+  desktop's first frame (owner, 2026-12-25).
 - Every session has a terminal of its own (7 to 12, then 13 to 62), never the login screen's;
   a terminal is hung up between two users. What sash-dm leaves running at SIGTERM is bounded
   (29 s). A desktop in front that has no working key after 8.2 s ends itself.
@@ -1253,6 +1345,9 @@ change this file without the owner's approval.
   Xwayland go (exit, crash, idle end; not a failed start), a fresh socket is renamed over
   X<n> before the old instance is dropped, so a server that lingers keeps only an
   unreachable socket; the idle end does not wait for the old server's end.
+  An X lock is read only when it is a plain file of at most 11 bytes, anything else means the
+  number is taken; the X socket folder must be root's or the user's own, and sticky if others
+  may write to it, else there are no X11 apps.
   After giving up the display's socket goes, so apps are refused at once. Without the shim
   Xwayland starts at login and is restarted 0.5 s after an exit, as before. Details:
   docs/plan.md ("Xwayland on demand (owner, 2026-12-20), as built"). Transients, dialogs, utility, splash, toolbar, modal
@@ -1608,7 +1703,8 @@ change this file without the owner's approval.
   uses the bottom-right corner. Min/max sizes are respected.
 - Client xdg_toplevel.move is handled; on a tiled window it floats the
   window first. xdg_toplevel.resize is handled for floating windows and
-  ignored for tiled ones. show_window_menu is ignored.
+  ignored for tiled ones. show_window_menu is ignored (superseded, owner
+  2026-12-25: "One window bar").
 - Keyboard move on a tiled window floats it first. Keyboard resize of a
   tiled window moves splits instead (see "Tiled resize (M6)").
 - Swap works on tiled windows only: with a floating window focused it
@@ -1883,7 +1979,8 @@ change this file without the owner's approval.
 - The modifier is one constant: Alt when nested (the host captures
   Super), Super on DRM.
 - Keys that trigger a keybind are not forwarded to clients.
-- mod+Return (spawn foot) exists in debug builds only.
+- mod+Return opens the Terminal in every build (owner, 2026-12-26; see
+  "Terminal"), superseding "spawn foot, debug builds only".
 - From M6 there is one data table (chord, action, description, modifier
   set) in one module; docs/keybinds.md is generated from it and a test
   fails if it is out of date or if two chords collide. No action is added
@@ -2679,7 +2776,7 @@ change this file without the owner's approval.
   - Fixed neutral palette: dark #1C1C1E, #2C2C2E, #3A3A3C; light
     #F2F2F7, #FFFFFF, #E5E5EA; text at 92/55/35% alpha; borders at 10%
     alpha. Accent presets (default blue #0A84FF dark, #007AFF light).
-  - Manrope 13 px; weight 500 only for the selected item. Chrome radius
+  - DM Sans 13 px; weight 500 only for the selected item. Chrome radius
     proportional to the element's size.
   - No GTK or Qt in first-party apps; the UX rules under "UI" hold.
 - The report covers:
@@ -2903,10 +3000,12 @@ change this file without the owner's approval.
   M14's first step and reported before any use.
 - The crate sash-text holds shaping, the glyph cache and CPU
   rasterisation, with no Wayland or UI code; sash-ui depends on it.
-- The bundled typeface is Manrope (SIL Open Font License 1.1): the font's
-  copyright notice and the OFL text ship with it, it is listed in NOTICE,
-  and it is not sold on its own; a Reserved Font Name, if declared, is
-  respected. DejaVu and Noto are fallbacks only.
+- The interface typeface is DM Sans everywhere (owner, 2026-12-26, superseding
+  Manrope), SIL OFL 1.1, bundled with its licence and listed in NOTICE; code,
+  the Text Editor's text and the Terminal are JetBrains Mono. The optical size
+  follows the text's size (9 to 40), one rule in sash-text. DejaVu and Noto are
+  fallbacks only, looked for at Debian's paths, then Arch's; Greek, Cyrillic and
+  Vietnamese come from Noto Sans (Debian: fonts-noto-core).
 - Window titles are untrusted input: length and content limits, fuzz
   tests, never recorded by the debug recorder.
 - M14 (owner, after M13b), two steps, a STOP after each; M15 is not
@@ -2914,7 +3013,7 @@ change this file without the owner's approval.
   - sash-text: shaping, glyph cache, CPU rasterisation; no Wayland, no
     UI, no dependency on sash-ui. sash-ui will depend on it later;
     sash-wm may depend on sash-text only (never on sash-ui; tests: see "Project").
-  - Typeface: Manrope bundled; its SIL OFL licence and the attribution
+  - Typeface: DM Sans bundled; its SIL OFL licence and the attribution
     duty are recorded, and the licence file is kept next to the font
     file. DejaVu and Noto only as system fallbacks read from
     /usr/share/fonts, never downloaded or bundled.
@@ -2925,7 +3024,7 @@ change this file without the owner's approval.
     version) and its crates (licences through cargo deny, the crate list
     and count, MSRV, what each does, which are avoidable by disabling
     features); measured in a throwaway crate outside the repository:
-    release binary size added, load time of Manrope and the fallback set,
+    release binary size added, load time of the typeface and the fallback set,
     shape and rasterise time of a 40-character title at 13 px at scale
     1, 1.5 and 2, glyph cache memory after 1000 distinct titles,
     first-use latency; Danish letters, accents, CJK and emoji fallback,
@@ -2955,7 +3054,7 @@ change this file without the owner's approval.
   2. Colour emoji stay in colour. The fallback order is a constant, with
      Noto Color Emoji before DejaVu Sans; a test proves the two emoji that
      came out monochrome in the measurement (😀, ❤) come out coloured.
-  3. Manrope is embedded (include_bytes) with OFL.txt beside it in
+  3. DM Sans is embedded (include_bytes) with OFL.txt beside it in
      sash-text/fonts/; NOTICE lists it; the .deb (when packaging exists)
      installs the licence. Weights 400 and 500: confirmed as instances of
      the variable font (wght axis) or static files, and shown to render.
@@ -2974,7 +3073,7 @@ change this file without the owner's approval.
      and Devanagari report) run in the debian:trixie container with the
      trixie font packages (tools/text-goldens.sh); where the fonts are
      missing those tests say "skipped: font not installed" visibly, never
-     a silent pass. Manrope-only goldens run everywhere.
+     a silent pass. DM Sans-only goldens run everywhere.
   Step 2 also: goldens for Latin, Danish, accents, CJK and emoji fallback,
   plus a report (not pass or fail) for Arabic and Devanagari; the client
   text type has no Debug or Display output; truncation at every byte
@@ -3016,7 +3115,7 @@ change this file without the owner's approval.
   padding. No tooltips, no double-click action. Superseded (owner, M18b):
   centred after reserving 3 x 34 + 8 px on both sides; colours and
   weights as in "Theme, decorations and focus (M18b, owner)".
-- Typeface Manrope at 13 px (a constant). Focused: weight 500, #FFFFFF at
+- Typeface DM Sans at 13 px (a constant). Focused: weight 500, #FFFFFF at
   92% alpha; unfocused: weight 400, #FFFFFF at 55% alpha. Focus shows by
   weight and brightness as well as the border, not by colour alone. The
   contrast of the unfocused title on the bar fill #2C2C2E is reported.
@@ -3337,15 +3436,26 @@ change this file without the owner's approval.
   generates Sash, Sash-dark and Sash-<accent>[-dark] for GTK 3 and 4 from its tokens
   (data/gtk/themes; a test fails if a committed file is out of date or a template holds
   a colour literal): the window chrome (header bars, their buttons, the title) and the
-  accent only. tools/install-sash.sh installs them in /usr/share/themes and Manrope
-  with its licence in /usr/share/fonts/sash.
+  accent only. tools/install-sash.sh installs them in /usr/share/themes and DM
+  Sans with its licence in /usr/share/fonts/sash; a Manrope file an earlier install put there
+  is removed only when its checksum is ours and the installed shell no longer uses it.
 - sash-shell's portal Settings backend also answers the GNOME keys gtk-theme, font-name
-  and button-layout (`close,maximize:`), following appearance and accent live. Apps Sash
+  and button-layout (`close,maximize,minimize:`), following appearance and accent live. Apps Sash
   starts get GTK_USE_PORTAL=1 and GDK_DEBUG=portals; GTK_THEME is never set. Nothing is
   written to the user's gtk.css, settings.ini or dconf.
 - Known limits: libadwaita apps take only the button layout; Flatpak apps do not see
   the theme; apps not started by Sash read GSettings; GTK 3 header bars are 36 px; the
   dim covers a self-decorated window's header bar too.
+
+## Window button icons for other apps (owner, 2026-12-25)
+
+- `data/icons/Sash` (installed as /usr/share/icons/Sash): only the four window button shapes,
+  generated from sash-wm's glyphs, over Adwaita; for libadwaita and Firefox. Not a choice in
+  Settings; Sash's own lookup never uses it.
+- The portal answers `icon-theme` live: the theme chosen in Settings; with none chosen,
+  `Sash`, but only where GNOME's own setting is Adwaita; else the user's own setting stands.
+  Only installed themes are named. Nothing is written to the user's folders or dconf.
+  Details: docs/plan.md ("The window buttons' icon theme").
 
 ## Screen sharing (owner, 2026-12-17)
 
@@ -3397,6 +3507,8 @@ change this file without the owner's approval.
   press beside it. Minimum sizes: Settings 480 x 300, Software 425 x 300, Files
   506 x 340, file dialog 548 x 340, Gallery 440 x 300, System monitor 564 x 300, Text
   Editor 420 x 300, Calculator 300 x 300, Calendar 420 x 300. Details: docs/plan.md ("Collapsible sidebars").
+  Changed (owner, 2026-12-25): the toggle is in the window's bar (28 x 28); Files' is a menu
+  button under 720 wide; Settings' minimum is 480 x 334 with its bar.
 
 ## Explicit sync (owner, 2026-12-17)
 
@@ -3441,7 +3553,8 @@ change this file without the owner's approval.
   - focus follows cursor (default on; owner, after the design phase)
   - effect toggles include animations (default on; owner, 2026-12-10)
   - effect toggles include the glass effect; blur strength, icon theme
-    and interface font (owner, 2026-12-12, "Panels from the mockups")
+    and interface font (DM Sans; the setting chooses only its size) (owner, 2026-12-12,
+    "Panels from the mockups")
   - Software's online information, `software.online` (ratings, reviews and
     screenshots; default on; owner, 2026-12-14)
   - automatic app updates, `software.auto_update` (on, off; default off; set by Settings
@@ -3471,6 +3584,10 @@ change this file without the owner's approval.
     default 100; saved only for software dimming) and `monitor.<connector>.brightness_via`
     (ddc, backlight, software, none; set by the shell only) (owner, 2026-12-20, "Monitor
     brightness")
+  - smooth scrolling, `pointer.smooth_scrolling` (on, off; default on; owner, 2026-12-26,
+    "Smooth scrolling")
+  - keep the desktop smooth, `session.keep_smooth` (on, off; default on; owner, 2026-12-23,
+    "Keep the desktop smooth")
   - scroll speed, `pointer.scroll_speed` (50, 75, 100, 150, 200, 300 percent; default
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled. In
@@ -3553,6 +3670,8 @@ change this file without the owner's approval.
   - No hidden controls.
   - Confirmations only for destructive actions.
   - Undo instead of dialogs.
+- DM Sans has no tabular figures: a value that changes by itself with something beside it
+  uses `Node::steady` (the width of its text with every digit a 0; PROPOSAL).
 - Design values (owner, after the design phase): docs/design.md is the
   frozen design spec. No colour, size, radius, gap, shadow or type value
   in code that is not in docs/design.md; ask before adding one.

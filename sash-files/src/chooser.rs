@@ -66,6 +66,7 @@ use sash_ui::{
     app::{App, Ctl, DialogSpec, Event, SurfaceId, Waker, WindowSpec},
     controls::{self, Dropdown, Menu, MenuItem},
     icon::{IconLoader, loader::SymbolIcon},
+    scroll::Go,
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, FieldEdit, Insets, Node, NodeId, Paint, Size, TextStyle},
@@ -103,6 +104,8 @@ const SIDEBAR: i32 = 233;
 /// The narrowest folder beside the docked sidebar (PROPOSAL: 377, as Files); narrower,
 /// the sidebar collapses by itself (under 233 + 1 + 377 = 611).
 const PAGE_MIN: i32 = 377;
+/// The folder's scroll container.
+const ITEMS: &str = "chooser.items";
 const ROW: i32 = 34;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
@@ -315,6 +318,8 @@ pub struct ChooserApp {
     /// The first line shown.
     pub top: usize,
     scrolled: i32,
+    /// How the list gets to `top` when it is built next (a key glides).
+    go: Go,
     pub grid: bool,
     search_open: bool,
     search: String,
@@ -473,6 +478,7 @@ impl ChooserApp {
             modifiers: Modifiers::default(),
             top: 0,
             scrolled: 0,
+            go: Go::Keep,
             grid: false,
             search_open: false,
             search: String::new(),
@@ -576,12 +582,13 @@ impl ChooserApp {
                 app_id: "sash-files".into(),
                 size: WINDOW,
                 min_size: MIN_WINDOW,
-                own_bar: false,
+                fills_bar: false,
             },
             DialogSpec {
                 parent: self.ask.parent.clone(),
                 modal: self.ask.modal,
                 token: self.ask.token.clone(),
+                within: None,
             },
         ));
         self.blur = ctl.has_blur();
@@ -736,6 +743,7 @@ impl ChooserApp {
         self.anchor = None;
         self.top = 0;
         self.scrolled = 0;
+        self.go = Go::Jump;
         self.last_press = None;
     }
 
@@ -784,6 +792,7 @@ impl ChooserApp {
         self.anchor = None;
         self.top = 0;
         self.scrolled = 0;
+        self.go = Go::Jump;
         self.load();
     }
 
@@ -821,6 +830,7 @@ impl ChooserApp {
     pub fn set_grid(&mut self, grid: bool) {
         self.grid = grid;
         self.top = 0;
+        self.go = Go::Jump;
         self.focus_after = Some(if grid { Target::Grid } else { Target::List });
         self.rebuild();
     }
@@ -1364,6 +1374,7 @@ impl ChooserApp {
         }
         self.cursor = Some(to);
         self.reveal();
+        self.go = Go::Glide;
         self.focus_after = Some(Target::Item(to));
         self.rebuild();
     }
@@ -1607,7 +1618,11 @@ impl ChooserApp {
     }
 
     fn clamp_top(&mut self) {
-        let lines = self.lines();
+        self.top = self.top.min(self.last_top(&self.lines()));
+    }
+
+    /// The last line that can be at the top.
+    fn last_top(&self, lines: &[Line]) -> usize {
         let mut last_top = lines.len();
         let mut used = 0;
         while last_top > 0 {
@@ -1618,7 +1633,7 @@ impl ChooserApp {
             used += h;
             last_top -= 1;
         }
-        self.top = self.top.min(last_top);
+        last_top
     }
 
     fn reveal(&mut self) {
@@ -1642,19 +1657,30 @@ impl ChooserApp {
     }
 
     pub fn scroll(&mut self, dy: i32) {
+        if self.ui.follow_rows(ITEMS, dy, ROW) {
+            self.settle_rows();
+            return;
+        }
         self.scrolled += dy;
         let steps = self.scrolled / ROW;
         if steps == 0 {
             return;
         }
         self.scrolled -= steps * ROW;
-        self.top = if steps < 0 {
-            self.top.saturating_sub(steps.unsigned_abs() as usize)
-        } else {
-            self.top + steps as usize
-        };
-        self.clamp_top();
-        self.rebuild();
+        self.ui.roll_rows(ITEMS, steps as isize);
+        self.settle_rows();
+    }
+
+    /// `top` follows what scrolled; the lines that came to show are built, the ones
+    /// behind a glide that is over go.
+    fn settle_rows(&mut self) {
+        if let Some(top) = self.ui.row_at_top(ITEMS) {
+            self.top = top;
+        }
+        if self.ui.rows_stale(ITEMS) {
+            self.rebuild();
+            self.ui.point_again();
+        }
     }
 
     pub fn set_size(&mut self, size: (i32, i32)) {
@@ -2196,13 +2222,27 @@ impl ChooserApp {
             Node::column()
                 .width(Size::Flex(1))
                 .height(Size::Flex(1))
+                .scrolls(ITEMS)
                 .named("Folder contents")
                 .group(),
         );
         let lines = self.lines();
-        let fit = self.fitting(&lines, self.top);
-        let shown: Vec<Line> = lines.iter().skip(self.top).take(fit).copied().collect();
-        for line in shown {
+        // Every line that shows at all, the first and the last one cut by the edges.
+        let heights: Vec<i32> = lines.iter().map(|l| self.line_height(*l)).collect();
+        let last = self.last_top(&lines);
+        let view = self.available();
+        let (shown, before) = self.ui.place_rows(
+            ITEMS,
+            heights.into_iter(),
+            last,
+            view,
+            self.top,
+            std::mem::take(&mut self.go),
+        );
+        if before > 0 {
+            self.ui.add(items, super::app::space(before));
+        }
+        for &line in &lines[shown] {
             match line {
                 Line::Heading { folders, count } => self.heading(items, folders, count),
                 Line::Cells { start, end } => self.cells(items, start, end),
@@ -3146,6 +3186,7 @@ impl App for ChooserApp {
                     }
                 }
                 self.react(Some(ctl));
+                self.settle_rows();
                 ctl.damage_all(surface);
             }
             Event::Woken { tag: SOCKET_CLOSED } => {
@@ -3182,6 +3223,10 @@ impl App for ChooserApp {
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
         for rect in View::frame(&mut self.ui, now).rects() {
+            ctl.damage(surface, *rect);
+        }
+        self.settle_rows();
+        for rect in self.ui.take_damage().rects() {
             ctl.damage(surface, *rect);
         }
     }

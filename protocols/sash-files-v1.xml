@@ -13,16 +13,18 @@
     and passes the path on (owner, 2026-12-16; as sash_text_editor_v1 and
     sash_gallery_v1 do for the Text Editor and Gallery). This privileged protocol is
     offered only to the shell and Files; every other client neither sees nor can bind
-    it. Version 1. Changes are made by adding a new version.
+    it. Changes are made by adding a new version. Version 2 (owner, 2026-12-25) adds
+    open_window, for a tab that gets a window of its own.
 
-    With several copies running, a path goes to the copy whose window was focused most
-    recently (else the copy that bound last), and that window is brought forward.
+    A folder opens in the Files window on the workspace that shows on the monitor in use
+    (the one focused most recently), which is brought forward; with none there, another
+    Files is started for it (owner, 2026-12-25).
 
     A path is the user's own data: the compositor never opens, logs or records it, and
     passes it on unchanged.
   </description>
 
-  <interface name="sash_files_v1" version="1">
+  <interface name="sash_files_v1" version="2">
     <description summary="open folders in Files"/>
 
     <request name="destroy" type="destructor">
@@ -37,6 +39,18 @@
         ignored. Ignored from Files itself.
       </description>
       <arg name="path" type="string"/>
+    </request>
+
+    <request name="open_window" since="2">
+      <description summary="give a folder a window of its own">
+        Sent by Files: a tab showing the folder "path" (as in open) leaves its window.
+        With at_pointer 1 it was let go at the pointer: over another Files window it
+        goes there, as with open. Otherwise another Files is started for it. When as
+        many copies run as are allowed it goes to the Files window focused most
+        recently. Ignored from the shell.
+      </description>
+      <arg name="path" type="string"/>
+      <arg name="at_pointer" type="uint" summary="1: it was let go at the pointer"/>
     </request>
 
     <event name="open">

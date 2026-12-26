@@ -21,7 +21,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
@@ -57,6 +57,20 @@ pub enum Error {
     Cancelled,
     /// A .trashinfo file that is missing, too large or not in the spec's form.
     BadInfo,
+    /// An archive (archive.rs): it has a password; the one given is not it.
+    Locked,
+    WrongPassword,
+    /// It is not what it says, or cut off.
+    Damaged,
+    EndsEarly,
+    /// A kind of it Files does not open.
+    Unsupported,
+    /// Something in it would be written outside the folder.
+    Unsafe,
+    /// More in it than Files takes (names, folders in folders, memory).
+    TooMuch,
+    /// A file got shorter while it was read.
+    Changed,
     Other,
 }
 
@@ -83,6 +97,13 @@ impl Error {
             Error::NoTrash => "This item cannot be moved to the Trash",
             Error::Cancelled => "Cancelled",
             Error::BadInfo => "The Trash entry is damaged",
+            Error::Locked => "This archive is locked",
+            Error::WrongPassword => "That password didn’t work",
+            Error::Damaged | Error::EndsEarly => "This archive is damaged",
+            Error::Unsupported => "Files cannot open this kind of archive",
+            Error::Unsafe => "This archive is not safe to extract",
+            Error::TooMuch => "There is too much in this archive",
+            Error::Changed => "A file changed while it was read",
             Error::Other => "The operation failed",
         }
     }
@@ -237,6 +258,8 @@ fn inside(src: &Path, dest: &Path) -> bool {
 /// Progress reports: bytes and items done so far.
 pub trait Progress {
     fn advance(&mut self, bytes: u64);
+    /// One of the items asked for is finished.
+    fn item(&mut self) {}
     fn cancelled(&self) -> bool;
 }
 
@@ -251,14 +274,18 @@ impl Progress for Quiet {
 }
 
 /// A progress cancelled through a shared flag.
-pub struct Flag<'a, F: FnMut(u64)> {
+/// `report` gets the bytes done, or None for a whole item finished.
+pub struct Flag<'a, F: FnMut(Option<u64>)> {
     pub cancel: &'a AtomicBool,
     pub report: F,
 }
 
-impl<F: FnMut(u64)> Progress for Flag<'_, F> {
+impl<F: FnMut(Option<u64>)> Progress for Flag<'_, F> {
     fn advance(&mut self, bytes: u64) {
-        (self.report)(bytes);
+        (self.report)(Some(bytes));
+    }
+    fn item(&mut self) {
+        (self.report)(None);
     }
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
@@ -306,10 +333,8 @@ fn copy_tree(from: &Path, to: &Path, progress: &mut dyn Progress) -> Result<()> 
         // The folder's own mode last, so a read-only folder could be filled first.
         fs::set_permissions(to, fs::Permissions::from_mode(meta.mode() & 0o7777))?;
     } else if kind.is_file() {
-        let mut src = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc_nofollow())
-            .open(from)?;
+        // It may have turned into a link or a pipe since it was looked at.
+        let mut src = sash_ui::plain::open_itself(from)?;
         let mut dst = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -335,11 +360,6 @@ fn copy_tree(from: &Path, to: &Path, progress: &mut dyn Progress) -> Result<()> 
     Ok(())
 }
 
-/// O_NOFOLLOW: opening a source that turned into a link since it was checked fails.
-fn libc_nofollow() -> i32 {
-    nix::fcntl::OFlag::O_NOFOLLOW.bits()
-}
-
 /// Removes a tree without following links (a link is removed, not its target).
 pub fn remove_tree(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -363,7 +383,10 @@ pub fn copy_into(
     let mut made = Vec::new();
     for src in sources {
         match copy_one(src, dest, progress) {
-            Ok(to) => made.push(to),
+            Ok(to) => {
+                made.push(to);
+                progress.item();
+            }
             Err(e) => return (made, Some(e)),
         }
     }
@@ -417,10 +440,13 @@ pub fn move_into(
             continue;
         }
         match move_one(src, dest, progress) {
-            Ok(to) => done.push(Moved {
-                from: src.clone(),
-                to,
-            }),
+            Ok(to) => {
+                done.push(Moved {
+                    from: src.clone(),
+                    to,
+                });
+                progress.item();
+            }
             Err(e) => return (done, Some(e)),
         }
     }
@@ -742,7 +768,7 @@ pub struct Info {
 /// Reads the info of `name` in `trash`.
 pub fn read_info(trash: &Path, name: &OsStr) -> Result<Info> {
     let path = info_path(trash, name);
-    let file = File::open(&path).map_err(|_| Error::BadInfo)?;
+    let file = sash_ui::plain::open(&path).map_err(|_| Error::BadInfo)?;
     if file.metadata().map_err(|_| Error::BadInfo)?.len() > INFO_MAX {
         return Err(Error::BadInfo);
     }
@@ -858,6 +884,8 @@ pub enum Done {
     /// Copies made: their undo moves them to the Trash (never deletes them).
     Copied(Vec<PathBuf>),
     Restored(Vec<(Trashed, PathBuf)>),
+    /// Permissions changed: the modes they had.
+    Permissions(crate::rights::Changed),
 }
 
 // Paths are client text: these Debug outputs say what kind and how many, never
@@ -883,6 +911,7 @@ impl std::fmt::Debug for Done {
             Done::NewFolder(_) => f.write_str("NewFolder"),
             Done::Copied(v) => write!(f, "Copied({} items)", v.len()),
             Done::Restored(v) => write!(f, "Restored({} items)", v.len()),
+            Done::Permissions(v) => write!(f, "Permissions({} items)", v.len()),
         }
     }
 }
@@ -926,6 +955,7 @@ pub fn undo(done: &Done, roots: &Roots, now: i64) -> Result<Option<Done>> {
             }
             Ok(Some(Done::Trashed(trashed)))
         }
+        Done::Permissions(changed) => crate::rights::put_back(changed, roots.uid).map(|()| None),
     }
 }
 

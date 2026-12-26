@@ -19,7 +19,10 @@ use sash_ui::{
     tree::{Node, NodeId, Paint, Size, TextStyle},
 };
 
-use super::{FilesApp, MenuKind, Message, Place, ROW, SIDEBAR, Target, Undo};
+use super::{
+    FilesApp, Message, Place, ROW, SIDEBAR, Target, Undo,
+    view::{PLACES_GAP, PLACES_SIDE},
+};
 use crate::bookmarks::{self, Bookmarks, Read, WriteError};
 
 /// The wake tag of the bookmarks watch (after drives' DRIVES_WAKE).
@@ -31,8 +34,8 @@ pub const INSERT_BAND: i32 = 8;
 /// The insertion marker (PROPOSAL): an accent line 2 high, radius 1, the row's width,
 /// centred on the edge between two rows.
 const MARKER: i32 = 2;
-/// The sidebar's padding (left 13, right 10): the rows' width.
-const ROW_WIDTH: i32 = SIDEBAR - 13 - 10;
+/// The rows' width.
+const ROW_WIDTH: i32 = SIDEBAR - 2 * PLACES_SIDE;
 
 /// A favourite as the sidebar shows it.
 #[derive(Clone, PartialEq)]
@@ -86,13 +89,15 @@ impl FilesApp {
     /// Starts following the file (the window's loop wakes on changes).
     pub(super) fn watch_favourites(&mut self, waker: Waker) {
         self.favs.waker = Some(waker);
-        self.ensure_watch();
+        // Watched, then read: a change since the first reading is not missed.
+        self.reread_favourites();
     }
 
     fn ensure_watch(&mut self) {
-        if self.favs.watch.is_some() {
+        if self.favs.watch.as_ref().is_some_and(|w| !w.is_gone()) {
             return;
         }
+        self.favs.watch = None;
         if let (Some(file), Some(waker)) = (&self.favs.file, &self.favs.waker) {
             let waker = waker.clone();
             self.favs.watch = bookmarks::Watch::start(file, move || waker.wake(FAVOURITES_WAKE));
@@ -108,6 +113,8 @@ impl FilesApp {
 
     /// Reads the file again (a change on disk, the window gaining focus).
     pub fn reread_favourites(&mut self) {
+        // Before reading, so a change made meanwhile wakes the window.
+        self.ensure_watch();
         if let Some(file) = &self.favs.file {
             match bookmarks::read(file) {
                 Read::Missing => {
@@ -124,7 +131,6 @@ impl FilesApp {
                 }
             }
         }
-        self.ensure_watch();
         self.refresh_favourites();
     }
 
@@ -251,7 +257,7 @@ impl FilesApp {
     }
 
     /// The path of the favourite shown at `at` (None: after the last).
-    fn fav_path(&self, at: usize) -> Option<PathBuf> {
+    pub(super) fn fav_path(&self, at: usize) -> Option<PathBuf> {
         self.favs.shown.get(at).map(|f| f.path.clone())
     }
 
@@ -276,9 +282,9 @@ impl FilesApp {
         }) {
             self.message = Message::Done {
                 text: if n == 1 {
-                    "Added to Favourites".into()
+                    "Added to places".into()
                 } else {
-                    format!("Added {n} folders to Favourites")
+                    format!("Added {n} folders to places")
                 },
                 undo: false,
             };
@@ -303,7 +309,7 @@ impl FilesApp {
                 self.undo.remove(0);
             }
             self.message = Message::Done {
-                text: "Removed from Favourites".into(),
+                text: "Removed from places".into(),
                 undo: true,
             };
             self.focus_after = Some(if i < self.favs.shown.len() {
@@ -321,7 +327,7 @@ impl FilesApp {
     pub(super) fn put_back_favourite(&mut self, taken: bookmarks::Taken, before: Option<PathBuf>) {
         if self.edit_favourites(|b| b.put(taken, before.as_deref())) {
             self.message = Message::Done {
-                text: "Put back in Favourites".into(),
+                text: "Put back in places".into(),
                 undo: false,
             };
             self.rebuild();
@@ -371,7 +377,10 @@ impl FilesApp {
     /// would go between two rows.
     pub(super) fn build_favourites(&mut self, side: NodeId) {
         let stack = self.ui.add(side, Node::stack().width(Size::Flex(1)));
-        let rows = self.ui.add(stack, Node::column().width(Size::Flex(1)));
+        let rows = self.ui.add(
+            stack,
+            Node::column().width(Size::Flex(1)).spacing(PLACES_GAP),
+        );
         let has_home = self.home.is_some();
         if let Some(home) = self.home.clone() {
             let place = Place::Folder(home);
@@ -407,7 +416,7 @@ impl FilesApp {
             );
         }
         if let Some(at) = self.favs.insert {
-            let edge = (at + usize::from(has_home)) as i32 * ROW;
+            let edge = (at + usize::from(has_home)) as i32 * (ROW + PLACES_GAP) - PLACES_GAP;
             self.ui.add(
                 stack,
                 Node::row()
@@ -569,16 +578,5 @@ impl FilesApp {
     /// A favourite's row (tests).
     pub fn favourite_node(&self, i: usize) -> Option<NodeId> {
         self.node_of(&Target::Favourite(i))
-    }
-
-    /// A favourite's menu (the right button on its row, the Menu key on it).
-    pub(super) fn favourite_menu(&mut self, i: usize, ctl: &mut sash_ui::app::Ctl) {
-        let anchor = self
-            .node_of(&Target::Favourite(i))
-            .and_then(|n| self.ui.tree().get(n))
-            .map(|n| n.rect())
-            .unwrap_or_default();
-        self.favs.menu_for = self.fav_path(i);
-        self.open_menu_at(MenuKind::Favourite(i), anchor, ctl);
     }
 }

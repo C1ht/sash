@@ -204,12 +204,20 @@ impl SettingsApp {
         );
     }
 
-    /// A sub-page's header (mockup 47): a back button to the page (`back` is what it
-    /// does), the page's name over the sub-page's title, 21 below.
-    pub(super) fn sub_header(&mut self, column: NodeId, back: Target, title: impl Into<Text>) {
+    /// A sub-page's header (mockup 47): the page's name over the sub-page's title, 21
+    /// below; the window's bar gets the title and the way back (`back` is what it does).
+    /// Returns the header's row, for the page's own controls at its right.
+    pub(super) fn sub_header(
+        &mut self,
+        column: NodeId,
+        back: Target,
+        title: impl Into<Text>,
+    ) -> NodeId {
         let from = page_info(self.page).title;
-        let id = controls::add_back_header(&mut self.ui, column, from, title, &self.loader);
-        self.targets.push((id, back));
+        let title = title.into();
+        let row = controls::add_sub_header(&mut self.ui, column, from, title.clone());
+        self.sub_shown = Some((back, title));
+        row
     }
 
     /// (For the page files; none uses it yet.)

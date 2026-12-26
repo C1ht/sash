@@ -424,6 +424,47 @@ fn absolute_icon_paths_are_checked_separately() {
 
 /// An app's own icon folder (Software's catalogue icons): `app_file` draws a file the
 /// app confined to that folder, which the theme roots never hold; `path` refuses it.
+/// Sash's own icon theme for other apps (owner, 2026-12-25; data/icons/Sash) changes
+/// nothing in Sash: it is no choice in Settings, the default lookup never reads it, and
+/// searched on its own it gives the icons of the theme below it but for the buttons.
+#[test]
+fn sashs_window_button_theme_changes_no_icon_of_sashs() {
+    let dir = scratch();
+    let root = dir.join("icons");
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/icons/Sash");
+    let button = "symbolic/ui/window-close-symbolic.svg";
+    for file in ["index.theme", button] {
+        write(
+            &root.join("Sash").join(file),
+            fs::read(ours.join(file)).expect("committed"),
+        );
+    }
+    theme(
+        &root,
+        "Adwaita",
+        "hicolor",
+        &[("symbolic/ui", 16, "Scalable", "MinSize=8\nMaxSize=512")],
+    );
+    for icon in ["window-close-symbolic", "folder-symbolic"] {
+        write(
+            &root.join(format!("Adwaita/symbolic/ui/{icon}.svg")),
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16'/></svg>",
+        );
+    }
+    let mut themes = Themes::new(vec![root.clone()], vec![]);
+    assert_eq!(themes.installed(), ["Adwaita"]);
+    let mut at = |icon: &str, start: &str| themes.find(&name(icon), 16, 1, start);
+    let below = |icon: &str| Some(root.join(format!("Adwaita/symbolic/ui/{icon}.svg")));
+    for icon in ["window-close-symbolic", "folder-symbolic"] {
+        assert_eq!(at(icon, "Adwaita"), below(icon));
+    }
+    assert_eq!(at("folder-symbolic", "Sash"), below("folder-symbolic"));
+    assert_eq!(
+        at("window-close-symbolic", "Sash"),
+        Some(root.join("Sash").join(button))
+    );
+}
+
 #[test]
 fn an_app_file_outside_the_theme_roots_is_drawn_only_through_app_file() {
     let themes = scratch();

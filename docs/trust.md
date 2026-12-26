@@ -26,8 +26,13 @@ idle clock itself and tells the shell through sash_shell_v1's `lock` and `sleep`
 2. Its own end becomes a client marked privileged, with the program's file name and
    process id (for logs only).
 3. The program is started with the other end as `WAYLAND_SOCKET` (the descriptor is
-   inherited only by that program; sash-wm closes its copy at once) and
-   `WAYLAND_DISPLAY` set to sash-wm's public socket.
+   inherited only by that program: it is made inheritable in the child, after the fork,
+   never in sash-wm, and sash-wm closes its copy once the program runs) and
+   `WAYLAND_DISPLAY` set to sash-wm's public socket. An app is started on a thread, and
+   may first wait up to 250 ms to be put in a control group of its own by the user's
+   systemd, which the shell asks (owner, 2026-12-23, "Keep the desktop smooth"): the shell
+   gets a pidfd of it for that, which gives it nothing it could not do to a process of
+   the same user already.
 4. The client library (libwayland, or wayland-client in Rust) uses `WAYLAND_SOCKET`,
    removes it from the environment and marks the descriptor close-on-exec. A child the
    program starts can therefore only connect through the public socket, unprivileged.
@@ -99,6 +104,12 @@ Therefore:
   second start brings its window forward; tested by
   `calendar_reads_the_settings_and_blurs_and_nothing_more` and
   `calendar_started_for_real_reads_settings_and_its_apps_get_nothing`),
+  /usr/bin/sash-terminal (Terminal, owner 2026-12-26: the same role as Files; started by the
+  shell's `start_terminal` (sash_shell_v1 version 30, a request with no argument) or the
+  global keybind mod+Return. The shell it runs gets an environment and descriptors of its
+  own: no privileged connection, only its terminal as 0, 1 and 2; what runs in it is an
+  ordinary client; tested by `it_inherits_no_descriptor_and_no_secret_variable` and sash-wm's
+  `terminal` tests),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
   only, below; layer-shell and the few settings listed there), a terminal for recovery
   (/usr/bin/foot or x-terminal-emulator, unprivileged; never in greeter mode), and the

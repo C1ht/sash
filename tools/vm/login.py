@@ -78,8 +78,10 @@ def near(a, b, by=30):
 
 
 def is_black(picture):
-    # Every 997th byte: no picture of Sash's is black there everywhere.
-    return max(picture[2][::997]) < 8
+    # Every 997th byte: no picture of Sash's is black there nearly everywhere (QEMU's own,
+    # with the display off, has a line of text).
+    some = picture[2][::997]
+    return sum(b < 8 for b in some) > 0.95 * len(some)
 
 
 def shows_alices_picture():
@@ -144,11 +146,18 @@ def session_of(name):
     return got
 
 
+def hears_keys(name):
+    """The desktop opens its input devices last, once the login screen's picture is gone."""
+    return "input devices open" in run(
+        f"journalctl -b -o cat --no-pager _PID=$(pgrep -u {name} -x sash-wm)")
+
+
 def desktop_on(name, vt, seconds=15):
-    """The user's desktop runs on `vt`, in front and drawn."""
+    """The user's desktop runs on `vt`, in front, drawn and with its keyboard."""
     return until(lambda: front() == f"tty{vt}" and any(
         s[1:] == (vt, "active") for s in session_of(name))
-        and "sash-shell" in run(f"ps -o comm -u {name}") and not is_black(look()), seconds)
+        and "sash-shell" in run(f"ps -o comm -u {name}") and not is_black(look()) and hears_keys(name),
+        seconds)
 
 
 def log_in(name, vt, title, unit=TRY, overlaps=True, watch=False):
@@ -162,11 +171,16 @@ def log_in(name, vt, title, unit=TRY, overlaps=True, watch=False):
             frames.append((time.monotonic(), is_black(look())))
     check(f"{title}: the desktop is on terminal {vt}", desktop_on(name, vt),
           f"front={front()} sessions={session_of(name)}")
+    # The journal can be seconds behind the display after a start of the guest.
+    if overlaps:
+        journal.has("the session comes to the front", 10)
     text = journal.text()
     behind = "the session starts behind the login screen" in text
     if overlaps:
         check(f"{title}: behind the login screen, then to the front", behind
               and "the session comes to the front" in text and "no terminal" not in text)
+        check(f"{title}: the display never goes off", "everything off first" not in text
+              and "how=Flip" in re.sub(r"\x1b\[[0-9;]*m", "", text))
     else:
         check(f"{title}: after the login screen", not behind and "the session starts" in text)
     if watch:
@@ -311,7 +325,9 @@ def by_hand():
     log_in("alice", 7, "second login")
     log_out("alice", "logging out again")
 
-    # A program that goes on after logging out keeps its session and its terminal.
+    # A program that goes on after logging out keeps its session and its terminal. (With
+    # "Keep the desktop smooth" it is not in the session, and ends with the user manager.)
+    keep_smooth("alice", "off")
     log_in("alice", 7, "third login")
     in_the_desktop("setsid -f sleep 1000")
     check("a program is left running", run("pgrep -u alice -x sleep"))
@@ -324,11 +340,74 @@ def by_hand():
     until(lambda: not session_of("alice"), 10)
     log_in("alice", 7, "once it has ended")
     log_out("alice", "logging out of 7 again")
+    keep_smooth("alice", "on")
+
+
+def keep_smooth(name, value):
+    """The switch as the user left it, while nobody of that name is logged in."""
+    path = f"/home/{name}/.local/state/sash/settings"
+    run(f"sed -i '/^session.keep_smooth=/d' {path}; echo session.keep_smooth={value} >> {path}")
+
+
+def the_reserve():
+    """What a login starts for "Keep the desktop smooth" with the guest's real systemd, what
+    the login screen never has, and that nothing is left after logging out."""
+    uid = run("id -u alice")
+    group = (f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/sashapps.slice")
+    holders = "pgrep -c -f '^/proc/self/exe --hold-reserve'"
+    limit = lambda: run(f"cat {group}/memory.high 2>/dev/null")
+    where = lambda name: run(f"cat /proc/$(pgrep -n -u alice -x {name})/cgroup")
+    until(lambda: not session_of("alice"), 10)
+    run("install -d -o alice -g alice /home/alice/.config /home/alice/.config/autostart; "
+        "printf '[Desktop Entry]\\nType=Application\\nName=One\\nExec=sleep 2000\\n' "
+        "> /home/alice/.config/autostart/one.desktop")
+    # The user manager of an earlier login, and its groups, last 10 s longer than that.
+    groups = lambda: run("find /sys/fs/cgroup -name 'sash-app-*' -o -name sashapps.slice")
+    before = groups()
+    ended = until(lambda: run(f"systemctl is-active user@{uid}") != "active", 30, 1)
+    check("the login screen keeps no memory", ended and run(holders) == "0" and not groups(),
+          f"left by the login before: {before or 'nothing'}; now: {groups() or 'nothing'}")
+    log_in("alice", 7, "with the reserve")
+    until(lambda: limit().isdigit(), 15)
+    total = int(run("awk '/^MemTotal/ {print $2}' /proc/meminfo")) * 1024
+    check("the apps' limit is the memory less a tenth", limit().isdigit()
+          and abs(int(limit()) - total * 0.9) < total * 0.01, f"{limit()} of {total}")
+    check("one holder", run(holders) == "1", run(holders))
+    check("a startup app is in a group of its own", until(
+        lambda: "/sashapps.slice/sash-app-" in where("sleep"), 10), where("sleep"))
+    in_the_desktop("true")
+    check("so is a terminal that sash-wm started", "/sashapps.slice/sash-app-" in where("foot"),
+          where("foot"))
+    check("Sash itself is in the session", all(
+        re.search(r"/session-\w+\.scope$", where(name)) for name in ("sash-wm", "sash-shell")),
+          f"{where('sash-wm')} {where('sash-shell')}")
+    session = session_of("alice")[0][0]
+    kept = run(f"systemctl show session-{session}.scope -p MemoryMin -p MemoryLow")
+    check("the session's own memory is kept", "MemoryMin=268435456" in kept
+          and "MemoryLow=536870912" in kept, kept.replace("\n", " "))
+    said = run("journalctl -b -o cat --no-pager SYSLOG_IDENTIFIER=sash-dm-session "
+               "| grep -aE 'apps may use|no memory is kept|group of their own'")
+    print("      ", said)
+    log_out("alice", "logging out with the reserve")
+    check("the holder is gone, and the limit with it", until(
+        lambda: run(holders) == "0" and limit() in ("", "max"), 5), limit())
+    check("the startup app ends with the user manager", until(
+        lambda: not run("pgrep -u alice -x sleep"), 30, 1))
+    check("no group is left", until(lambda: not run(f"ls -d {group} 2>/dev/null"), 10))
+    keep_smooth("alice", "off")
+    log_in("alice", 7, "with the switch off")
+    time.sleep(3)
+    check("switched off: no holder, no limit, apps beside Sash", run(holders) == "0"
+          and limit() in ("", "max") and "/session-" in where("sleep"), where("sleep"))
+    run("kill $(pgrep -u alice -x sleep)")
+    run("rm /home/alice/.config/autostart/one.desktop")
+    log_out("alice", "logging out with the switch off")
+    keep_smooth("alice", "on")
 
 
 def the_slide():
-    """After the password: the login screen's last picture stands, then leaves by the top
-    with the desktop under it. Seen from outside, in the pictures of the guest's display;
+    """After the password the login screen stays as it is, fades to its clock right before
+    the desktop comes, and that leaves by the top with the desktop under it. Seen from outside, in the pictures of the guest's display;
     the picture the user shared is not their wallpaper this once, to tell them apart."""
     log_in("alice", 7, "before the slide")
     time.sleep(2)
@@ -371,22 +450,41 @@ def the_slide():
     for i, frame in enumerate(later[:8]):
         open(os.path.join(OUT, f"slide-{i}.ppm"), "wb").write(
             b"P6\n%d %d\n255\n" % (width, height) + frame[2])
+    # And every one that has no place in it.
+    odd = [f for a, f in zip(frames, frames[1:]) if f[1] > a[1]]
+    odd += [a for a, f in zip(frames, frames[1:]) if f[1] > a[1]]
+    for i, frame in enumerate(odd[:8]):
+        open(os.path.join(OUT, f"odd-{i}.ppm"), "wb").write(
+            b"P6\n%d %d\n255\n" % (width, height) + frame[2])
     check("the slide: it is seen on its way", moving, f"{len(moving)} pictures")
     check("the slide: it only rises, and is gone", heights == sorted(heights, reverse=True)
           and heights[-1] == 0)
-    check("the slide: no black picture", not any(max(f[2][::997]) < 8 for f in frames),
+    check("the slide: no black picture", not any(is_black((0, 0, f[2])) for f in frames),
           f"{len(frames)} pictures")
     if not whole or not moving:
         return
     stood = whole[-1][2]
-    same = 0
-    for frame in reversed(whole):
-        if frame[2] != stood:
-            break
-        same += 1
-    span = whole[-1][0] - whole[-same][0]
-    check("the slide: the picture stands still before it, to the pixel", span > 0.3,
-          f"{same} equal pictures over {span * 1000:.0f} ms")
+    # Before it: the login screen as it was while the password was checked, longest of all
+    # its pictures, then the fade, then the clock alone.
+    counts = {}
+    for f in whole:
+        counts[f[2]] = counts.get(f[2], 0) + 1
+    checking = max((p for p in counts if p != stood), key=counts.get)
+    kept = [i for i, f in enumerate(whole) if f[2] == checking]
+    bare = next(i for i, f in enumerate(whole) if f[2] == stood)
+    ms = lambda a, b: f"{(b - a) * 1000:.0f} ms"  # noqa: E731
+    print("      as it was", ms(whole[kept[0]][0], whole[kept[-1]][0]), "/ fading",
+          ms(whole[kept[-1]][0], whole[bare][0]), "/ the clock alone",
+          ms(whole[bare][0], moving[0][0]))
+    check("the slide: the login screen stays as it was until the fade", len(kept) >= 3
+          and kept == list(range(kept[0], kept[-1] + 1)) and kept[-1] < bare,
+          f"{len(kept)} equal pictures")
+    check("the slide: then the clock alone, to the pixel, and not for long",
+          all(f[2] == stood for f in whole[bare:]) and moving[0][0] - whole[bare][0] < 0.6,
+          f"{len(whole) - bare} equal pictures")
+    for i, frame in enumerate(whole[max(0, kept[-1]):bare + 1][:9]):
+        open(os.path.join(OUT, f"fade-{i}.ppm"), "wb").write(
+            b"P6\n%d %d\n255\n" % (width, height) + frame[2])
     shot_path = os.path.join(OUT, "slide-stands.ppm")
     open(shot_path, "wb").write(b"P6\n%d %d\n255\n" % (width, height) + stood)
 
@@ -403,7 +501,9 @@ def the_slide():
            / max(1, len(last) - f[1] * line) for f in moving]
     check("the slide: the desktop under it is finished", max(off) < 0.01,
           "at most %.2f%% of it still changed" % (100 * max(off)))
-    print("     ", re.findall(r"start-up.*", journal.text())[-12:])
+    print("     ", re.findall(r"start-up.*", journal.text())[-12:],
+          run("journalctl -b -o short-precise --no-pager | grep -aE 'fades to its clock|has "
+              "faded|picture (shows|rises|is gone)|behind the login' | tail -6"))
     log_out("alice", "logging out after the slide")
 
 
@@ -571,7 +671,7 @@ def main():
                 globals()[part]()
             journals("journal-by-hand.txt")
             return
-        for part in (self_check, by_hand, the_slide, the_plain_way, none_free, another_person,
+        for part in (self_check, by_hand, the_reserve, the_slide, the_plain_way, none_free, another_person,
                      quick_switch, stopping, safety_timer, killed):
             print(f"== {part.__name__}", flush=True)
             part()

@@ -130,7 +130,8 @@ impl Themes {
 
     /// The icon themes under the roots, by name, sorted: a directory whose index.theme
     /// parses and lists directories (cursor-only themes list none). hicolor, the
-    /// fallback every theme ends in, is left out.
+    /// fallback every theme ends in, is left out, and so is Sash's own (owner,
+    /// 2026-12-25): it holds only window buttons for other apps and is no choice.
     pub fn installed(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .icons
@@ -138,7 +139,8 @@ impl Themes {
             .filter_map(|root| std::fs::read_dir(root).ok())
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| name != "hicolor" && index::is_theme_name(name))
+            .filter(|name| name != "hicolor" && name != sash_theme::ICON_THEME)
+            .filter(|name| index::is_theme_name(name))
             .filter(|name| {
                 self.read_theme(name)
                     .is_some_and(|theme| !theme.index.directories.is_empty())
@@ -264,12 +266,5 @@ impl Themes {
 
 /// Reads at most `cap` bytes; None if the file is missing, unreadable or longer.
 pub fn read_capped(path: &std::path::Path, cap: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= cap).then_some(bytes)
+    crate::plain::read(path, cap as u64).ok()
 }

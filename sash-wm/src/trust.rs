@@ -16,12 +16,11 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
-    process::Command,
+    process::{Command, ExitStatus},
     sync::{Arc, atomic::AtomicUsize},
     time::{Duration, Instant},
 };
 
-use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use smithay::reexports::{
     calloop::{
         LoopHandle,
@@ -39,6 +38,9 @@ use crate::{
 
 /// How long a program has to end after each signal when the backend did not start.
 const END_WAIT: Duration = Duration::from_millis(500);
+
+/// A privileged program's end: its pid, and whether it ended without an error.
+type Exit = (u32, bool);
 
 /// A closed privileged connection: the program's file name and its pid.
 type Closed = (String, u32);
@@ -75,6 +77,9 @@ pub enum Role {
     Calculator,
     /// Calendar (owner, 2026-12-22): Files' small role, like the Calculator's.
     Calendar,
+    /// The Terminal (owner, 2026-12-26): Files' small role. Its shell is started without
+    /// the connection (docs/trust.md), so nothing typed in it is privileged.
+    Terminal,
     /// The file dialog (owner, 2026-12-17; file_chooser.rs): Files started for one
     /// portal request. It reads the settings (never changes one) and asks for blur;
     /// nothing else privileged: not sash_files_v1, no opens in other apps, not one of
@@ -109,12 +114,15 @@ pub struct Trust {
     closed: Sender<Closed>,
     /// Where a privileged program's exit is told (every mode): its connection is then
     /// cut, even when another process still holds the descriptor (privileged_exited).
-    ended: Sender<u32>,
+    ended: Sender<Exit>,
+    /// The Terminals started by their keybind that have to show a window or end well:
+    /// else another terminal is started (terminal.rs).
+    pub terminals: Vec<crate::terminal::Started>,
     /// The pid and connection of each privileged program started.
     clients: Vec<(u32, ClientId)>,
     /// Where a privileged program's exit (its pid and whether it exited with 0) is
     /// told, when set (greeter mode only: greeter.rs).
-    pub exited: Option<Sender<(u32, bool)>>,
+    pub exited: Option<Sender<Exit>>,
     /// Privileged connections open now.
     pub open: usize,
     /// The pid and role of each privileged program running now.
@@ -122,11 +130,19 @@ pub struct Trust {
     /// While the backend starts (main.rs): a pidfd of each program started, to end it if
     /// the backend cannot start.
     starting: Option<Vec<OwnedFd>>,
+    /// The shell that can put the apps started from here in control groups of their own
+    /// (sash_shell_v1.place_apps); None: they start as they are.
+    pub placed_by: Option<crate::sash_protocols::shell::sash_shell_v1::SashShellV1>,
+    /// It said that this takes a while just now: apps do not wait for it.
+    pub placed_slowly: bool,
     /// Privileged clients cut off for not reading their events (limits.rs).
     pub cut_off: Arc<AtomicUsize>,
     /// Tests: starts are recorded in `running` (with made-up pids) and never spawned.
     #[cfg(test)]
     pub fake_starts: bool,
+    /// Tests: as if no app were installed.
+    #[cfg(test)]
+    pub none_installed: bool,
     #[cfg(test)]
     fake_pid: u32,
 }
@@ -143,10 +159,11 @@ impl Trust {
         if let Err(err) = inserted {
             tracing::warn!(%err, "cannot watch privileged connections");
         }
-        let (ended, exits): (Sender<u32>, Channel<u32>) = channel::channel();
+        let (ended, exits): (Sender<Exit>, Channel<Exit>) = channel::channel();
         let inserted = loop_handle.insert_source(exits, |event, _, server| {
-            if let Event::Msg(pid) = event {
+            if let Event::Msg((pid, success)) = event {
                 server.state.privileged_exited(pid);
+                server.state.terminal_ended(pid, success);
             }
         });
         if let Err(err) = inserted {
@@ -155,14 +172,19 @@ impl Trust {
         Self {
             closed,
             ended,
+            terminals: Vec::new(),
             clients: Vec::new(),
             exited: None,
             open: 0,
             running: Vec::new(),
             starting: None,
+            placed_by: None,
+            placed_slowly: false,
             cut_off: Arc::default(),
             #[cfg(test)]
             fake_starts: false,
+            #[cfg(test)]
+            none_installed: false,
             #[cfg(test)]
             fake_pid: u32::MAX - 1,
         }
@@ -198,6 +220,7 @@ pub enum App {
     SystemMonitor,
     Calculator,
     Calendar,
+    Terminal,
 }
 
 impl App {
@@ -211,10 +234,11 @@ impl App {
             App::SystemMonitor => Role::SystemMonitor,
             App::Calculator => Role::Calculator,
             App::Calendar => Role::Calendar,
+            App::Terminal => Role::Terminal,
         }
     }
 
-    fn of_role(role: Role) -> Option<Self> {
+    pub fn of_role(role: Role) -> Option<Self> {
         Some(match role {
             Role::Settings => App::Settings,
             Role::Files => App::Files,
@@ -224,6 +248,7 @@ impl App {
             Role::SystemMonitor => App::SystemMonitor,
             Role::Calculator => App::Calculator,
             Role::Calendar => App::Calendar,
+            Role::Terminal => App::Terminal,
             Role::Shell | Role::Greeter | Role::FileChooser => return None,
         })
     }
@@ -239,6 +264,7 @@ impl App {
             App::SystemMonitor => Program::SystemMonitor,
             App::Calculator => Program::Calculator,
             App::Calendar => Program::Calendar,
+            App::Terminal => Program::Terminal,
         }
     }
 
@@ -253,6 +279,7 @@ impl App {
             App::SystemMonitor => "the System monitor",
             App::Calculator => "the Calculator",
             App::Calendar => "Calendar",
+            App::Terminal => "the Terminal",
         }
     }
 
@@ -287,6 +314,12 @@ pub fn layer_shell_allowed(client: &Client) -> bool {
     matches!(role_of(client), Some(Role::Shell | Role::Greeter))
 }
 
+/// A global filter: the apps that may fill their window's bar (window_bar.rs). Not the
+/// shell, which has no windows, nor the file dialog, whose role is the settings and blur.
+pub fn fills_bars(client: &Client) -> bool {
+    first_party(client) && !matches!(role_of(client), Some(Role::Shell | Role::FileChooser))
+}
+
 /// A global filter: the first-party programs sash-wm started (the settings protocol,
 /// which only Settings may change, and blur).
 pub fn first_party(client: &Client) -> bool {
@@ -303,6 +336,7 @@ pub fn first_party(client: &Client) -> bool {
                 | Role::SystemMonitor
                 | Role::Calculator
                 | Role::Calendar
+                | Role::Terminal
                 | Role::FileChooser
         )
     )
@@ -334,16 +368,30 @@ impl Sash {
     /// is added as a privileged client and whose other end the program gets as
     /// `WAYLAND_SOCKET` (WAYLAND_DISPLAY is set to sash-wm's public socket, for its
     /// children). Returns the program's pid. On any failure nothing is added.
-    pub fn spawn_privileged(&mut self, mut command: Command, role: Role) -> io::Result<u32> {
+    ///
+    /// The desktop's own programs (the shell, the login screen) are running when this
+    /// returns. An app is started on a thread (launch.rs) and may still fail to run: that
+    /// is logged, and its connection closes.
+    pub fn spawn_privileged(&mut self, command: Command, role: Role) -> io::Result<u32> {
+        self.spawn_privileged_with(command, role, Vec::new())
+    }
+
+    /// `spawn_privileged` with more descriptors for the program, under their numbers here.
+    pub fn spawn_privileged_with(
+        &mut self,
+        mut command: Command,
+        role: Role,
+        mut keep: Vec<OwnedFd>,
+    ) -> io::Result<u32> {
+        let _timed = crate::stall::time(crate::stall::Part::Starts);
         let program = std::path::Path::new(command.get_program())
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let (ours, theirs) = UnixStream::pair()?;
-        // The child's end must survive exec; it is closed in sash-wm right after the
-        // spawn, so no other child can inherit it.
+        // The child's end must survive exec: only the child's own copy loses its
+        // close-on-exec flag (launch::pass), so no other program can inherit it.
         let theirs: OwnedFd = theirs.into();
-        fcntl(&theirs, FcntlArg::F_SETFD(FdFlag::empty())).map_err(io::Error::from)?;
         command
             .env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string())
             .env("WAYLAND_DISPLAY", &self.keybinds.display_name);
@@ -351,11 +399,64 @@ impl Sash {
         if let Some(display) = self.xwayland.display_name() {
             command.env("DISPLAY", display);
         }
-        new_session(&mut command);
-        let spawned = command.spawn();
-        drop(theirs);
-        let mut child = spawned?;
-        let pid = child.id();
+        keep.push(theirs);
+        let exited = self.trust.exited.clone();
+        let ended = self.trust.ended.clone();
+        let name = program.clone();
+        // Told when it is known which process it is and that it is gone.
+        let done = move |pid: u32, result: io::Result<ExitStatus>| {
+            let success = match result {
+                Ok(status) => {
+                    tracing::debug!(program = name, pid, %status, "privileged client exited");
+                    status.success()
+                }
+                Err(err) => {
+                    tracing::warn!(program = name, pid, %err, "privileged client did not run");
+                    false
+                }
+            };
+            let _ = ended.send((pid, success));
+            if let Some(exited) = exited {
+                let _ = exited.send((pid, success));
+            }
+        };
+        let app = !matches!(role, Role::Shell | Role::Greeter);
+        // Gets the pid once everything below knows the program.
+        let (known, pid_known) = std::sync::mpsc::channel::<u32>();
+        let pid = if app {
+            let apart = self.apps_apart();
+            let pid = crate::launch::start(command, keep, apart, move |result| {
+                if let Ok(pid) = pid_known.recv() {
+                    done(pid, result);
+                }
+            })?;
+            if apart.is_some() {
+                self.place_app(pid);
+            }
+            pid
+        } else {
+            new_session(&mut command);
+            let numbers: Vec<_> = keep.iter().map(AsRawFd::as_raw_fd).collect();
+            // SAFETY: async-signal-safe and without allocation (launch::pass); the
+            // descriptors are open until `spawn` returned.
+            unsafe {
+                std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                    crate::launch::pass(&numbers)
+                });
+            }
+            let spawned = command.spawn();
+            drop(keep);
+            let mut child = spawned?;
+            // Reap it when it exits so it does not linger as a zombie.
+            let pid = child.id();
+            std::thread::spawn(move || {
+                let result = child.wait();
+                if let Ok(pid) = pid_known.recv() {
+                    done(pid, result);
+                }
+            });
+            pid
+        };
         let privileged = Privileged {
             program: program.clone(),
             pid,
@@ -368,8 +469,10 @@ impl Sash {
             Ok(client) => self.trust.clients.push((pid, client.id())),
             Err(err) => {
                 tracing::warn!(%err, program, pid, "privileged client not added");
-                let _ = child.kill();
-                let _ = child.wait();
+                // Its reaping thread waits for it.
+                if let Ok(fd) = pidfd_open(pid) {
+                    pidfd_signal(&fd, SIGKILL);
+                }
                 return Err(err);
             }
         }
@@ -384,26 +487,30 @@ impl Sash {
         self.trust.running.push((pid, role));
         tracing::info!(program, pid, ?role, "started a privileged client");
         record!(self, "client_spawned", "program" => program.clone(), "pid" => pid);
-        // Reap it when it exits so it does not linger as a zombie.
-        let exited = self.trust.exited.clone();
-        let ended = self.trust.ended.clone();
-        std::thread::spawn(move || {
-            let success = match child.wait() {
-                Ok(status) => {
-                    tracing::debug!(program, pid, %status, "privileged client exited");
-                    status.success()
-                }
-                Err(err) => {
-                    tracing::warn!(program, pid, %err, "privileged client lost");
-                    false
-                }
-            };
-            let _ = ended.send(pid);
-            if let Some(exited) = exited {
-                let _ = exited.send((pid, success));
-            }
-        });
+        let _ = known.send(pid);
         Ok(pid)
+    }
+
+    /// Whether an app started now gets a control group of its own ("Keep the desktop
+    /// smooth"), and how long it waits for that: the switch is on and the shell can do it
+    /// (never nested or in greeter mode, where it never says so).
+    pub fn apps_apart(&self) -> Option<Duration> {
+        (self.settings.values.keep_smooth && self.trust.placed_by.is_some()).then_some(
+            if self.trust.placed_slowly {
+                Duration::ZERO
+            } else {
+                crate::launch::HOLD
+            },
+        )
+    }
+
+    /// Asks the shell to have the app just started put in a control group of its own.
+    pub fn place_app(&self, pid: u32) {
+        if let Some(shell) = &self.trust.placed_by
+            && let Ok(fd) = pidfd_open(pid)
+        {
+            shell.app_started(std::os::fd::AsFd::as_fd(&fd));
+        }
     }
 
     /// The backend is about to start; the programs started meanwhile depend on it.
@@ -496,7 +603,8 @@ impl Sash {
     /// left as they are. `again` true (sash_shell_v1.start_new, owner 2026-12-16):
     /// another copy, whether or not one runs, at most `MAX_INSTANCES`; Settings has
     /// one window only, so for it the running window is brought forward.
-    pub fn start_app(&mut self, app: App, again: bool) {
+    /// Returns the pid of a copy started now.
+    pub fn start_app(&mut self, app: App, again: bool) -> Option<u32> {
         let role = app.role();
         let running = self.trust.instances(role);
         if running > 0 && !(again && app.many()) {
@@ -504,7 +612,7 @@ impl Sash {
             if again || matches!(app, App::SystemMonitor | App::Calculator | App::Calendar) {
                 self.bring_forward(role);
             }
-            return;
+            return None;
         }
         if running >= MAX_INSTANCES {
             tracing::warn!(
@@ -512,7 +620,12 @@ impl Sash {
                 cap = MAX_INSTANCES,
                 "not started: as many copies run as allowed"
             );
-            return;
+            return None;
+        }
+        #[cfg(test)]
+        if self.trust.none_installed {
+            self.app_gone(app);
+            return None;
         }
         #[cfg(test)]
         if self.trust.fake_starts {
@@ -521,12 +634,12 @@ impl Sash {
             self.trust.fake_pid -= 1;
             self.trust.running.push((self.trust.fake_pid, role));
             self.focus.note_spawn();
-            return;
+            return Some(self.trust.fake_pid);
         }
         let Some(path) = crate::programs::find(app.program()) else {
             tracing::warn!(app = app.name(), "not installed (or not root-owned)");
             self.app_gone(app);
-            return;
+            return None;
         };
         let mut command = Command::new(path);
         clean_environment(&mut command);
@@ -534,10 +647,14 @@ impl Sash {
             // Started by the user through the shell (the launcher, the dock, a keybind
             // or Files): its first window is exempt from the typing guard, like a
             // launch.
-            Ok(_) => self.focus.note_spawn(),
+            Ok(pid) => {
+                self.focus.note_spawn();
+                Some(pid)
+            }
             Err(err) => {
                 tracing::warn!(%err, app = app.name(), "could not start");
                 self.app_gone(app);
+                None
             }
         }
     }
@@ -553,7 +670,11 @@ impl Sash {
             App::TextEditor => self.text_editor_gone(),
             App::Gallery => self.gallery_gone(),
             App::Software => self.software_gone(),
-            App::Settings | App::SystemMonitor | App::Calculator | App::Calendar => {}
+            App::Settings
+            | App::SystemMonitor
+            | App::Calculator
+            | App::Calendar
+            | App::Terminal => {}
         }
     }
 
@@ -563,19 +684,41 @@ impl Sash {
         &self,
         theirs: impl Fn(&Client) -> bool,
     ) -> Option<(crate::layout::WindowId, Client)> {
-        self.windows
-            .layout
-            .recent_first_all()
-            .into_iter()
-            .find_map(|id| {
-                let m = self.windows.by_id(id).filter(|m| m.mapped)?;
-                let client = m.window.toplevel()?.wl_surface().client()?;
-                theirs(&client).then_some((id, client))
-            })
+        self.recent_of(self.windows.layout.recent_first_all(), theirs)
+    }
+
+    /// The same, on the workspace that shows on the monitor in use.
+    pub fn recent_window_here(
+        &self,
+        theirs: impl Fn(&Client) -> bool,
+    ) -> Option<(crate::layout::WindowId, Client)> {
+        self.recent_of(self.windows.active().layout.recent_first_all(), theirs)
+    }
+
+    fn recent_of(
+        &self,
+        order: Vec<crate::layout::WindowId>,
+        theirs: impl Fn(&Client) -> bool,
+    ) -> Option<(crate::layout::WindowId, Client)> {
+        order.into_iter().find_map(|id| {
+            // Files' Properties and other dialogs only lie over the window meant.
+            let window = &self.windows.by_id(id)?.window;
+            if window.toplevel()?.parent().is_some() {
+                return None;
+            }
+            let client = self.client_of_window(id)?;
+            theirs(&client).then_some((id, client))
+        })
+    }
+
+    /// The client of a mapped Wayland window.
+    pub fn client_of_window(&self, id: crate::layout::WindowId) -> Option<Client> {
+        let m = self.windows.by_id(id).filter(|m| m.mapped)?;
+        m.window.toplevel()?.wl_surface().client()
     }
 
     /// Focuses a window (restored if minimized).
-    fn bring_window_forward(&mut self, id: crate::layout::WindowId) {
+    pub fn bring_window_forward(&mut self, id: crate::layout::WindowId) {
         // On another workspace: that workspace shows (the user started the app).
         self.show_workspace_of(id);
         if self.windows.layout.is_minimized(id) {

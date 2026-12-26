@@ -70,8 +70,9 @@ impl Color {
 /// The spec's white and black (text, overlays, outlines, the inactive dim).
 mod gtk;
 pub use gtk::{
-    BAR, Bar, COMMON as GTK_COMMON, GTK_BUTTON_LAYOUT, Gtk, WINDOW_RADIUS, css_colour,
-    gtk_font_name, gtk_theme_files, gtk_theme_name, mode_key,
+    BAR, Bar, COMMON as GTK_COMMON, GTK_BUTTON_LAYOUT, GTK_DEFAULT_ICONS, Gtk, ICON_FOLDER,
+    ICON_THEME, WINDOW_RADIUS, css_colour, gtk_font_name, gtk_theme_files, gtk_theme_name,
+    icon_theme_index, mode_key,
 };
 
 pub const WHITE: Color = Color::hex(0xFFFFFF);
@@ -284,6 +285,26 @@ pub enum Glass {
     Menu,
     /// A menu that opens over a panel (the launcher's): all but solid.
     MenuOnPanel,
+    /// A window of the redesigned apps (docs/design.md, "FILES"): a tint of its own, the
+    /// solid page beside it.
+    App,
+}
+
+/// The colours only Files' window has (docs/design.md, "FILES").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilesLook {
+    /// The message pill: its ground, the line inside its edge, its shadow.
+    pub pill: Color,
+    pub pill_line: Color,
+    pub pill_shadow: Color,
+    /// A tab being moved, and its shadow.
+    pub held: Color,
+    pub held_shadow: Color,
+    /// Under a picture's thumbnail and the preview.
+    pub picture_shadow: Color,
+    /// The window under a dialog, and the dialog's shadow (design 88).
+    pub dialog_dim: Color,
+    pub dialog_shadow: Color,
 }
 
 /// The tokens of one appearance (docs/design.md, "Colours").
@@ -442,6 +463,8 @@ impl Theme {
             (Mode::Dark, Glass::Panel) => Color::hex(0x15191C).at(74),
             (Mode::Dark, Glass::Menu) => Color::hex(0x21262B).at(86),
             (Mode::Dark, Glass::MenuOnPanel) => Color::hex(0x23282D).at(98),
+            (Mode::Dark, Glass::App) => Color::hex(0x15191C).at(74),
+            (Mode::Light, Glass::App) => Color::hex(0xE8ECF1).at(82),
             (Mode::Light, Glass::Dock) => Color::hex(0xE8ECF1).at(72),
             (Mode::Light, Glass::Panel) => Color::hex(0xECF0F4).at(80),
             (Mode::Light, Glass::Menu) => Color::hex(0xF8FAFC).at(90),
@@ -469,7 +492,7 @@ impl Theme {
     /// the glass effect off: that look is as it was before `glass_edge`.
     pub const fn solid_edge_of(&self, glass: Glass) -> (Color, Color) {
         match (self.mode, glass) {
-            (_, Glass::Window) | (Mode::Dark, _) => (WHITE.at(8), WHITE.at(10)),
+            (_, Glass::Window | Glass::App) | (Mode::Dark, _) => (WHITE.at(8), WHITE.at(10)),
             (Mode::Light, Glass::Dock | Glass::Panel) => (WHITE.at(28), WHITE.at(55)),
             // A white line would not show on a menu's near-white glass: the design's
             // outer line, drawn inside (PROPOSAL).
@@ -483,25 +506,53 @@ impl Theme {
     /// in every window.
     pub const fn knob_edge(self, glass: Glass) -> Option<Color> {
         match (self.mode, glass) {
-            (_, Glass::Window) | (Mode::Dark, _) => None,
+            (_, Glass::Window | Glass::App) | (Mode::Dark, _) => None,
             (Mode::Light, _) => Some(self.on(glass).secondary),
+        }
+    }
+
+    /// Files' own colours (docs/design.md, "FILES").
+    pub const fn files(&self) -> FilesLook {
+        let (pill, line, held) = match self.mode {
+            Mode::Dark => (
+                Color::hex(0x2B3137).at(94),
+                WHITE.at(12),
+                Color::hex(0x3C4248).at(98),
+            ),
+            Mode::Light => (WHITE.at(96), Color::hex(0x1B2126).at(12), WHITE.at(98)),
+        };
+        FilesLook {
+            pill,
+            pill_line: line,
+            pill_shadow: BLACK.at(30),
+            held,
+            held_shadow: BLACK.at(45),
+            picture_shadow: BLACK.at(35),
+            dialog_dim: BLACK.at(45),
+            dialog_shadow: BLACK.at(50),
         }
     }
 
     /// The tokens as they are on the dock, a panel or a menu (owner, 2026-12-23): what
     /// is pointed at 8%, what is chosen or open 12%, both of the text's colour; quiet
     /// text white 72% (light #454D54, on the dock #4C555C); the lines between parts
-    /// 12% in a panel, 10% in a menu, 20% on the dock. `Glass::Window` is `on_glass`.
+    /// 12% in a panel, 10% in a menu, 20% on the dock; in an app's window 8% (light 10%)
+    /// and a page of its own in light. `Glass::Window` is `on_glass`.
     pub const fn on(self, glass: Glass) -> Theme {
         let ink = match (self.mode, glass) {
             (_, Glass::Window) => return self.on_glass(),
             (Mode::Dark, _) => WHITE,
             (Mode::Light, _) => self.text,
         };
-        let line = match glass {
-            Glass::Dock => 20,
-            Glass::Menu | Glass::MenuOnPanel => 10,
+        let line = match (self.mode, glass) {
+            (_, Glass::Dock) => 20,
+            (_, Glass::Menu | Glass::MenuOnPanel) | (Mode::Light, Glass::App) => 10,
+            (Mode::Dark, Glass::App) => 8,
             _ => 12,
+        };
+        let page = match (self.mode, glass) {
+            (Mode::Light, Glass::App) => Color::hex(0xF7F9FB),
+            _ => self.page,
         };
         let (quiet, faint) = match (self.mode, glass) {
             (Mode::Dark, _) => (WHITE.at(72), WHITE.at(62)),
@@ -509,6 +560,7 @@ impl Theme {
             (Mode::Light, _) => (Color::hex(0x454D54), Color::hex(0x4C555C)),
         };
         Theme {
+            page,
             glass: self.tint_of(glass),
             overlays: [ink.at(8), ink.at(12), ink.at(12)],
             hairline: ink.at(line),
@@ -519,12 +571,19 @@ impl Theme {
         }
     }
 
-    /// Every theme of `ALL` on the dock, a panel, a menu and a menu over a panel.
-    const PLACED: [[[Theme; 8]; 2]; 4] = {
-        const KINDS: [Glass; 4] = [Glass::Dock, Glass::Panel, Glass::Menu, Glass::MenuOnPanel];
-        let mut all = [Theme::ALL; 4];
+    /// Every theme of `ALL` on the dock, a panel, a menu, a menu over a panel and an
+    /// app's window.
+    const PLACED: [[[Theme; 8]; 2]; 5] = {
+        const KINDS: [Glass; 5] = [
+            Glass::Dock,
+            Glass::Panel,
+            Glass::Menu,
+            Glass::MenuOnPanel,
+            Glass::App,
+        ];
+        let mut all = [Theme::ALL; 5];
         let mut k = 0;
-        while k < 4 {
+        while k < 5 {
             let mut m = 0;
             while m < 2 {
                 let mut i = 0;
@@ -547,6 +606,7 @@ impl Theme {
             Glass::Panel => 1,
             Glass::Menu => 2,
             Glass::MenuOnPanel => 3,
+            Glass::App => 4,
         };
         for m in 0..2 {
             for i in 0..8 {
@@ -592,6 +652,37 @@ impl Theme {
         }
         all
     };
+
+    /// Every theme of `ALL` on an opaque page, card or menu inside a glass window: the
+    /// glass's text, and the plain fills and lines (white ones do not show on the light
+    /// theme's white page).
+    const GLASS_PAGE: [[Theme; 8]; 2] = {
+        let mut all = Theme::GLASS;
+        let mut m = 0;
+        while m < 2 {
+            let mut i = 0;
+            while i < 8 {
+                all[m][i].overlays = Theme::ALL[m][i].overlays;
+                all[m][i].hairline = Theme::ALL[m][i].hairline;
+                i += 1;
+            }
+            m += 1;
+        }
+        all
+    };
+
+    /// This theme on an opaque surface inside a glass window (itself when it is not one of
+    /// the presets).
+    pub fn on_glass_page(&'static self) -> &'static Theme {
+        for m in 0..2 {
+            for i in 0..8 {
+                if Theme::ALL[m][i] == *self {
+                    return &Theme::GLASS_PAGE[m][i];
+                }
+            }
+        }
+        self
+    }
 
     /// This theme on glass (itself when it is not one of the presets).
     pub fn glassed(&'static self) -> &'static Theme {
@@ -1036,6 +1127,73 @@ impl Theme {
         match self.mode {
             Mode::Dark => Calculator { pane: BLACK.at(16) },
             Mode::Light => Calculator { pane: BLACK.at(4) },
+        }
+    }
+}
+
+/// The Terminal's colours (owner, 2026-12-26; docs/design.md, "TERMINAL", design 91).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    /// The window's sheet over the blur; solid with the glass effect off.
+    pub sheet: Color,
+    pub text: Color,
+    /// The sixteen colours programs name: black, red, green, yellow, blue, magenta, cyan,
+    /// white, then the bright ones.
+    pub palette: [Color; 16],
+    /// Behind selected text.
+    pub selection: Color,
+    /// The bar while an administrator's program runs, and the inks on it.
+    pub admin: Color,
+    pub on_admin: [Color; 2],
+    /// Behind the lines a question shows.
+    pub quote: Color,
+}
+
+impl Theme {
+    /// The Terminal's colours for this appearance and accent (cyan is the accent).
+    pub const fn terminal(&self) -> Terminal {
+        let (sheet, normal, bright, selection, quote) = match self.mode {
+            Mode::Dark => (
+                Color::hex(0x15191C).at(90),
+                [
+                    0x2B3238, 0xF2879B, 0x8FCF9A, 0xE8C07A, 0x7FB0F5, 0xC3A6F5, 0x5EC4BE, 0xC9D0D5,
+                ],
+                [
+                    0x9AA4AB, 0xFFA9B8, 0xAEE3B6, 0xF6D79B, 0xA5C8FA, 0xD9C6FA, 0x8ADAD5, 0xFFFFFF,
+                ],
+                34,
+                BLACK.at(28),
+            ),
+            Mode::Light => (
+                Color::hex(0xF3F6F9).at(92),
+                [
+                    0x1B2126, 0xB4233F, 0x2A6A39, 0x7A5200, 0x1F5FB8, 0x7A3FB0, 0x0B6E6E, 0x4C555C,
+                ],
+                [
+                    0x59626A, 0xA31C37, 0x1F5C2E, 0x6B4700, 0x174F9E, 0x692F9E, 0x075C5C, 0x12171B,
+                ],
+                24,
+                BLACK.at(6),
+            ),
+        };
+        let mut palette = [BLACK; 16];
+        let mut i = 0;
+        while i < 8 {
+            palette[i] = Color::hex(normal[i]);
+            palette[i + 8] = Color::hex(bright[i]);
+            i += 1;
+        }
+        if self.accent.rgb != normal[6] {
+            palette[6] = self.accent;
+        }
+        Terminal {
+            sheet,
+            text: self.text,
+            palette,
+            selection: self.accent.at(selection),
+            admin: Color::hex(0x7E2036),
+            on_admin: [WHITE.at(92), WHITE.at(62)],
+            quote,
         }
     }
 }
@@ -1537,6 +1695,50 @@ mod tests {
         }
     }
 
+    /// The Terminal's colours are docs/design.md's ("TERMINAL"), and every one of them but
+    /// the dark black (for backgrounds only) is read on the sheet over a black or a white
+    /// picture; so are the inks on the administrator's red.
+    #[test]
+    fn the_terminal_colours_are_the_design() {
+        const NAMES: [&str; 8] = [
+            "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
+        ];
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let spec = words(SPEC);
+        for (theme, mode) in [(&Theme::DARK, "dark"), (&Theme::LIGHT, "light")] {
+            let t = theme.terminal();
+            for (i, name) in NAMES.iter().enumerate() {
+                let (a, b) = (t.palette[i].hex_string(), t.palette[i + 8].hex_string());
+                let line = format!("{name} {mode} {a}, bright {b}");
+                assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            }
+            let (sheet, alpha) = (t.sheet.at(100).hex_string(), t.sheet.alpha);
+            let line = format!("sheet {mode} {sheet} at {alpha}%");
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let line = format!("selected text {mode} the accent at {}%", t.selection.alpha);
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let line = format!("quoted lines {mode} black {}%", t.quote.alpha);
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            for under in [BLACK, WHITE] {
+                let sheet = over(t.sheet, under);
+                assert!(contrast(t.text, sheet) >= 4.5);
+                for (i, c) in t.palette.iter().enumerate() {
+                    if (mode, i) != ("dark", 0) {
+                        let ratio = contrast(*c, sheet);
+                        assert!(ratio >= 4.5, "{mode} colour {i}: {ratio:.2}");
+                    }
+                }
+            }
+            for ink in t.on_admin {
+                assert!(contrast(ink, t.admin) >= 4.5);
+            }
+        }
+        assert!(spec.contains("the bar #7E2036"));
+        // Cyan is the accent, as it is set.
+        let blue = Theme::with_accent(Mode::Dark, Accent::Blue);
+        assert_eq!(blue.terminal().palette[6], blue.accent);
+    }
+
     /// The Calculator's History pane shade is the design's (dark black 16%, light
     /// black 4% as a PROPOSAL), and text on it keeps 4.5:1 on the page and the chrome.
     #[test]
@@ -1944,6 +2146,77 @@ mod tests {
         let menu = Theme::LIGHT.on(Glass::Menu).glass;
         assert_eq!(Transparency::Low.tint(menu).alpha, 100);
         assert_eq!(Transparency::High.tint(menu), menu);
+    }
+
+    /// An app's window and Files' own colours are docs/design.md's ("FILES"); text on the
+    /// page and in the pill keeps 4.5:1, glyphs and the accent 3:1.
+    #[test]
+    fn the_app_window_and_files_are_the_design_and_readable() {
+        let spec = SPEC.split_whitespace().collect::<Vec<_>>().join(" ");
+        let named = |c: Color| match c.rgb {
+            0xFFFFFF => format!("white {}%", percent(c)),
+            0x000000 => format!("black {}%", percent(c)),
+            _ if c.alpha == 100 => hex(c),
+            _ => format!("{} at {}%", hex(c), percent(c)),
+        };
+        for (theme, mode) in [(Theme::DARK, "dark"), (Theme::LIGHT, "light")] {
+            let t = theme.on(Glass::App);
+            let line = format!(
+                "app window {mode}: tint {}, page {}, pointed at {}, chosen {}, quiet text {}, \
+                 lines {}.",
+                named(t.glass),
+                hex(t.page),
+                named(t.overlays[0]),
+                named(t.overlays[1]),
+                named(t.secondary),
+                named(t.hairline),
+            );
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let f = theme.files();
+            let line = format!(
+                "files {mode}: pill {}, pill line {}, pill shadow {}, held tab {}, held shadow \
+                 {}, picture shadow {}, dialog dim {}, dialog shadow {}.",
+                named(f.pill),
+                named(f.pill_line),
+                named(f.pill_shadow),
+                named(f.held),
+                named(f.held_shadow),
+                named(f.picture_shadow),
+                named(f.dialog_dim),
+                named(f.dialog_shadow),
+            );
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let chosen = over(t.overlays[1], t.page);
+            let pill = over(f.pill, t.page);
+            let held = over(f.held, t.page);
+            for (what, ratio, least) in [
+                ("text on the page", contrast(t.text, t.page), 4.5),
+                ("quiet on the page", contrast(t.secondary, t.page), 4.5),
+                ("text, chosen", contrast(t.text, chosen), 4.5),
+                ("quiet, chosen", contrast(t.secondary, chosen), 4.5),
+                ("text in the pill", contrast(t.text, pill), 4.5),
+                ("quiet in the pill", contrast(t.secondary, pill), 4.5),
+                (
+                    "danger in the pill",
+                    contrast(t.danger, over(t.danger.at(16), pill)),
+                    // The design's own pair, 4.21 dark: reported to the owner, the token
+                    // not changed.
+                    if theme.mode == Mode::Dark { 4.2 } else { 4.5 },
+                ),
+                ("the held tab", contrast(t.text, held), 4.5),
+                ("the accent on the page", contrast(t.accent, t.page), 3.0),
+                ("the accent in the pill", contrast(t.accent, pill), 3.0),
+                (
+                    "danger on the glass",
+                    contrast(t.danger, over(t.glass, Color::hex(0x5A636A))),
+                    // Light: over a middling wallpaper the tint decides (reported).
+                    if theme.mode == Mode::Dark { 4.5 } else { 3.0 },
+                ),
+            ] {
+                println!("{mode} {what}: {ratio:.2}");
+                assert!(ratio >= least, "{mode} {what}: {ratio:.2}");
+            }
+        }
     }
 
     /// The launcher's own pairs (docs/design.md, "LAUNCHER"): readable over a middling

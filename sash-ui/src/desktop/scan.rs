@@ -5,7 +5,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::ini::Locale;
@@ -187,12 +186,9 @@ impl Scanner<'_> {
         if self.seen.contains(&id) || len > MAX_FILE_BYTES as u64 {
             return;
         }
-        let mut bytes = Vec::new();
-        let read = fs::File::open(path)
-            .and_then(|f| f.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes));
-        if read.is_err() {
+        let Ok(bytes) = crate::plain::read(path, MAX_FILE_BYTES as u64) else {
             return;
-        }
+        };
         match parse_with(&bytes, &id, &self.locale, Some(path)) {
             Ok(entry) => {
                 self.seen.insert(id);

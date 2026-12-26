@@ -484,7 +484,8 @@ fn a_file_dragged_onto_a_folder_in_files_moves_into_it() {
         server.on_server(move |h| {
             let found = h.server.state.drag_icon().map(|(icon, origin)| {
                 let role = smithay::wayland::compositor::get_role(&icon);
-                // The committed buffer's size (logical): the picture is 72 x 72.
+                // The committed buffer's size (logical): the picture is 63 x 63
+                // (the icon 55, the count's badge over its corner).
                 let buffer =
                     smithay::backend::renderer::utils::with_renderer_surface_state(&icon, |s| {
                         s.buffer().is_some().then(|| s.surface_size()).flatten()
@@ -498,14 +499,14 @@ fn a_file_dragged_onto_a_folder_in_files_moves_into_it() {
         assert_eq!(role, Some("dnd_icon"));
         assert_eq!(
             buffer.map(|s| (s.w, s.h)),
-            Some((72, 72)),
+            Some((63, 63)),
             "the picture's buffer"
         );
         // The pointer stays on the spot it pressed: a quarter in from the left and top
-        // of the item's 64 px picture (drawn 8 below the picture's top).
+        // of the item's 55 px picture (drawn 8 below the picture's top).
         let got = (at.0 - f64::from(icon_at.x), at.1 - f64::from(icon_at.y));
         assert!(
-            (got.0 - 16.0).abs() <= 1.0 && (got.1 - (8.0 + 16.0)).abs() <= 1.0,
+            (got.0 - 14.0).abs() <= 1.0 && (got.1 - (8.0 + 14.0)).abs() <= 1.0,
             "the hotspot: {got:?}"
         );
         // Across the window onto the folder: it is drawn chosen.

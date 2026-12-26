@@ -278,12 +278,14 @@ impl SoftwareApp {
         if apps.is_empty() && words.is_empty() {
             return;
         }
-        let (x, width) = self.search_box();
+        let Some(place) = self.list_place() else {
+            return;
+        };
         let list = self.ui.add(
             layer,
             Node::column()
-                .at(x, 52)
-                .width(Size::Fixed(width))
+                .at(place.x, place.y)
+                .width(Size::Fixed(place.w))
                 .padding(Insets::all(5))
                 .fill(Paint::Popover)
                 .radius(13.0)

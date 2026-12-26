@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What Files remembers between runs (owner, 2026-12-13): the view (grid or list),
-//! Compact, the details pane, the sort and a sidebar hidden by hand. A small file of
+//! the details pane, the sort, hidden files and a sidebar hidden by hand. The view and
+//! the sort are what a folder with no choice of its own shows (views.rs has those). A small file of
 //! mode 0600 under ~/.local/state/sash/ (the directory 0700), written through a
 //! temporary file and a rename. Never a folder's contents or a name.
 
@@ -26,17 +27,20 @@ pub struct Remembered {
     /// The sidebar, unless the user hid it by hand (docs/plan.md, "Collapsible
     /// sidebars"): hidden only by the toggle, never by a narrow window.
     pub sidebar: bool,
+    /// Hidden files show (Ctrl+H).
+    pub hidden: bool,
 }
 
-/// The mockup's first window: the grid, the details pane, by name.
+/// The design's first window: the icons, by name; Details closed until asked for.
 impl Default for Remembered {
     fn default() -> Self {
         Self {
             grid: true,
-            details: true,
+            details: false,
             sort: SortBy::Name,
             ascending: true,
             sidebar: true,
+            hidden: false,
         }
     }
 }
@@ -65,7 +69,7 @@ impl Remembered {
         if !meta.is_file() || meta.len() > MAX_FILE {
             return out;
         }
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = sash_ui::plain::read_text(path, MAX_FILE) else {
             return out;
         };
         for line in text.lines() {
@@ -79,9 +83,11 @@ impl Remembered {
             };
             match (key, on) {
                 ("view", _) if value == "grid" || value == "list" => out.grid = value == "grid",
-                ("details", Some(on)) => out.details = on,
+                // "pane", not the older "details", which was on for everyone.
+                ("pane", Some(on)) => out.details = on,
                 ("ascending", Some(on)) => out.ascending = on,
                 ("sidebar", Some(on)) => out.sidebar = on,
+                ("hidden", Some(on)) => out.hidden = on,
                 ("sort", _) => out.sort = SortBy::from_key(value).unwrap_or(out.sort),
                 _ => {}
             }
@@ -92,12 +98,13 @@ impl Remembered {
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "view={}\ndetails={}\nsort={}\nascending={}\nsidebar={}\n",
+            "view={}\npane={}\nsort={}\nascending={}\nsidebar={}\nhidden={}\n",
             if self.grid { "grid" } else { "list" },
             on(self.details),
             self.sort.key(),
             on(self.ascending),
-            on(self.sidebar)
+            on(self.sidebar),
+            on(self.hidden)
         )
     }
 
@@ -135,10 +142,11 @@ mod tests {
         assert_eq!(Remembered::load(&path), Remembered::default());
         let r = Remembered {
             grid: false,
-            details: false,
+            details: true,
             sort: SortBy::Size,
             ascending: false,
             sidebar: false,
+            hidden: true,
         };
         r.save(&path).unwrap();
         assert_eq!(Remembered::load(&path), r);

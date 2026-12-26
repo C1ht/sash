@@ -31,9 +31,9 @@ struct WindowState {
     /// The client negotiated server-side decorations (xdg-decoration): it gets a bar
     /// while floating.
     server_side: bool,
-    /// A first-party app drawing its own top row (owner, 2026-12-14): never a bar of
-    /// ours, but the outline, rounding and dim as any server-side window.
-    integrated: bool,
+    /// A first-party app fills the bar with its own things (owner, 2026-12-25): its
+    /// surface starts at the bar's top, and in a tile the row stays without the buttons.
+    row: bool,
     parent: Option<WindowId>,
     /// Where the window was the last time it floated.
     last_floating: Option<Rect>,
@@ -53,6 +53,10 @@ struct WindowState {
     /// states, its size untouched. Cleared when the drag ends (mod+F during the drag
     /// gives the bar at the release) and whenever its mode changes.
     lifted: bool,
+    /// Kept on top of the other floating windows (the window menu; owner, 2026-12-25).
+    /// Only a place in the stacking while it floats, no mode: a tile keeps the choice and
+    /// shows nothing of it.
+    on_top: bool,
 }
 
 /// Where a minimized window returns to.
@@ -107,10 +111,21 @@ impl WindowState {
     fn floating_decoration(&self) -> Decoration {
         // A lifted tile has a tile's decoration (owner, 2026-12-19): bars only on
         // windows that really float.
-        if self.server_side && !self.integrated && !self.lifted {
-            Decoration::FULL
+        if self.server_side && !self.lifted {
+            Decoration {
+                row: self.row,
+                ..Decoration::FULL
+            }
         } else {
-            Decoration::BORDER
+            self.tiled_decoration()
+        }
+    }
+
+    /// The decorations of a tile: the border, and the row of an app that fills its bar.
+    fn tiled_decoration(&self) -> Decoration {
+        Decoration {
+            row: self.server_side && self.row,
+            ..Decoration::BORDER
         }
     }
 
@@ -205,8 +220,8 @@ pub struct NewWindow {
     pub limits: SizeLimits,
     /// Server-side decorations negotiated.
     pub server_side: bool,
-    /// The app draws its own top row (no bar of ours).
-    pub integrated: bool,
+    /// The app fills the bar with its own things.
+    pub row: bool,
     /// Where the pointer is (rule A: a new tiled window splits the tile under it).
     pub pointer: Option<(i32, i32)>,
 }
@@ -692,38 +707,36 @@ impl MonitorLayout {
         changed
     }
 
-    /// Whether the window draws its own top row (no bar of ours; the outline, the
-    /// rounding and the dim stay). Returns true if that changed.
-    pub fn set_integrated(&mut self, window: WindowId, integrated: bool) -> bool {
+    /// Whether the window's app fills the bar with its own things. Returns true if that
+    /// changed.
+    pub fn set_row(&mut self, window: WindowId, row: bool) -> bool {
         let Some(state) = self.windows.get_mut(&window) else {
             return false;
         };
-        let changed = state.integrated != integrated;
-        state.integrated = integrated;
+        let changed = state.row != row;
+        state.row = row;
         changed
-    }
-
-    /// Whether the window draws its own top row.
-    #[cfg(test)]
-    pub fn is_integrated(&self, window: WindowId) -> bool {
-        self.windows.get(&window).is_some_and(|s| s.integrated)
     }
 
     /// How the window is decorated now: nothing while fullscreen; the border only
     /// while tiled; bar and border while floating, snapped or maximized (the border
-    /// only for a client that draws its own decorations). Every edge has its border
+    /// only for a client that draws its own decorations). The row of an app that fills its
+    /// bar stays in each. Every edge has its border
     /// (owner, M18a: the no-border-on-screen-edge rule is removed).
     pub fn decoration(&self, window: WindowId) -> Decoration {
         let Some(state) = self.windows.get(&window) else {
             return Decoration::NONE;
         };
         if self.fullscreen == Some(window) {
-            return Decoration::NONE;
+            return Decoration {
+                border: Edges::NONE,
+                ..state.tiled_decoration()
+            };
         }
         if state.mode() == Mode::Floating || self.is_maximized(window) {
             state.floating_decoration()
         } else {
-            Decoration::BORDER
+            state.tiled_decoration()
         }
     }
 
@@ -803,7 +816,7 @@ impl MonitorLayout {
             forced: new.forced,
             limits: new.limits,
             server_side: new.server_side,
-            integrated: new.integrated,
+            row: new.row,
             parent: new.parent.filter(|p| self.contains(*p)),
             last_floating: None,
             snap: None,
@@ -811,6 +824,7 @@ impl MonitorLayout {
             moved: false,
             minimized: None,
             lifted: false,
+            on_top: false,
         };
         let mode = state.mode();
         self.windows.insert(window, state);
@@ -1251,7 +1265,8 @@ impl MonitorLayout {
     }
 
     /// Every placed window in drawing order, bottom first: tiled, maximized tiled
-    /// (focused last), floating by stacking order, then the fullscreen window.
+    /// (focused last), floating by stacking order (those kept on top last), then the
+    /// fullscreen window.
     pub fn stacking(&self) -> Vec<(WindowId, Rect, Layer)> {
         let fullscreen = self.fullscreen;
         let maximized = |w: &WindowId| self.windows.get(w).is_some_and(|s| s.maximized_tiled);
@@ -1274,10 +1289,16 @@ impl MonitorLayout {
                 .into_iter()
                 .map(|(w, _)| (w, self.inset(self.area), Layer::Maximized)),
         );
+        // Those kept on top after the others, each group in its own order.
+        let (kept, others): (Vec<_>, Vec<_>) = self
+            .floating
+            .rects()
+            .into_iter()
+            .partition(|(w, _)| self.is_on_top(*w));
         out.extend(
-            self.floating
-                .rects()
+            others
                 .into_iter()
+                .chain(kept)
                 .filter(|(w, _)| Some(*w) != fullscreen)
                 .map(|(w, r)| {
                     let r = if self.gapped(w) { self.inset(r) } else { r };
@@ -1294,6 +1315,53 @@ impl MonitorLayout {
 
     pub fn fullscreen(&self) -> Option<WindowId> {
         self.fullscreen
+    }
+
+    /// Whether a window is kept on top of the other floating ones: itself, or as a dialog
+    /// of a window that is.
+    pub fn is_on_top(&self, window: WindowId) -> bool {
+        let mut at = Some(window);
+        // Parents never form a ring for long; bounded anyway.
+        for _ in 0..=self.windows.len() {
+            let Some(state) = at.and_then(|w| self.windows.get(&w)) else {
+                return false;
+            };
+            if state.on_top {
+                return true;
+            }
+            at = state.parent;
+        }
+        false
+    }
+
+    /// Whether "Keep on top" means something for the window now: it floats (snapped and
+    /// maximized too) and is neither fullscreen nor put away.
+    pub fn can_be_on_top(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|s| s.mode() == Mode::Floating && s.minimized.is_none() && !s.lifted)
+            && self.fullscreen != Some(window)
+    }
+
+    /// Keeps a floating window on top of the others, or no longer. Returns whether that
+    /// changed; nothing for a tile or a fullscreen window.
+    pub fn set_on_top(&mut self, window: WindowId, on: bool) -> bool {
+        if !self.can_be_on_top(window) {
+            return false;
+        }
+        let Some(state) = self.windows.get_mut(&window) else {
+            return false;
+        };
+        let changed = state.on_top != on;
+        state.on_top = on;
+        changed
+    }
+
+    /// Whether the window can be maximized at all (a fixed-size one cannot).
+    pub fn can_maximize(&self, window: WindowId) -> bool {
+        self.windows
+            .get(&window)
+            .is_some_and(|s| !s.limits.is_fixed() && s.minimized.is_none())
     }
 
     /// The zone a floating window is snapped to.
@@ -2440,14 +2508,28 @@ impl MonitorLayout {
         if let Some(f) = self.fullscreen {
             assert!(self.contains(f), "fullscreen window is unknown");
         }
+        // Kept on top: after every other floating window, below a fullscreen one.
+        let floating: Vec<bool> = self
+            .stacking()
+            .into_iter()
+            .filter(|(_, _, l)| *l == Layer::Floating)
+            .map(|(w, _, _)| self.is_on_top(w))
+            .collect();
+        assert!(
+            floating.windows(2).all(|w| w[0] <= w[1]),
+            "a window is above one kept on top"
+        );
         // Decorations (M11b): inside the outer rectangle; the client gets the rest.
         for (window, rect, layer) in self.stacking() {
             let state = &self.windows[&window];
             let decoration = self.decoration(window);
             let plain_floating = layer == Layer::Floating && self.snapped_zone(window).is_none();
             let expected = match layer {
-                Layer::Fullscreen => Decoration::NONE,
-                Layer::Tiled => Decoration::BORDER,
+                Layer::Fullscreen => Decoration {
+                    row: state.server_side && state.row,
+                    ..Decoration::NONE
+                },
+                Layer::Tiled => state.tiled_decoration(),
                 Layer::Floating | Layer::Maximized => state.floating_decoration(),
             };
             assert_eq!(decoration, expected, "{window:?} ({layer:?}) decorations");
@@ -4304,7 +4386,7 @@ mod tests {
         assert!(zones.right && !zones.left);
         let hit = layout
             .decoration(id(1))
-            .hit(shown, zones, AREA, shown.right() - 2, 300);
+            .hit(shown, zones, AREA, &[], shown.right() - 2, 300);
         assert!(
             matches!(hit, Some(super::super::decor::Part::Resize(e)) if e.right),
             "{hit:?}"

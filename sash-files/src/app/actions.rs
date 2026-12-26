@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! File operations in the window (F2): the menus' actions, rename in place, the
-//! clipboard inside Files, the message row (Undo, progress, the confirmation, errors)
+//! clipboard inside Files, what the pill says of them (Undo, the confirmation, errors)
 //! and the undo stack. The disk work itself is `ops`, run on the operations thread
 //! (`io::Job`); without that thread (tests) jobs run at once, on this thread.
 
@@ -11,12 +11,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use sash_ui::{
-    Rect,
-    app::{Ctl, DropAction, PopupSide, PopupSpec, Received, SurfaceId, Transfer},
-};
+use sash_ui::app::{Ctl, DropAction, Received, SurfaceId, Transfer};
 
-use super::{FilesApp, Place, Target};
+use super::{FilesApp, Place, Target, Work};
 use crate::{
     bookmarks::Taken,
     io::{self, Finished, Job, OpReply},
@@ -34,8 +31,8 @@ pub const DRAG_START: f64 = 8.0;
 /// Operations kept for Ctrl+Z (docs/design.md, "FILES": at most 34).
 pub const UNDO_KEPT: usize = 34;
 
-/// What the status bar shows instead of the folder's counts.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+/// What the pill says besides work and the selection (pill.rs).
+#[derive(Clone, PartialEq, Eq, Default)]
 pub enum Message {
     #[default]
     Idle,
@@ -43,13 +40,6 @@ pub enum Message {
     Done {
         text: String,
         undo: bool,
-    },
-    /// An operation is running: bytes done of the total (0 of 0 before the first
-    /// report).
-    Busy {
-        text: String,
-        done: u64,
-        total: u64,
     },
     /// Delete for good or Empty Trash, asked first (the only confirmations).
     Confirm {
@@ -59,6 +49,18 @@ pub enum Message {
     Error {
         text: &'static str,
     },
+}
+
+/// The words may hold an archive's name: Debug never shows them.
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Message::Idle => "Idle",
+            Message::Done { .. } => "Done",
+            Message::Confirm { .. } => "Confirm",
+            Message::Error { .. } => "Error",
+        })
+    }
 }
 
 /// The selection copied or cut (Ctrl+C, Ctrl+X), kept by Files itself.
@@ -73,16 +75,6 @@ impl std::fmt::Debug for Clip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Clip({} paths, cut: {})", self.paths.len(), self.cut)
     }
-}
-
-/// Which menu: the toolbar's (the folder's actions and the sort), an item's, the
-/// folder background's, or a favourite's (its place after Home).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuKind {
-    Toolbar,
-    Items,
-    Background,
-    Favourite(usize),
 }
 
 /// What Ctrl+Z undoes: a file operation, or a favourite removed (put back before the
@@ -127,7 +119,7 @@ impl FilesApp {
     }
 
     /// The folder operations act in (None in Recent).
-    fn folder(&self) -> Option<PathBuf> {
+    pub(super) fn folder(&self) -> Option<PathBuf> {
         match &self.place {
             Place::Folder(d) => Some(d.clone()),
             Place::Recent => None,
@@ -156,24 +148,24 @@ impl FilesApp {
             self.rebuild();
             return;
         };
-        let (busy, _) = job.words();
-        self.message = Message::Busy {
-            text: busy,
-            done: 0,
-            total: 0,
-        };
+        self.message = Message::Idle;
         match &self.io {
             Some(io) => {
+                self.work.push_back(Work::of(&job));
                 io.job(job, roots);
-                self.busy = true;
                 self.rebuild();
             }
             None => {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs() as i64);
-                let cancel = AtomicBool::new(false);
-                let finished = io::run_job(job, &roots, now, &cancel, |_, _| {});
+                let cancel = std::sync::Arc::new(AtomicBool::new(false));
+                let finished = match job {
+                    Job::Extract { .. } | Job::Compress { .. } => {
+                        crate::archive::run(job, &cancel, &mut |_, _, _| {})
+                    }
+                    _ => io::run_job(job, &roots, now, &cancel, |_, _, _| {}),
+                };
                 self.finished(finished);
             }
         }
@@ -182,14 +174,13 @@ impl FilesApp {
     /// The operations thread's replies.
     pub(super) fn op_reply(&mut self, reply: OpReply) {
         match reply {
-            OpReply::Progress { done, total } => {
-                if let Message::Busy { text, .. } = &self.message {
-                    self.message = Message::Busy {
-                        text: text.clone(),
-                        done,
-                        total,
-                    };
-                    self.rebuild();
+            OpReply::Progress { done, total, items } => {
+                if let Some(w) = self.work.front_mut() {
+                    (w.done, w.total, w.items) = (done, total, items);
+                    let shown = w.shown;
+                    if (done > 0 && self.unlocked()) || shown {
+                        self.rebuild();
+                    }
                 }
             }
             OpReply::Finished(f) => self.finished(f),
@@ -199,9 +190,12 @@ impl FilesApp {
     /// A job finished: the message, the undo stack, the clipboard after a cut, and the
     /// folder read again with what was made selected.
     pub fn finished(&mut self, f: Finished) {
-        self.busy = false;
+        let work = self.work.pop_front();
         let undoing = matches!(f.job, Job::Undo(_));
-        let (_, past) = f.job.words();
+        let (_, mut past) = f.job.says();
+        if f.left_out > 0 {
+            past.push_str(&format!(", {} left out", items_text(f.left_out)));
+        }
         self.message = match f.error {
             Some(e) => Message::Error { text: e.text() },
             None => Message::Done {
@@ -209,6 +203,10 @@ impl FilesApp {
                 undo: f.done.is_some() && !undoing,
             },
         };
+        self.notice_end(work, f.made.first().filter(|_| f.job.is_archive()));
+        if self.archive_ended(&f) {
+            self.message = Message::Idle;
+        }
         if let (Some(done), false) = (f.done, undoing) {
             self.undo.push(Undo::Op(done));
             if self.undo.len() > UNDO_KEPT {
@@ -217,6 +215,7 @@ impl FilesApp {
         }
         self.pending_select = f.made;
         self.reload();
+        self.refresh_props(true);
     }
 
     /// Reads the place again (after an operation; no folder watching).
@@ -374,7 +373,7 @@ impl FilesApp {
     pub(super) fn drop_dest(&self, x: f64, y: f64) -> Option<(PathBuf, bool)> {
         let trash = self.trash.clone();
         let is_trash = |p: &PathBuf| Some(p) == trash.as_ref();
-        let hit = self.ui.hit(x, y).and_then(|n| self.target(n));
+        let hit = self.target_at(x, y);
         let dest = match hit {
             Some(Target::Item(i)) => {
                 let item = self.item(i)?;
@@ -384,21 +383,18 @@ impl FilesApp {
                     self.folder().filter(|_| !self.in_trash())
                 }
             }
-            Some(t @ (Target::Go(Place::Folder(_)) | Target::Crumb(_) | Target::Favourite(_))) => {
-                self.target_folder(&t)
-            }
+            Some(
+                t @ (Target::Go(Place::Folder(_))
+                | Target::Crumb(_)
+                | Target::Favourite(_)
+                | Target::Tab(_)),
+            ) => self.target_folder(&t),
             Some(_) => None,
             None => {
                 let inside = self
                     .content_node
                     .and_then(|n| self.ui.tree().get(n))
-                    .is_some_and(|n| {
-                        let r = n.rect();
-                        x >= f64::from(r.x)
-                            && y >= f64::from(r.y)
-                            && x < f64::from(r.x + r.w)
-                            && y < f64::from(r.y + r.h)
-                    });
+                    .is_some_and(|n| super::within(n.rect(), x, y));
                 if inside && !self.in_trash() {
                     self.folder()
                 } else {
@@ -471,7 +467,15 @@ impl FilesApp {
     /// A drag over the window: the answer, and the folder it would go to drawn chosen
     /// (between two favourites: the insertion marker, and a copy, so the source never
     /// takes its folders away).
-    pub fn drag_over(&mut self, x: f64, y: f64, ctl: Option<&mut Ctl>) {
+    pub fn drag_over(&mut self, x: f64, y: f64, mut ctl: Option<&mut Ctl>) {
+        // Over a tab: it opens when the drag stays there.
+        let tab = match self.target_at(x, y) {
+            Some(Target::Tab(i)) => Some(i),
+            _ => None,
+        };
+        if self.drag_over_tab(tab, ctl.as_deref_mut()) {
+            self.rebuild();
+        }
         let insert = self.drop_insert(x, y);
         if insert.is_some() {
             if let Some(ctl) = ctl {
@@ -500,7 +504,8 @@ impl FilesApp {
 
     pub fn drag_left(&mut self) {
         let marker = self.favs.insert.take().is_some();
-        if self.drop_target.take().is_some() || marker {
+        let tab = self.drag_over_tab(None, None);
+        if self.drop_target.take().is_some() || marker || tab {
             self.rebuild();
         }
     }
@@ -509,6 +514,7 @@ impl FilesApp {
     pub fn dropped(&mut self, x: f64, y: f64, action: DropAction, data: Option<Received>) {
         self.drop_target = None;
         self.favs.insert = None;
+        self.drag_over_tab(None, None);
         let paths = data
             .filter(|d| d.mime == uri::URI_LIST)
             .map(|d| uri::parse_uri_list(&d.bytes))
@@ -643,7 +649,7 @@ impl FilesApp {
 
     /// Ctrl+Z and the message row's Undo.
     pub fn undo_last(&mut self) {
-        if self.busy {
+        if !self.work.is_empty() {
             return;
         }
         match self.undo.pop() {
@@ -654,7 +660,7 @@ impl FilesApp {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty() && !self.busy
+        !self.undo.is_empty() && self.work.is_empty()
     }
 
     // ---- Rename ------------------------------------------------------------------
@@ -672,6 +678,8 @@ impl FilesApp {
             .item(i)
             .map(|it| it.entry.name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        self.rename_fresh = true;
+        self.told();
         self.focus_after = Some(Target::RenameField);
         self.rebuild();
     }
@@ -709,198 +717,12 @@ impl FilesApp {
         }
     }
 
-    // ---- The menus ---------------------------------------------------------------
-
-    /// The rows of a menu: label, action, enabled.
-    pub(super) fn menu_rows(&self, kind: MenuKind) -> Vec<(&'static str, super::MenuAction, bool)> {
-        use super::MenuAction as A;
-        let any = !self.chosen().is_empty();
-        let folder = matches!(self.place, Place::Folder(_));
-        let paste = self.clip.is_some() && folder && !self.in_trash();
-        if let MenuKind::Favourite(i) = kind {
-            let n = self.favs.shown.len();
-            let editable = !self.favs.unusable;
-            return vec![
-                ("Move up", A::FavouriteUp(i), editable && i > 0),
-                ("Move down", A::FavouriteDown(i), editable && i + 1 < n),
-                ("Remove from Favourites", A::RemoveFavourite(i), editable),
-            ];
-        }
-        if self.in_trash() {
-            return match kind {
-                MenuKind::Items => vec![
-                    ("Restore", A::Restore, any),
-                    ("Delete for good", A::DeleteForGood, any),
-                ],
-                MenuKind::Background | MenuKind::Toolbar | MenuKind::Favourite(_) => {
-                    vec![("Empty Trash", A::EmptyTrash, !self.shown.is_empty())]
-                }
-            };
-        }
-        match kind {
-            MenuKind::Items => {
-                let one_folder_or_file = self
-                    .chosen()
-                    .first()
-                    .and_then(|p| self.all.iter().find(|it| &it.path == p))
-                    .is_some_and(|it| it.entry.kind != Kind::Other);
-                let one_folder = self.chosen().len() == 1
-                    && self
-                        .chosen()
-                        .first()
-                        .and_then(|p| self.all.iter().find(|it| &it.path == p))
-                        .is_some_and(|it| it.entry.kind == Kind::Folder);
-                vec![
-                    ("Open", A::Open, one_folder_or_file),
-                    (
-                        "Open in new tab",
-                        A::OpenInTab,
-                        one_folder && self.tabs.len() < super::MAX_TABS,
-                    ),
-                    ("Cut", A::Cut, any && folder),
-                    ("Copy", A::Copy, any),
-                    ("Rename", A::Rename, any && folder),
-                    ("Move to Trash", A::Trash, any && folder),
-                    (
-                        "Add to Favourites",
-                        A::AddFavourite,
-                        self.can_add_favourites(),
-                    ),
-                ]
-            }
-            MenuKind::Background | MenuKind::Toolbar | MenuKind::Favourite(_) => vec![
-                ("New folder", A::NewFolder, folder),
-                ("Paste", A::Paste, paste),
-            ],
-        }
-    }
-
-    /// Opens a menu at `anchor` (window coordinates).
-    pub(super) fn open_menu_at(&mut self, kind: MenuKind, anchor: Rect, ctl: &mut Ctl) {
-        self.close_menu(ctl);
-        let Some(surface) = self.surface else {
-            return;
-        };
-        let mut menu = self.build_menu(kind);
-        let (w, h) = menu.ui.natural_size();
-        let w = w.clamp(super::MENU_MIN, super::MENU_MAX);
-        menu.ui
-            .set_panel(sash_ui::ui::radius(Rect::new(0, 0, w, h), 1.0));
-        let popup = ctl.create_popup(PopupSpec {
-            parent: surface,
-            anchor,
-            side: PopupSide::Below,
-            gap: super::GAP,
-            size: (w as u32, h.max(1) as u32),
-        });
-        menu.surface = popup;
-        self.menu = Some(menu);
-    }
-
-    /// Does a menu's action.
-    pub(super) fn menu_action(&mut self, action: super::MenuAction, ctl: Option<&mut Ctl>) {
-        use super::MenuAction as A;
-        match action {
-            A::Sort(by) => {
-                self.remembered.sort = by;
-                self.save_view();
-                self.resort();
-            }
-            A::Ascending(up) => {
-                self.remembered.ascending = up;
-                self.save_view();
-                self.resort();
-            }
-            A::Open => {
-                if let Some(i) = self.cursor.or_else(|| self.selected.first().copied()) {
-                    self.open(i, ctl);
-                }
-            }
-            A::OpenInTab => {
-                if let [path] = self.chosen().as_slice() {
-                    self.new_tab(Some(Place::Folder(path.clone())));
-                }
-            }
-            A::Cut => self.copy_selection(true),
-            A::Copy => self.copy_selection(false),
-            A::Paste => self.paste(ctl),
-            A::Rename => self.start_rename(),
-            A::Trash => self.trash_selection(false),
-            A::NewFolder => self.new_folder(),
-            A::Restore => self.restore_selection(),
-            A::DeleteForGood => self.trash_selection(true),
-            A::EmptyTrash => self.empty_trash(),
-            A::AddFavourite => self.add_favourites(self.chosen(), None),
-            A::FavouriteUp(i) => {
-                if let Some(i) = self.menu_favourite(i) {
-                    self.favourite_up(i);
-                }
-            }
-            A::FavouriteDown(i) => {
-                if let Some(i) = self.menu_favourite(i) {
-                    self.favourite_down(i);
-                }
-            }
-            A::RemoveFavourite(i) => {
-                if let Some(i) = self.menu_favourite(i) {
-                    self.remove_favourite(i);
-                }
-            }
-        }
-    }
-
-    /// Whether "Add to Favourites" can act: every chosen item is a folder and one at
-    /// least is not a favourite yet (never in the Trash or Recent).
-    fn can_add_favourites(&self) -> bool {
-        if self.favs.unusable || self.in_trash() {
-            return false;
-        }
-        let chosen = self.chosen();
-        !chosen.is_empty()
-            && chosen.iter().all(|p| {
-                self.all
-                    .iter()
-                    .find(|it| &it.path == p)
-                    .is_some_and(|it| it.entry.kind == Kind::Folder)
-            })
-            && chosen.iter().any(|p| !self.is_favourite(p))
-    }
-
-    /// The rows of a menu as it would open now: label and enabled (tests).
-    pub fn menu_labels(&self, kind: MenuKind) -> Vec<(&'static str, bool)> {
-        self.menu_rows(kind)
-            .into_iter()
-            .map(|(l, _, on)| (l, on))
-            .collect()
-    }
-
-    /// Does the action of the menu row `label` of a menu of `kind` (tests).
-    pub fn menu_choose(&mut self, kind: MenuKind, label: &str) {
-        if let Some((_, action, true)) =
-            self.menu_rows(kind).into_iter().find(|(l, ..)| *l == label)
-        {
-            self.menu_action(action, None);
-        }
-    }
-
     /// The paths Files holds on its clipboard, and whether they were cut (tests).
     pub fn clipboard(&self) -> Option<&Clip> {
         self.clip.as_ref()
     }
 
     /// The message row (tests).
-    /// The accessibility issues of a menu of this kind as it would open now (tests:
-    /// every row named).
-    pub fn menu_issues(&self, kind: MenuKind) -> String {
-        let menu = self.build_menu(kind);
-        let issues = menu.ui.issues();
-        if issues.is_empty() {
-            String::new()
-        } else {
-            format!("{issues:?}")
-        }
-    }
-
     pub fn message(&self) -> &Message {
         &self.message
     }

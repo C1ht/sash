@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Building the window (docs/design.md, "CALCULATOR"): the top row with the mode menu
-//! and the History button, the display, the keypads, the History pane, Convert, and
+//! Building the window (docs/design.md, "CALCULATOR"): the bar with the mode menu and
+//! the History button, the display, the keypads, the History pane, Convert, and
 //! the menus.
 
 use sash_ui::{
-    Ui,
+    Text, Ui,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
+    window_bar::{self, Bar, Built, Button, HEIGHT as BAR, Thing},
 };
 
 use super::{CalcApp, Choice, Control, Menu, MenuKind, Mode, PANE_EXTRA, Pad, glyphs::Glyph};
@@ -18,10 +19,10 @@ use crate::{
     units::Kind,
 };
 
-const TOP: i32 = 55;
+/// The History pane's head.
+const HEAD: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
-const HISTORY_GLYPH: i32 = 17;
 const CHEVRON: i32 = 15;
 const DISPLAY_PADDING: i32 = 21;
 const EXPRESSION_LINE: i32 = 21;
@@ -48,9 +49,11 @@ const PANE: i32 = 233;
 const PANE_HEAD_LEFT: i32 = 21;
 const PANE_SIDE: i32 = 13;
 const ENTRY_PADDING: i32 = 8;
+/// The entries' scroll container.
+pub(super) const ENTRIES: &str = "calculator.entries";
 const GROUP_GAP: i32 = 13;
 /// An entry's height: padding, the sum at 13 and the result at 17 (line 1.3), 2 apart.
-const ENTRY: i32 = 2 * ENTRY_PADDING + 17 + 2 + 22;
+const ENTRY: i32 = 2 * ENTRY_PADDING + 17 + 2 + 23;
 /// A group's header: 8 above, a line of 13 (1.3), 2 below.
 const GROUP_HEAD: i32 = 8 + 17 + 2;
 const CONVERT_TOP: i32 = 13;
@@ -76,7 +79,7 @@ fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
 }
 
 fn dm(size: f32, weight: u16) -> TextStyle {
-    TextStyle::new(size, weight).dm_sans()
+    TextStyle::new(size, weight)
 }
 
 fn space(w: i32, h: i32) -> Node {
@@ -105,7 +108,7 @@ enum Face {
 }
 
 impl CalcApp {
-    pub(super) fn rebuild_now(&mut self) {
+    pub(super) fn rebuild_now(&mut self) -> Built<Control> {
         let focused = self.ui.focused();
         let focused_control = focused.and_then(|f| self.control_of(f));
         self.targets.clear();
@@ -126,8 +129,8 @@ impl CalcApp {
             base,
             Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
         );
-        self.build_top(main);
-        // Under the top row the content scrolls when the window is too short for it
+        let bar = self.build_bar(main);
+        // Under the bar the content scrolls when the window is too short for it
         // (the display keeps its lines, the keys their size).
         let body = |app: &mut Self, key: &'static str| {
             app.ui.add(
@@ -143,7 +146,7 @@ impl CalcApp {
             self.build_convert(body);
         } else {
             if self.pane_alone() {
-                // No room for both: History takes the window under the top row.
+                // No room for both: History takes the window under the bar.
                 self.build_pane(main, true);
             } else {
                 let body = body(self, "calculator.keys");
@@ -161,70 +164,45 @@ impl CalcApp {
                 self.ui.refocus(node);
             }
         }
+        bar
     }
 
     fn glyph(&self, glyph: Glyph, size: i32, level: TextLevel) -> Node {
         Node::icon(glyph.source()).icon_size(size).level(level)
     }
 
-    // ---- The top row ---------------------------------------------------------------
+    // ---- The bar -------------------------------------------------------------------
 
-    fn build_top(&mut self, parent: NodeId) {
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOP))
-                .padding(insets(0, 13, 0, 13))
-                .align(Align::Center),
-        );
-        let history = self.mode != Mode::Convert;
-        if history {
-            // Balances the History button, so the menu is centred.
-            self.ui.add(row, space(BUTTON, 1));
+    /// The window's bar (docs/design.md, "WINDOW BAR"): the mode in the middle, History at
+    /// the right; it ends where the History pane starts.
+    fn build_bar(&mut self, parent: NodeId) -> Built<Control> {
+        let mut right = Vec::new();
+        if self.mode != Mode::Convert {
+            let button = Button::glyph(Glyph::History.source(), "History", Control::History);
+            right.push(Thing::Button(button.on(self.pane).keys("Ctrl+H")));
         }
-        self.ui.add(row, Node::spacer());
-        let menu = self.ui.add(
-            row,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 8, 0, 12))
-                .spacing(5)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(format!("Mode: {}", self.mode.label())),
-        );
-        self.ui.add(
-            menu,
-            Node::label(self.mode.label()).text_style(dm(13.0, 600)),
-        );
-        let chevron = self.glyph(Glyph::Chevron, CHEVRON, TextLevel::Secondary);
-        self.ui.add(menu, chevron);
-        self.targets.push((menu, Control::ModeMenu));
-        self.ui.add(row, Node::spacer());
-        if history {
-            let mut button = Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable("History")
-                .checked(self.pane);
-            if self.pane {
-                button = button
-                    .fill(Paint::Overlay(Overlay::Strong))
-                    .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0);
-            }
-            let id = self.ui.add(row, button);
-            let level = if self.pane {
-                TextLevel::Primary
-            } else {
-                TextLevel::Secondary
-            };
-            let glyph = self.glyph(Glyph::History, HISTORY_GLYPH, level);
-            self.ui.add(id, glyph);
-            self.targets.push((id, Control::History));
-        }
+        let mode = |m: Mode| (m.label().into(), Control::Mode(m));
+        let bar = Bar {
+            from: 0,
+            left: Vec::new(),
+            middle: Some(Thing::Choice(window_bar::Choice {
+                name: "Mode".into(),
+                options: Mode::ALL.into_iter().map(mode).collect(),
+                chosen: Mode::ALL.iter().position(|m| *m == self.mode),
+                open: Control::ModeMenu,
+                is_open: self.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Mode),
+                always_one: true,
+            })),
+            right,
+            menu: Control::BarMenu,
+            has_menu: false,
+            menu_open: self.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Bar),
+        };
+        let (icons, width) = (self.icons.clone(), self.main_width());
+        let mut built = window_bar::add_in(&mut self.ui, parent, &icons, &bar, self.bar, width);
+        self.targets.extend(built.controls.iter().cloned());
+        self.moved = std::mem::take(&mut built.moved);
+        built
     }
 
     // ---- The display ---------------------------------------------------------------
@@ -605,7 +583,7 @@ impl CalcApp {
             pane,
             Node::row()
                 .width(Size::Flex(1))
-                .height(Size::Fixed(TOP))
+                .height(Size::Fixed(HEAD))
                 .padding(insets(0, PANE_SIDE, 0, PANE_HEAD_LEFT))
                 .align(Align::Center),
         );
@@ -654,48 +632,46 @@ impl CalcApp {
         }
         let now = self.now();
         let offset = self.zone_at(now);
-        let room = self.size().1 - TOP - PANE_SIDE;
-        let mut used = 0;
-        let mut group: Option<When> = None;
+        let above = if alone { BAR } else { 0 };
         let n = self.history.entries.len();
-        for i in self.history_top..n {
+        self.history_top = self.history_top.min(n - 1);
+        let groups: Vec<When> = (0..n)
+            .map(|i| When::of(self.history.entries[n - 1 - i].at, now, offset))
+            .collect();
+        // The first entry's group stays over the list; the ones below come before
+        // their first entry and scroll with it.
+        self.group_head(list, groups[self.history_top]);
+        let rows = self.ui.add(
+            list,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Flex(1))
+                .align(Align::Stretch)
+                .scrolls(ENTRIES),
+        );
+        let ends = |i: usize| groups.get(i + 1).is_some_and(|g| *g != groups[i]);
+        let (built, before) = self.ui.place_rows(
+            ENTRIES,
+            (0..n).map(|i| ENTRY + if ends(i) { GROUP_GAP + GROUP_HEAD } else { 0 }),
+            n - 1,
+            self.size().1 - above - HEAD - GROUP_HEAD,
+            self.history_top,
+            std::mem::take(&mut self.history_go),
+        );
+        if before > 0 {
+            self.ui.add(rows, space(1, before));
+        }
+        for i in built {
             let entry = &self.history.entries[n - 1 - i];
-            let when = When::of(entry.at, now, offset);
-            let head = group != Some(when);
-            let need = ENTRY
-                + if head {
-                    GROUP_HEAD + if group.is_some() { GROUP_GAP } else { 0 }
-                } else {
-                    0
-                };
-            if used + need > room {
-                break;
-            }
-            used += need;
             let (sum, result) = (entry.sum.clone(), number::show(entry.result));
-            if head {
-                if group.is_some() {
-                    self.ui.add(list, space(1, GROUP_GAP));
-                }
-                let h = self.ui.add(
-                    list,
-                    Node::row().width(Size::Flex(1)).padding(insets(8, 8, 2, 8)),
-                );
-                self.ui.add(
-                    h,
-                    Node::label(when.label())
-                        .text_style(dm(13.0, 600))
-                        .level(TextLevel::Tertiary),
-                );
-                group = Some(when);
-            }
             let inner = PANE - 2 * PANE_SIDE - 2 * ENTRY_PADDING;
             let sum_text = self.fit_tail(&sum, dm(13.0, 400), inner);
             let result_text = self.fit_tail(&result, dm(17.0, 600), inner);
             let e = self.ui.add(
-                list,
+                rows,
                 Node::column()
                     .width(Size::Flex(1))
+                    .height(Size::Fixed(ENTRY))
                     .padding(Insets::all(ENTRY_PADDING))
                     .spacing(2)
                     .align(Align::End)
@@ -711,7 +687,28 @@ impl CalcApp {
             self.ui
                 .add(e, Node::label(result_text).text_style(dm(17.0, 600)));
             self.targets.push((e, Control::Entry(i)));
+            if ends(i) {
+                self.ui.add(rows, space(1, GROUP_GAP));
+                self.group_head(rows, groups[i + 1]);
+            }
         }
+    }
+
+    /// The name of a group of entries ("Today").
+    fn group_head(&mut self, list: NodeId, when: When) {
+        let h = self.ui.add(
+            list,
+            Node::row()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(GROUP_HEAD))
+                .padding(insets(8, 8, 2, 8)),
+        );
+        self.ui.add(
+            h,
+            Node::label(when.label())
+                .text_style(dm(13.0, 600))
+                .level(TextLevel::Tertiary),
+        );
     }
 
     // ---- Convert -------------------------------------------------------------------
@@ -900,6 +897,7 @@ impl CalcApp {
     pub fn build_menu(&self, kind: MenuKind) -> Menu {
         let name = match kind {
             MenuKind::Mode => "Mode",
+            MenuKind::Bar => "Menu",
             MenuKind::Kind => "Convert",
             MenuKind::Unit(0) => "From unit",
             MenuKind::Unit(_) => "To unit",
@@ -934,7 +932,7 @@ impl CalcApp {
                 );
             }
         };
-        let row_node = |label: String, on: bool| {
+        let row_node = |label: Text, on: bool| {
             Node::row()
                 .width(Size::Flex(1))
                 .height(Size::Fixed(BUTTON))
@@ -946,6 +944,15 @@ impl CalcApp {
                 .checked(on)
         };
         match kind {
+            MenuKind::Bar => {
+                for row in &self.moved {
+                    let id = ui.add(root, row_node(row.name.clone(), row.checked == Some(true)));
+                    check(&mut ui, id, row.checked == Some(true));
+                    let label = Node::label(row.name.clone()).text_style(dm(13.0, 500));
+                    ui.add(id, label.width(Size::Flex(1)));
+                    rows.push((id, Choice::Do(row.action.clone())));
+                }
+            }
             MenuKind::Mode => {
                 for m in Mode::ALL {
                     let on = m == self.mode;
@@ -1021,7 +1028,7 @@ impl CalcApp {
                 } else {
                     for (code, name) in choices {
                         let on = code == chosen;
-                        let id = ui.add(root, row_node(format!("{code}, {name}"), on));
+                        let id = ui.add(root, row_node(format!("{code}, {name}").into(), on));
                         check(&mut ui, id, on);
                         ui.add(id, Node::label(code.clone()).text_style(dm(13.0, 600)));
                         ui.add(

@@ -17,7 +17,7 @@ pub(super) const NEW_WINDOWS: Choice = Choice {
     options: &[("tiled", "Tiled"), ("floating", "Floating")],
 };
 
-pub(super) const WINDOW_SWITCHES: [Switch; 3] = [
+pub(super) const WINDOW_SWITCHES: [Switch; 4] = [
     Switch {
         key: "focus_follows_cursor",
         title: "Focus follows the pointer",
@@ -32,6 +32,12 @@ pub(super) const WINDOW_SWITCHES: [Switch; 3] = [
         key: "effects.animations",
         title: "Animations",
         detail: "Windows glide to their new place instead of jumping",
+    },
+    // Owner, 2026-12-23; the shell applies it.
+    Switch {
+        key: "session.keep_smooth",
+        title: "Keep the desktop smooth",
+        detail: "Keeps memory for Sash; very large apps may slow down. Not for Flatpak apps or background services",
     },
 ];
 

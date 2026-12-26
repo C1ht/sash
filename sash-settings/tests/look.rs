@@ -50,8 +50,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 
 fn draw(app: &mut SettingsApp) -> Vec<u8> {
     let (w, h) = WINDOW;
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
@@ -78,6 +77,7 @@ fn defaults() -> SettingsApp {
         ("accent", "teal"),
         ("effects.dim", "on"),
         ("effects.animations", "on"),
+        ("session.keep_smooth", "on"),
         ("effects.glass", "on"),
         ("glass.blur", "55"),
         ("transparency", "medium"),
@@ -96,6 +96,7 @@ fn defaults() -> SettingsApp {
         ("pointer.speed", "0"),
         ("pointer.acceleration", "on"),
         ("pointer.scroll_speed", "100"),
+        ("pointer.smooth_scrolling", "on"),
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
         ("cursor.size", "24"),
@@ -136,6 +137,10 @@ fn sample() -> SettingsApp {
 #[test]
 fn the_appearance_page() {
     let mut app = defaults();
+    app.set_bar(sash_ui::window_bar::Place {
+        buttons: Some(102),
+        focused: true,
+    });
     app.rebuild();
     let (w, h) = WINDOW;
     golden("settings-appearance-dark-x1", &draw(&mut app), w, h);
@@ -191,10 +196,12 @@ fn the_shortcut_list() {
     // Super+Shift+S (the screenshot tool without a Print key, 2026-12-19), and
     // Super+Ctrl+arrows (focus the monitor that way, multi-monitor M1), and the screen
     // reader's Super+Alt+S and its stand-in (2026-12-20), and the emoji picker's Super+.
-    // (2026-12-22), and Super+T (the dock's keyboard, 2026-12-23).
-    assert_eq!(seen.len(), 72, "{seen:?}");
+    // (2026-12-22), and Super+T (the dock's keyboard, 2026-12-23), and Super+W (the window
+    // menu, 2026-12-25).
+    assert_eq!(seen.len(), 73, "{seen:?}");
     assert!(seen.iter().any(|t| t == "Super+."), "the emoji picker");
     assert!(seen.iter().any(|t| t == "Super+T"), "the dock");
+    assert!(seen.iter().any(|t| t == "Super+W"), "the window menu");
     assert!(seen.iter().any(|t| t == "Super+Alt+S"), "the screen reader");
     assert!(
         seen.iter().any(|t| t == "Super+Ctrl+Left"),
@@ -385,6 +392,10 @@ fn the_appearance_page_in_light() {
     let mut app = defaults();
     app.values.insert("appearance".into(), "light".into());
     app.apply_settings_for_tests();
+    app.set_bar(sash_ui::window_bar::Place {
+        buttons: Some(102),
+        focused: true,
+    });
     let (w, h) = WINDOW;
     golden("settings-appearance-light-x1", &draw(&mut app), w, h);
 }
@@ -2547,6 +2558,8 @@ fn the_sidebar_order_and_values() {
     let _ = draw(&mut app);
     let order: Vec<String> = texts(&app)
         .into_iter()
+        // The bar's name first.
+        .skip(1)
         .take_while(|t| t != "About")
         .collect();
     let want = [
@@ -3046,6 +3059,44 @@ fn the_keyboard_and_mouse_sliders() {
     assert_eq!(sent[0], ("pointer.scroll_speed", "150".to_owned()));
 }
 
+/// Smooth scrolling (owner, 2026-12-26): a switch under Scroll speed that says it is for
+/// Sash's own apps, and that Animations stops it; the search finds it.
+#[test]
+fn the_smooth_scrolling_switch() {
+    use sash_ui::Key;
+    let mut app = sample();
+    app.open_for_tests(Page::Keyboard);
+    let _ = draw(&mut app);
+    let says = |app: &SettingsApp, text: &str| {
+        app.ui.semantics().iter().any(|s| {
+            s.name
+                .is_some_and(|n| matches!(n, sash_ui::Text::Own(o) if o == text))
+        })
+    };
+    let still = "In Sash's own apps. Nothing glides while Animations is off";
+    assert!(says(
+        &app,
+        "In Sash's own apps, pages glide instead of jumping"
+    ));
+    let y = |app: &SettingsApp, name| {
+        let id = named(app, name).expect(name);
+        app.ui.tree().get(id).expect(name).frame().y
+    };
+    let (speed, smooth) = (y(&app, "Scroll speed"), y(&app, "Smooth scrolling"));
+    assert!(speed < smooth && smooth < y(&app, "Scroll the way the content moves"));
+    let id = named(&app, "Smooth scrolling").expect("the switch");
+    app.ui.set_focus(Some(id));
+    app.ui.key(Key::Space, std::time::Duration::ZERO);
+    let sent = app.react().settings;
+    assert_eq!(
+        sent,
+        vec![("pointer.smooth_scrolling", "off".to_owned())],
+        "it was on"
+    );
+    app.settings_arrived_for_tests(&[("effects.animations", "off")]);
+    assert!(says(&app, still));
+}
+
 /// The Desktop and dock page (mockup 41), dark and light: the dock cards, the icon size
 /// slider (sent as it moves, the value in place, the page not built again under the
 /// drag), the switches, the launcher's key, workspaces not available; the cards and
@@ -3436,8 +3487,7 @@ fn the_online_information_sub_page() {
 
 /// Settings at a size: laid out and drawn (`draw` lays it out at WINDOW).
 fn draw_at(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
@@ -3531,8 +3581,7 @@ fn displays_at_fractional_scales() {
             .insert("monitor.DP-1.scale".into(), "1.75".into());
         app.rebuild();
         let (w, h) = WINDOW;
-        app.set_width(w);
-        View::configure(&mut app.ui, (w, h));
+        app.set_size((w, h));
         let (pw, ph) = sash_ui::app::buffer_size((w, h), f64::from(scale));
         let mut pixels = vec![0u8; (pw * ph * 4) as usize];
         let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))
@@ -3611,4 +3660,53 @@ fn a_page_the_shell_asks_for_opens_at_its_top() {
     assert_eq!((app.page, app.sub), (Page::Sound, None));
     let _ = ask(&mut app, "no-such-page");
     assert_eq!(app.page, Page::Sound);
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+fn glide_window(size: (i32, i32)) -> gliding::Window<SettingsApp> {
+    let mut app = sample();
+    app.set_surface_for_tests(gliding::SURFACE);
+    app.open_for_tests(Page::Keyboard);
+    app.set_size((size.0 as u32, size.1 as u32));
+    gliding::Window::new(app, gliding::SURFACE, size)
+}
+
+/// Smooth scrolling (owner, 2026-12-26): a page.
+#[test]
+fn a_page_glides() {
+    let make = || glide_window((900, 420));
+    gliding::glides_as_it_jumps("settings", make, (600.0, 300.0), 3);
+}
+
+/// Smooth scrolling turned off while a page glides: it is there with the next frame,
+/// and the wheel jumps from then on.
+#[test]
+fn turned_off_while_a_page_glides() {
+    let _on = gliding::Smooth::on();
+    let mut w = glide_window((900, 420));
+    w.point((600.0, 300.0));
+    w.wheel(55.0);
+    w.frame(gliding::ms(8));
+    assert!(w.app.ui.scrolling());
+    sash_ui::scroll::apply_setting("pointer.smooth_scrolling", "off");
+    w.frame(gliding::ms(4));
+    assert!(!w.app.ui.scrolling());
+    w.wheel(55.0);
+    assert!(!w.app.ui.scrolling());
+}
+
+/// Measurement only (--release --ignored --nocapture).
+#[test]
+#[ignore = "a measurement"]
+fn glide_speed() {
+    for size in gliding::SIZES {
+        for page in [Page::Keyboard, Page::Appearance, Page::Desktop] {
+            let mut w = glide_window(size);
+            w.app.open_for_tests(page);
+            let at = (f64::from(size.0) / 2.0, 300.0);
+            gliding::measure(&format!("Settings {page:?}"), &mut w, at);
+        }
+    }
 }

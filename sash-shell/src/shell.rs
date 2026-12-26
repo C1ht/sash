@@ -71,6 +71,7 @@ mod status;
 mod switcher;
 mod tray;
 mod update;
+mod window_menu;
 mod workspaces;
 
 use identify::IDENTIFY_TIMER;
@@ -111,6 +112,8 @@ const KEEP_AWAKE_TIMER: u64 = 2;
 const SYSTEM_WAKE: u64 = 3;
 /// "Show in folder" arrived (file_manager.rs).
 const FILE_MANAGER_WAKE: u64 = 44;
+/// Whether sash-wm's apps can be placed changed (system/reserve.rs).
+const RESERVE_WAKE: u64 = 53;
 /// The screen reader asked for other keys (keyboard_monitor.rs).
 const KEYBOARD_MONITOR_WAKE: u64 = 45;
 /// States and workspaces kept for windows not known yet, at most (by identifier).
@@ -137,6 +140,13 @@ const DOCK_TIMER: u64 = 16;
 /// guard), and the strip at its edge that brings it back is 1 px deep.
 const DOCK_HIDE_DELAY: Duration = Duration::from_millis(377);
 const DOCK_EDGE: u32 = 1;
+
+/// Loads the picture at a path for a size, on the wallpaper's thread.
+pub type LoadWallpaper = std::sync::Arc<
+    dyn Fn(&std::path::Path, (u32, u32)) -> Result<Vec<u8>, sash_ui::wallpaper::WallpaperError>
+        + Send
+        + Sync,
+>;
 
 /// The lock screen's glass job: what it is for (the picture's source, size, scale).
 type GlassKey = (String, u32, u32, u32);
@@ -373,6 +383,7 @@ pub struct Shell {
     /// tried again for the same file and size), and the worker decoding the newest
     /// request (never on the main loop; a newer request supersedes it).
     wallpaper_shown: Option<WallpaperKey>,
+    load_wallpaper: LoadWallpaper,
     wallpaper_job: Option<(WallpaperKey, std::sync::mpsc::Receiver<Option<Vec<u8>>>)>,
     /// Where the lock preset's picture comes from and its blur (mockup 46), and the
     /// folder's next picture (an index into its sorted pictures, in memory only: it
@@ -463,6 +474,9 @@ pub struct Shell {
     auth: auth::AuthState,
     /// The emoji picker, while it is open (emoji.rs).
     emoji: Option<emoji::Open>,
+    /// "Keep the desktop smooth" (system/reserve.rs; main.rs only) and whether it is on.
+    reserve: Option<crate::system::reserve::Reserve>,
+    kept_smooth: Option<bool>,
     /// The keyring's dialog (keyring.rs).
     keyring: keyring::KeyringState,
     /// The prompt's surface size, once configured.
@@ -677,6 +691,12 @@ impl Shell {
         self
     }
 
+    /// Another way to load the wallpaper than from its file at once (tests: a slow one).
+    pub fn with_wallpaper_loader(mut self, load: LoadWallpaper) -> Self {
+        self.load_wallpaper = load;
+        self
+    }
+
     /// The machine's volume (main.rs: wpctl when it is there).
     pub fn with_audio(mut self, backend: Option<Box<dyn Backend>>) -> Self {
         self.audio_backend = backend;
@@ -698,6 +718,12 @@ impl Shell {
     /// The machine's panel brightness (main.rs: logind, when there is a backlight).
     pub fn with_brightness(mut self, backend: Option<Box<dyn Brightness>>) -> Self {
         self.brightness_backend = backend;
+        self
+    }
+
+    /// "Keep the desktop smooth" (main.rs only: the user's systemd).
+    pub fn with_reserve(mut self, reserve: Option<crate::system::reserve::Reserve>) -> Self {
+        self.reserve = reserve;
         self
     }
 
@@ -761,6 +787,9 @@ impl Shell {
         if installed("sash-calendar") {
             apps.add_calendar();
         }
+        if installed("sash-terminal") {
+            apps.add_terminal();
+        }
         if let Some(ids) = state_dir
             .as_deref()
             .and_then(|d| pins::load(&d.join(pins::FILE)))
@@ -810,6 +839,8 @@ impl Shell {
             to_sound: Vec::new(),
             auth: auth::AuthState::default(),
             emoji: None,
+            reserve: None,
+            kept_smooth: None,
             keyring: keyring::KeyringState::default(),
             auth_size: None,
             lock: lock::LockState::default(),
@@ -885,6 +916,7 @@ impl Shell {
             wallpaper_path: String::new(),
             wallpaper_pixels: None,
             wallpaper_shown: None,
+            load_wallpaper: std::sync::Arc::new(sash_ui::wallpaper::load),
             wallpaper_job: None,
             lock_picture: LockPicture::default(),
             folder_turn: 0,
@@ -1132,6 +1164,10 @@ impl Shell {
         self.start_tray(ctl);
         self.start_polkit(ctl);
         self.start_keyring(ctl);
+        if let Some(reserve) = &self.reserve {
+            let waker = ctl.waker();
+            reserve.set_wake(move || waker.wake(RESERVE_WAKE));
+        }
         self.start_portal(ctl);
         self.start_file_manager(ctl);
         self.start_keyboard_monitor(ctl);
@@ -1489,6 +1525,7 @@ impl Shell {
         for action in actions {
             match action {
                 Action::Activate(identifier) => ctl.activate(&identifier),
+                Action::Window(identifier, what) => self.window_act(&identifier, what, ctl),
                 Action::Launch(index) => {
                     self.start_app(index, ctl);
                     if matches!(owner, Owner::LauncherApp(_)) {
@@ -1733,17 +1770,28 @@ impl Shell {
         let theme = crate::login_look::theme_of(Some(get("appearance")), Some(get("accent")));
         // Other apps hear it through the portal (the same values).
         if let Some(portal) = &self.portal {
-            portal.set(crate::portal::Appearance::from_settings(
-                get("appearance"),
-                get("accent"),
-                get("font.size"),
-            ));
+            portal.set(
+                crate::portal::Appearance::from_settings(
+                    get("appearance"),
+                    get("accent"),
+                    get("font.size"),
+                )
+                .with_icons(get("icon_theme"), &self.loader.borrow().roots()),
+            );
             // What apps may use through the portals (the privacy keys).
             portal.set_lockdown(crate::portal::Lockdown::from_settings(
                 get("privacy.location"),
                 get("privacy.camera"),
                 get("privacy.microphone"),
             ));
+        }
+        // "Keep the desktop smooth" (owner, 2026-12-23): a change only, on a thread.
+        if let Some(reserve) = &self.reserve {
+            let on = get("session.keep_smooth") == "on";
+            if self.kept_smooth != Some(on) {
+                self.kept_smooth = Some(on);
+                reserve.switch(on);
+            }
         }
         // Media covers from the internet (owner, 2026-12-16): only once read "on".
         if let Some(media) = &self.lock.media {
@@ -2306,10 +2354,11 @@ impl Shell {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = ctl.waker();
         let (path, px) = key.clone();
+        let load = self.load_wallpaper.clone();
         let spawned = std::thread::Builder::new()
             .name("wallpaper".into())
             .spawn(move || {
-                let decoded = match sash_ui::wallpaper::load(std::path::Path::new(&path), px) {
+                let decoded = match load(std::path::Path::new(&path), px) {
                     Ok(pixels) => Some(pixels),
                     Err(err) => {
                         eprintln!(
@@ -3058,6 +3107,8 @@ impl Shell {
                 self.open_calculator(ctl);
             } else if self.apps.calendar_app == Some(index) {
                 self.open_calendar(ctl);
+            } else if self.apps.terminal == Some(index) {
+                self.open_terminal(ctl);
             } else {
                 self.open_files(ctl);
             }
@@ -3230,6 +3281,23 @@ impl Shell {
         }
     }
 
+    /// Brings the Terminal's window forward, or asks sash-wm to start it.
+    fn open_terminal(&mut self, ctl: &mut Ctl) {
+        let open = self
+            .windows
+            .values()
+            .filter(|w| {
+                self.apps.terminal.is_some()
+                    && self.apps.for_app_id(&w.app_id) == self.apps.terminal
+            })
+            .max_by_key(|w| w.focused_at)
+            .map(|w| w.identifier.clone());
+        match open {
+            Some(identifier) => ctl.activate(&identifier),
+            None => ctl.start_new(OwnApp::Terminal),
+        }
+    }
+
     /// Brings the Text Editor's window forward, or asks sash-wm to start it.
     fn open_text_editor(&mut self, ctl: &mut Ctl) {
         let open = self
@@ -3290,6 +3358,8 @@ impl Shell {
             OwnApp::Calculator
         } else if is(a.calendar_app) {
             OwnApp::Calendar
+        } else if is(a.terminal) {
+            OwnApp::Terminal
         } else {
             return None;
         })
@@ -3924,6 +3994,8 @@ impl Shell {
     /// Every event the App trait's `event` gets.
     fn handle_event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
+            // No surface of the shell takes its keys raw.
+            Event::Key { .. } | Event::ButtonReleased { .. } => {}
             Event::Configured { surface, size } => {
                 if self.arrival_configured(surface, size, ctl) {
                     // The login screen's last picture.
@@ -4351,6 +4423,11 @@ impl Shell {
                         self.lock_follow_active(ctl);
                     }
                     ShellEvent::LockAsked => self.lock_now(ctl),
+                    ShellEvent::AppStarted(pidfd) => {
+                        if let Some(reserve) = &self.reserve {
+                            reserve.place(pidfd);
+                        }
+                    }
                     ShellEvent::ScreenReaderProcess(pidfd) => {
                         if let Some(m) = &self.keyboard_monitor {
                             m.reader_started(pidfd);
@@ -4489,6 +4566,7 @@ impl Shell {
                     }
                     ShellEvent::WindowClosed { window } => {
                         self.windows.remove(&window);
+                        self.window_menu_gone(ctl);
                         self.sync_peek(ctl);
                         self.log_out_progress(ctl);
                         self.refresh_note_hold(ctl);
@@ -4524,6 +4602,12 @@ impl Shell {
                     }
                     ShellEvent::EmojiHide => self.emoji_hide(ctl),
                     ShellEvent::FocusDock { display } => self.focus_dock(display, ctl),
+                    ShellEvent::WindowMenu {
+                        identifier,
+                        display,
+                        at,
+                        state,
+                    } => self.window_menu(&identifier, display, at, state, ctl),
                     ShellEvent::EmojiKey(input, modifiers) => {
                         self.emoji_input(input, modifiers, ctl)
                     }
@@ -4781,6 +4865,11 @@ impl Shell {
                 }
                 if tag == crate::polkit::POLKIT_WAKE {
                     self.polkit_arrived(ctl);
+                }
+                if tag == RESERVE_WAKE
+                    && let Some(reserve) = &self.reserve
+                {
+                    ctl.place_apps(reserve.ready() as u32);
                 }
                 if tag == crate::keyring::KEYRING_WAKE {
                     self.show_keyring(ctl);

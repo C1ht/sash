@@ -11,7 +11,7 @@ A Wayland desktop environment in Rust, targeting Debian 13 (trixie). Crates:
 |---|---|
 | sash-wm | the compositor (Smithay 0.7.0): tiling and floating, decorations, DRM/KMS |
 | sash-ui | the first-party toolkit: CPU drawing into wl_shm, widgets, an app runtime |
-| sash-text | shaping, glyph cache, rasterisation (Manrope bundled) |
+| sash-text | shaping, glyph cache, rasterisation (DM Sans and JetBrains Mono bundled) |
 | sash-theme | the colour tokens of docs/design.md, dark and light |
 | sash-shell | the dock, the launcher and the wallpaper (one process) |
 | sash-settings | the Settings app |

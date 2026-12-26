@@ -114,6 +114,7 @@ fn other_pages_other_clients_and_a_locked_session_are_refused() {
         Role::SystemMonitor,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

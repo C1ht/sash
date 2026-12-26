@@ -76,6 +76,22 @@ pub mod blur {
     wayland_scanner::generate_client_code!("../protocols/sash-blur-v1.xml");
 }
 
+/// sash_window_bar_v1: an app's own things in its window's bar (`crate::window_bar`).
+pub mod window_bar {
+    use smithay_client_toolkit::reexports::client as wayland_client;
+    use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+    use smithay_client_toolkit::reexports::client::protocol::*;
+
+    pub mod __interfaces {
+        use smithay_client_toolkit::reexports::client::backend as wayland_backend;
+        use smithay_client_toolkit::reexports::client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-window-bar-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-window-bar-v1.xml");
+}
+
 /// sash_gallery_v1: opening pictures in Gallery (CLAUDE.md, "Gallery").
 pub mod gallery {
     use smithay_client_toolkit::reexports::client as wayland_client;

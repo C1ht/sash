@@ -78,7 +78,7 @@ pub fn load(path: &Path) -> Vec<Recent> {
     if meta.len() > MAX_FILE {
         return Vec::new();
     }
-    std::fs::read_to_string(path)
+    sash_ui::plain::read_text(path, MAX_FILE)
         .map(|t| parse(&t))
         .unwrap_or_default()
 }
@@ -128,9 +128,10 @@ pub fn read_kept(path: &Path, most: u64) -> Kept {
     if meta.len() > most {
         return Kept::Broken;
     }
-    match std::fs::read(path).map(String::from_utf8) {
+    match sash_ui::plain::read(path, most).map(String::from_utf8) {
         Ok(Ok(text)) => Kept::Text(text),
         Ok(Err(_)) => Kept::Broken,
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Kept::Broken,
         Err(_) => Kept::Unread,
     }
 }

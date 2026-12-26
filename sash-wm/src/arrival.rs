@@ -79,7 +79,10 @@ impl Rise {
             return Some(Duration::ZERO);
         };
         let Some((risen, last)) = self.rising.as_mut() else {
-            if ready || now.saturating_duration_since(shown) >= STAND {
+            let stood = now.saturating_duration_since(shown);
+            if ready || stood >= STAND {
+                let stood_ms = stood.as_millis() as u64;
+                tracing::info!(stood_ms, ready, "the login screen's picture rises");
                 self.rising = Some((Duration::ZERO, now));
             }
             return Some(Duration::ZERO);
@@ -140,6 +143,12 @@ impl Arrival {
         self.rise.is_some()
     }
 
+    /// Whether it stands or rises at `now`: what would hold a frame up waits. Never for
+    /// longer than it may be there, whether or not frames come.
+    pub fn is_moving(&self, now: Instant) -> bool {
+        self.rise.as_ref().is_some_and(|rise| !rise.over(now))
+    }
+
     /// `monitor`'s picture, if it was kept.
     pub fn has(&self, monitor: MonitorId) -> bool {
         self.pictures.iter().any(|(m, ..)| *m == monitor)
@@ -157,7 +166,9 @@ impl Arrival {
         let everywhere = self.pictures.iter().all(|(.., shown)| *shown);
         let risen = self.rise.as_mut()?.risen(now, desktop_drawn && everywhere);
         if risen.is_none() {
-            self.rise = None;
+            let shown = self.rise.take().and_then(|rise| rise.shown);
+            let shown_ms = shown.map(|s| now.saturating_duration_since(s).as_millis() as u64);
+            tracing::info!(shown_ms, "the login screen's picture is gone");
             self.pictures.clear();
         }
         risen
@@ -188,7 +199,7 @@ impl Sash {
         if std::mem::take(&mut arrival.open) {
             tracing::info!(
                 displays = arrival.pictures.len(),
-                "the login screen's picture leaves"
+                "the login screen's picture shows"
             );
             self.close_arrival_surfaces();
         }

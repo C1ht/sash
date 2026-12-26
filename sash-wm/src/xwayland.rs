@@ -498,6 +498,16 @@ impl Sash {
                 }
             }
             None => {
+                // While an old instance is still here the number is its own.
+                if self.xwayland.source.is_none() {
+                    let number = crate::xwayland_display::free_number(self.xwayland.display);
+                    if number.is_none() {
+                        tracing::warn!("no X display number is free");
+                        self.xwayland_failed();
+                        return;
+                    }
+                    self.xwayland.display = number;
+                }
                 envs.push(("PATH".into(), "/usr/bin".into()));
                 None
             }
@@ -912,13 +922,13 @@ impl Sash {
         let (forced, parent, limits) = self.x11_classify(&x11);
         // Decorations: ours unless the app turned them off (_MOTIF_WM_HINTS).
         let server_side = !x11.is_decorated();
-        self.windows.set_server_side(id, server_side, false);
+        self.windows.set_server_side(id, server_side);
         let new = NewWindow {
             forced,
             parent,
             limits,
             server_side,
-            integrated: false,
+            row: false,
             pointer: self.placement_pointer(),
         };
         record_context!(self, "open X11 window");

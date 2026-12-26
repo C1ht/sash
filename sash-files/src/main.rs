@@ -19,6 +19,9 @@ fn main() {
         }
         return;
     }
+    // Apps opened from here get groups of their own, if this one has (scope.rs).
+    sash_ui::scope::place_apps_if_placed(sash_ui::scope::Systemd::system);
+    sash_files::archive::quiet();
     let at = first.map(std::path::PathBuf::from);
     let result =
         Runtime::connect_env(app::system_at(at), |a, ctl| a.start(ctl)).and_then(Runtime::run);
@@ -26,4 +29,5 @@ fn main() {
         eprintln!("sash-files: {err}");
         std::process::exit(1);
     }
+    sash_files::notices::wait_for_button();
 }

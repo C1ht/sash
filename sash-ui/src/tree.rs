@@ -254,6 +254,8 @@ pub struct Label {
     /// Drawn at the end (right) of its slot when it fits, else cut at the slot's width
     /// like any label (an info pane's values).
     pub end: bool,
+    /// Its slot is as wide as the same text with the widest figures ([`Node::steady`]).
+    pub steady: bool,
 }
 
 /// The interface font size the type ramp is drawn for (docs/design.md: 13).
@@ -277,21 +279,11 @@ pub fn font_size() -> u32 {
     FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-static DM_SANS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Draws this whole process in DM Sans where a style says Manrope (an app whose design
-/// is in DM Sans: Software), the shared controls, menus and fields too.
-pub fn use_dm_sans() {
-    DM_SANS.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
 /// A step of the type ramp (docs/design.md: 13, 17, 21, 34; weights 400, 500, 600).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
     pub size: f32,
     pub weight: u16,
-    /// Manrope everywhere but the lock screen (DM Sans).
-    pub family: sash_text::Family,
     /// Letter spacing in logical pixels (the lock screen's clock).
     pub tracking: f32,
     /// Slanted (sash-text's synthetic italic: a notification body's `<i>`).
@@ -301,23 +293,14 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
-    /// Manrope at `size` and `weight`.
+    /// `size` and `weight`, in the interface typeface (DM Sans).
     pub const fn new(size: f32, weight: u16) -> Self {
         Self {
             size,
             weight,
-            family: sash_text::Family::Manrope,
             tracking: 0.0,
             italic: false,
             underline: false,
-        }
-    }
-
-    /// The same step in DM Sans (the lock screen).
-    pub const fn dm_sans(self) -> Self {
-        Self {
-            family: sash_text::Family::DmSans,
-            ..self
         }
     }
 
@@ -370,20 +353,11 @@ impl TextStyle {
     /// The style as drawn: the ramp scaled by the interface font size
     /// ([`set_font_size`]; 13 draws the ramp as it is).
     pub fn text(self) -> sash_text::Style {
-        self.text_in(false)
-    }
-
-    /// As drawn on a surface that is all in DM Sans (or not).
-    pub(crate) fn text_in(self, dm_sans: bool) -> sash_text::Style {
         let ratio = font_size() as f32 / BASE_FONT_SIZE as f32;
         sash_text::Style {
             size: self.size * ratio,
             weight: self.weight,
-            family: if dm_sans || DM_SANS.load(std::sync::atomic::Ordering::Relaxed) {
-                sash_text::Family::DmSans
-            } else {
-                self.family
-            },
+            family: sash_text::Family::default(),
             tracking: self.tracking * ratio,
             slant: self.italic,
         }
@@ -722,6 +696,8 @@ pub enum AccessRole {
     MenuItemRadio,
     Dialog,
     SearchField,
+    /// One of a window's tabs (`Access::selected`: the open one).
+    Tab,
 }
 
 /// A widget's accessibility details beyond its kind, name and states (`Node::access`).
@@ -760,6 +736,10 @@ pub struct Node {
     /// The area its drawing is confined to (logical pixels): set only below a scroll
     /// container or where an ancestor did not fit in its parent; None draws as before.
     pub(crate) clip: Option<Rect>,
+    /// The scroll container it scrolls in, and the part of `clip` that moves with the
+    /// content (a parent in there it did not fit in): what a glide is drawn with.
+    pub(crate) port: Option<NodeId>,
+    pub(crate) port_clip: Option<Rect>,
     /// Placed at this offset from its stack parent's inner corner, at its own size,
     /// above the parent's other children and taking no room in it (a menu under its
     /// control: `Node::at`).
@@ -806,6 +786,8 @@ impl Node {
             rect: Rect::default(),
             frame: Rect::default(),
             clip: None,
+            port: None,
+            port_clip: None,
             at: None,
             access: None,
         }
@@ -854,6 +836,7 @@ impl Node {
                 level: TextLevel::Primary,
                 style: TextStyle::SMALL,
                 end: false,
+                steady: false,
             }),
             Size::Content,
             Size::Content,
@@ -1152,6 +1135,16 @@ impl Node {
     pub fn text_end(mut self) -> Self {
         if let Kind::Label(l) = &mut self.kind {
             l.end = true;
+        }
+        self
+    }
+
+    /// A label whose figures change while it shows (a time played, a load): it takes the
+    /// width its text has with the widest figures, so what is beside it stays where it
+    /// is until the text gets longer. DM Sans has no tabular figures.
+    pub fn steady(mut self) -> Self {
+        if let Kind::Label(l) = &mut self.kind {
+            l.steady = true;
         }
         self
     }
@@ -1556,6 +1549,8 @@ pub struct Tree {
     pub(crate) scrolls: std::collections::HashMap<&'static str, i32>,
     /// How far each scroll container laid out can scroll (logical pixels).
     pub(crate) scroll_max: std::collections::HashMap<&'static str, i32>,
+    /// The scroll containers that are lists building only the rows that show.
+    pub(crate) rows: std::collections::HashMap<&'static str, crate::scroll::Rows>,
 }
 
 impl Tree {
@@ -1568,6 +1563,7 @@ impl Tree {
             free: Vec::new(),
             scrolls: std::collections::HashMap::new(),
             scroll_max: std::collections::HashMap::new(),
+            rows: std::collections::HashMap::new(),
         }
     }
 

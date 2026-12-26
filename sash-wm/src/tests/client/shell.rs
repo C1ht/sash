@@ -57,6 +57,8 @@ pub struct ShellEvents {
     /// sash_shell_v1.lock events received.
     /// The displays whose dock was to take the keyboard (mod+T).
     pub dock_asked: Vec<u32>,
+    /// The window menus asked for: window, display, place, state bits.
+    pub window_menus: Vec<(String, u32, (i32, i32), u32)>,
     pub lock_asked: u32,
     /// sash_shell_v1.sleep events received (version 12).
     pub sleep_asked: u32,
@@ -64,6 +66,8 @@ pub struct ShellEvents {
     pub media_keys: Vec<sash_shell_v1::MediaKey>,
     /// screen_reader_process events (version 23): the pidfds, newest last.
     pub reader_pidfds: Vec<std::os::fd::OwnedFd>,
+    /// app_started events (version 28).
+    pub apps_started: Vec<std::os::fd::OwnedFd>,
     /// screen_reader_ended events (version 23).
     pub reader_ended: u32,
     /// screen_reader_key events (version 23), in order: (released, state, keysym,
@@ -276,6 +280,22 @@ impl Dispatch<SashShellV1, ()> for Events {
                 events.shell.launcher_toggles.push(serial);
             }
             sash_shell_v1::Event::FocusDock { display } => events.shell.dock_asked.push(display),
+            sash_shell_v1::Event::WindowMenu {
+                identifier,
+                display,
+                x,
+                y,
+                state,
+            } => {
+                let bits = match state {
+                    wayland_client::WEnum::Value(s) => s.bits(),
+                    wayland_client::WEnum::Unknown(u) => u,
+                };
+                events
+                    .shell
+                    .window_menus
+                    .push((identifier, display, (x, y), bits));
+            }
             sash_shell_v1::Event::Lock => events.shell.lock_asked += 1,
             sash_shell_v1::Event::CaptureSessions { count } => {
                 events.shell.capture_counts.push(count)
@@ -284,6 +304,7 @@ impl Dispatch<SashShellV1, ()> for Events {
             sash_shell_v1::Event::ScreenReaderProcess { pidfd } => {
                 events.shell.reader_pidfds.push(pidfd)
             }
+            sash_shell_v1::Event::AppStarted { pidfd } => events.shell.apps_started.push(pidfd),
             sash_shell_v1::Event::ScreenReaderEnded => events.shell.reader_ended += 1,
             sash_shell_v1::Event::ScreenReaderKey {
                 released,
@@ -776,5 +797,70 @@ impl Dispatch<SashShellOutputV1, ()> for Events {
                 }
             }
         }
+    }
+}
+
+// sash_window_bar_v1, as an app of Sash's own uses it.
+
+use crate::tests::sash_client::window_bar::{
+    sash_window_bar_v1::{self, SashWindowBarV1},
+    sash_window_row_v1::{self, SashWindowRowV1},
+};
+
+#[derive(Default)]
+pub struct WindowBarEvents {
+    pub object: Option<SashWindowBarV1>,
+    /// The widths of the buttons told, by row object.
+    pub told: HashMap<u32, Vec<i32>>,
+}
+
+impl TestClient {
+    /// Fills a window's bar.
+    pub fn window_row(&mut self, surface: &WlSurface) -> SashWindowRowV1 {
+        let qh = self.qh();
+        self.events
+            .window_bar
+            .object
+            .as_ref()
+            .expect("sash_window_bar_v1")
+            .get_row(surface, &qh, ())
+    }
+
+    /// Where the app's things are.
+    pub fn row_items(&mut self, row: &SashWindowRowV1, items: &[[i32; 4]]) {
+        let bytes = items
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        row.set_items(bytes);
+        self.roundtrip();
+    }
+}
+
+impl Dispatch<SashWindowBarV1, ()> for Events {
+    fn event(
+        _: &mut Self,
+        _: &SashWindowBarV1,
+        _: sash_window_bar_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<SashWindowRowV1, ()> for Events {
+    fn event(
+        events: &mut Self,
+        row: &SashWindowRowV1,
+        event: sash_window_row_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let sash_window_row_v1::Event::Buttons { width } = event;
+        let told = &mut events.window_bar.told;
+        told.entry(row.id().protocol_id()).or_default().push(width);
     }
 }

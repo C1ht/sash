@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Golden images, with their own runner (harness = false): Manrope-only strings run
+//! Golden images, with their own runner (harness = false): DM Sans-only strings run
 //! everywhere; the fallback ones (CJK, emoji) need the Noto fonts and run in the
 //! debian:trixie container (tools/text-goldens.sh). A case whose fonts are missing is
 //! SKIPPED: the runner lists every skipped case with its reason and counts it apart

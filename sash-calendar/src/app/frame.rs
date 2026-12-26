@@ -1,153 +1,148 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The toolbar, the sidebar (a small month, the calendars) and a page's heading.
+//! The bar, the sidebar (a small month, the calendars) and a page's heading.
 
 use std::rc::Rc;
 
 use sash_ui::{
     AccessRole, Node, NodeId, Size, Symbol, TextLevel, TextStyle,
-    controls::{Tone, add_segmented},
+    controls::Tone,
     theme::{Overlay, TextLevel as Level},
     tree::{Align, Paint},
+    window_bar::{self, Bar, Built, Button, Choice, Entry, Field, Row, Thing},
 };
 
 use super::{
-    CalendarApp, ListOf, SIDE, SIDEBAR, TOOLBAR, Target, View, client, insets,
+    BarMenu, CalendarApp, ListOf, SIDE, SIDEBAR, Target, View, What, client, insets,
     parts::{CONTROL, GLYPH, RADIUS, ROW_GLYPH, gap},
 };
 use crate::date::Date;
 
+/// The search field in the bar; in the middle where it is not there all the time.
 const SEARCH_WIDTH: i32 = 190;
-/// The window's width under which the search is only its glyph, New event only its
-/// plus, and the views a list.
-const SEARCH_ICON: i32 = 760;
-const NEW_ICON: i32 = 560;
-const VIEWS_LIST: i32 = 500;
+const SEARCH_MIDDLE: i32 = 233;
 /// A day of the small month and of the day picker.
 pub(super) const CELL: i32 = 29;
 const HEADING: i32 = 76;
 
+fn new_event() -> Button<Target> {
+    Button::both(Symbol::Plus, "New event", Target::New).keys("Ctrl+N")
+}
+
 impl CalendarApp {
-    /// Whether the toolbar has the search field all the time.
-    pub(super) fn search_docked(&self) -> bool {
-        self.size.0 >= SEARCH_ICON
+    /// Calendar's things in the window's bar (designs 63 and 67): the sidebar while it is not
+    /// beside the page, a new event; the views; the search and the menu.
+    pub(super) fn build_bar(&mut self, main: NodeId) -> Built<Target> {
+        let first = self.store.calendars.is_empty();
+        let mut left = Vec::new();
+        if !self.sidebar.docked() {
+            let b = window_bar::sidebar_button(&self.sidebar, Target::Sidebar);
+            left.push(Thing::Button(b));
+        }
+        left.push(Thing::Button(new_event()));
+        let field = |text: &str, width| {
+            let (typed, open) = (Target::Search, Target::OpenSearch);
+            Thing::Field(Field::search("Search", text, width, typed, open).disabled(first))
+        };
+        let mut bar = Bar {
+            from: 0,
+            left,
+            middle: Some(Thing::Choice(self.views())),
+            right: vec![field(&self.search, SEARCH_WIDTH)],
+            menu: Target::Menu,
+            has_menu: true,
+            menu_open: self.is_open(BarMenu::App),
+        };
+        let loader = self.loader.clone();
+        let mut built = window_bar::add(&mut self.ui, main, &loader, &bar, self.bar);
+        self.search_docked = !built.fields.is_empty();
+        if !self.search_docked && self.view == View::Search && !first {
+            // No room for it at the right: it takes the views' place while it is used.
+            bar.middle = Some(field(&self.search, SEARCH_MIDDLE));
+            let close = Button::glyph(Symbol::Search, "Close search", Target::OpenSearch);
+            bar.right = vec![Thing::Button(close.on(true).keys("Esc"))];
+            // New event is in the menu too.
+            bar.left.pop();
+            self.ui.remove(built.row);
+            built = window_bar::add(&mut self.ui, main, &loader, &bar, self.bar);
+        }
+        self.targets.append(&mut built.controls.clone());
+        self.fields.append(&mut built.fields);
+        self.moved = std::mem::take(&mut built.moved);
+        built
     }
 
-    pub(super) fn build_toolbar(&mut self, main: NodeId) {
-        let (w, first) = (self.size.0, self.store.calendars.is_empty());
-        let bar = self.ui.add(
-            main,
-            Node::stack()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .align(Align::Start),
-        );
-        // The views in the middle of the window, whatever is beside them.
-        let sides = self.ui.add(
-            bar,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        let icon = self.symbol(Symbol::Sidebar);
-        let shown = self.sidebar.shown();
-        let toggle = self.add(
-            sides,
-            Target::Sidebar,
-            Node::stack()
-                .width(Size::Fixed(CONTROL))
-                .height(Size::Fixed(CONTROL))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if shown {
-                    Overlay::Pressed
-                } else {
-                    Overlay::Hover
-                }))
-                .pressable(self.sidebar.button_name())
-                .checked(shown),
-        );
-        self.ui.add(toggle, Node::icon(icon).icon_size(ROW_GLYPH));
+    fn is_open(&self, which: BarMenu) -> bool {
+        let is = |o: &super::Over| matches!(o.what, What::BarMenu(w) if w == which);
+        self.over.iter().any(is)
+    }
 
-        let mut new = Node::row()
-            .height(Size::Fixed(CONTROL))
-            .padding(insets(0, 13, 0, 11))
-            .spacing(8)
-            .align(Align::Center)
-            .fill(Paint::Accent)
-            .radius(RADIUS)
-            .pressable("New event");
-        if w < NEW_ICON {
-            new = new.width(Size::Fixed(CONTROL)).padding(insets(0, 9, 0, 9));
+    fn views(&self) -> Choice<Target> {
+        Choice {
+            name: "View".into(),
+            options: View::SHOWN
+                .iter()
+                .map(|v| (v.name().into(), Target::View(*v)))
+                .collect(),
+            chosen: View::SHOWN.iter().position(|v| *v == self.view),
+            open: Target::List(ListOf::Views),
+            is_open: self.is_open(BarMenu::Views),
+            always_one: false,
         }
-        let new = self.add(sides, Target::New, new);
-        let plus = self.symbol(Symbol::Plus);
-        self.ui.add(
-            new,
-            Node::icon(plus).icon_size(GLYPH).level(Level::OnAccent),
-        );
-        if w >= NEW_ICON {
-            self.text(new, "New event", TextStyle::HEADER, TextLevel::OnAccent);
-        }
-        self.ui.add(sides, Node::spacer().height(Size::Fixed(1)));
+    }
 
-        // Alone in a narrow window the field has the views' room.
-        let searching = self.view == View::Search && !first;
-        if !self.search_docked() && searching {
-            let text = self.search.clone();
-            let icon = self.symbol(Symbol::Search);
-            self.add_field(
-                sides,
-                Target::Search,
-                Node::text_field("Search", Some(icon))
-                    .small()
-                    .width(Size::Fixed((w - 190).min(300)))
-                    .access_role(AccessRole::SearchField),
-                &text,
-            );
-            return;
+    /// The rows of a menu under the bar.
+    pub(super) fn bar_menu(&self, which: BarMenu) -> Vec<Entry<Target>> {
+        if which == BarMenu::Views {
+            return self.views().rows();
         }
-        if w < VIEWS_LIST {
-            let shown = View::SHOWN.contains(&self.view);
-            let value = if shown || self.view == View::Year {
-                self.view.name()
-            } else {
-                "View"
-            };
-            self.dropdown(sides, Target::List(ListOf::Views), "View", value, None, 110);
+        let row = |name, symbol, action| Row::new(name, action).glyph(symbol);
+        let mut own = vec![
+            Entry::Row(row("New event", Symbol::Plus, Target::New).keys("Ctrl+N")),
+            Entry::Row(row("Add a calendar", Symbol::Calendar, Target::AddCalendar)),
+            Entry::Divider,
+        ];
+        if !self.store.calendars.is_empty() {
+            own.push(Entry::Row(row(
+                "Your calendars",
+                Symbol::List,
+                Target::Calendars,
+            )));
         }
-        if self.search_docked() {
-            let text = self.search.clone();
-            let icon = self.symbol(Symbol::Search);
-            self.add_field(
-                sides,
-                Target::Search,
-                Node::text_field("Search", Some(icon))
-                    .small()
-                    .width(Size::Fixed(SEARCH_WIDTH))
-                    .disabled(first)
-                    .access_role(AccessRole::SearchField),
-                &text,
-            );
-        } else {
-            self.bare_square(sides, Target::OpenSearch, Symbol::Search, "Search", CONTROL);
+        if self.store.calendars.iter().any(|c| c.link().is_some()) {
+            own.push(Entry::Row(row(
+                "Sync now",
+                Symbol::Restart,
+                Target::SyncNow,
+            )));
         }
-        if w >= VIEWS_LIST {
-            // Placed by its own width in the middle.
-            let holder = self.ui.add(bar, Node::row().at(0, (TOOLBAR - CONTROL) / 2));
-            let names: Vec<_> = View::SHOWN.iter().map(|v| v.name().into()).collect();
-            let chosen = View::SHOWN.iter().position(|v| *v == self.view);
-            let nodes = add_segmented(&mut self.ui, holder, "View", &names, chosen);
-            for (n, v) in nodes.into_iter().zip(View::SHOWN) {
-                self.targets.push((n, Target::View(v)));
-            }
-            let (width, _) = self.ui.natural_size_of(holder);
-            self.ui
-                .set_at(holder, (w - width) / 2, (TOOLBAR - CONTROL) / 2);
-        }
+        own.extend(window_bar::sidebar_entries(&self.sidebar, Target::Sidebar));
+        window_bar::entries(&self.moved, own)
+    }
+
+    pub(super) fn build_bar_menu(
+        &mut self,
+        layer: NodeId,
+        which: BarMenu,
+        anchor: Option<sash_ui::Rect>,
+    ) {
+        let entries = self.bar_menu(which);
+        let (centred, name) = match which {
+            BarMenu::App => (false, "Menu"),
+            BarMenu::Views => (true, "View"),
+        };
+        let loader = self.loader.clone();
+        let anchor = anchor.unwrap_or_default();
+        let (_, mut rows) = window_bar::add_menu(
+            &mut self.ui,
+            layer,
+            anchor,
+            centred,
+            name,
+            &entries,
+            &loader,
+        );
+        self.targets.append(&mut rows);
     }
 
     pub(super) fn build_sidebar(&mut self, parent: NodeId) {

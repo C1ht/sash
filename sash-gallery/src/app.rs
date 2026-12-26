@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Gallery's window (owner, 2026-12-15; mockup 25, docs/design.md "GALLERY"): the
-//! library (a toolbar with the search, the thumbnail size and Select; the sidebar with
-//! the timeline, the favourites and the folders; the days of pictures in justified
-//! rows, a month scrubber), the viewer (the picture on its stage, previous and next,
-//! the strip, the details pane) and the editor (crop, straighten, turn, mirror, light
-//! and colour; saved as a copy). Under Sash's own bar (option A, as Software).
+//! library (the sidebar with the timeline, the favourites and the folders; the days of
+//! pictures in justified rows, a month scrubber), the viewer (the picture on its stage,
+//! previous and next, the strip, the details pane) and the editor (crop, straighten,
+//! turn, mirror, light and colour; saved as a copy). What it does is in the window's own
+//! bar (`bar`; design 89).
 //!
 //! Started by sash-wm it reads the settings (the theme, the glass), asks for blur and
 //! may set the wallpaper (its one setting). File names, paths, pictures and the
@@ -15,7 +15,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -32,16 +32,18 @@ use sash_ui::{
     controls::{self, Menu, MenuItem},
     icon::{IconLoader, loader::SymbolIcon},
     input::Modifiers,
+    scroll::Go,
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
         AccessRole, Align, Insets, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle,
     },
+    window_bar::{self, HEIGHT as BAR},
 };
 use tiny_skia::FilterQuality;
 
 use crate::{
-    dates::{self, Civil},
+    dates::Civil,
     edit::{self, Adjust, Crop, Edit, Ratio},
     library::{self, Day, Item, Kind, Shelf},
     meta,
@@ -52,15 +54,16 @@ use crate::{
     video::{self, Audio, Controls, Frame, Info, Note, Player, Probes, Woke},
 };
 
+mod bar;
+
 /// docs/design.md, "GALLERY" (logical px).
-pub const WINDOW: (u32, u32) = (1500, 1000);
-/// The library's toolbar with a 144 search field (the menus' minimum) and the viewer's
-/// stage (STAGE_MIN, 415) both fit at 440; under the toolbars everything scrolls, so
+pub const WINDOW: (u32, u32) = (1500, 978);
+/// The bar with a search field and the viewer's stage (STAGE_MIN, 415) both fit at 440;
+/// under the bar everything scrolls, so
 /// 300 high still shows the stage and its strip (owner, 2026-12-19: apps shrink
 /// further with the sidebar collapsed).
 pub const MIN_WINDOW: (u32, u32) = (440, 300);
 const WINDOW_RADIUS: u32 = 13;
-const TOOLBAR: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
@@ -70,7 +73,6 @@ const SIDEBAR: i32 = 233;
 const PAGE_MIN: i32 = 377;
 const ROW: i32 = 34;
 const SUB_INDENT: i32 = 37;
-const SEARCH_WIDTH: i32 = 420;
 const ZOOM_SLIDER: i32 = 76;
 /// The page: its padding (left, top), the scrubber's column and margin on the right.
 const PAGE_LEFT: i32 = 34;
@@ -128,6 +130,8 @@ const CROP_STEP: f32 = 0.01;
 const SLIDER_STOPS: u16 = 2 * edit::RANGE as u16 + 1;
 /// A preview of the editor is made from the picture at most this size.
 const EDIT_PREVIEW: u32 = 1600;
+/// The library's scroll container.
+const PICTURES: &str = "gallery.pictures";
 /// Wheel travel that moves the timeline by one line.
 const SCROLL_LINE: i32 = 40;
 /// The video controls (docs/design.md, "GALLERY", Video): the bar over the video, 34
@@ -180,6 +184,12 @@ enum Target {
     /// The sidebar's toggle (Ctrl+B).
     Sidebar,
     Search,
+    /// The magnifier where the search field has no room, and its end.
+    OpenSearch,
+    /// The bar's three dots.
+    Menu,
+    /// The name in the bar: it does nothing.
+    Title,
     ZoomSlider,
     ZoomOut,
     ZoomIn,
@@ -222,9 +232,10 @@ enum Target {
     ShowInFiles,
 }
 
-/// Which picker's menu is open.
+/// Which menu is open: the bar's, or a picker's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
+    Bar,
     Audio,
     Subtitles,
 }
@@ -382,9 +393,121 @@ fn fit_in(area: (f32, f32, f32, f32), inset: (f32, f32), size: (u32, u32)) -> (f
     (ax + (aw - w) / 2.0, ay + (ah - h) / 2.0, w, h)
 }
 
+/// The most the tiles' scaled pictures take: about two 5120 x 1440 windows of them.
+const FITTED_CAP: usize = 64 * 1024 * 1024;
+
+/// A picture as its tile shows it, and what it was made from.
+struct Fit {
+    /// The thumbnail (never kept alive by this).
+    from: Weak<Image>,
+    pixels: Rc<Vec<u8>>,
+    used: u64,
+}
+
+/// The picture's path, its size as drawn (device px) and its opacity.
+type FitKey = (PathBuf, (u32, u32), u32);
+
+/// The tiles' pictures at the size they are drawn, kept across rebuilds: while the
+/// library glides nothing is scaled twice. The longest unused go first.
+#[derive(Default)]
+struct Fitted {
+    kept: HashMap<FitKey, Fit>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl Fitted {
+    fn has(&self, path: &Path, image: &Rc<Image>, size: (u32, u32)) -> bool {
+        self.kept
+            .get(&(path.to_owned(), size, 1f32.to_bits()))
+            .is_some_and(|f| std::ptr::eq(f.from.as_ptr(), Rc::as_ptr(image)))
+    }
+
+    /// Scales `wanted` on several threads.
+    fn fit(&mut self, wanted: Vec<(PathBuf, Rc<Image>, (u32, u32))>) {
+        if wanted.len() < 2 {
+            return;
+        }
+        let jobs: Vec<(&Image, (u32, u32))> = wanted.iter().map(|(_, i, s)| (&**i, *s)).collect();
+        let share = jobs.len().div_ceil(picture::threads()).max(1);
+        let done: Vec<Option<Vec<u8>>> = std::thread::scope(|scope| {
+            let parts: Vec<_> = jobs
+                .chunks(share)
+                .map(|part| {
+                    scope.spawn(|| {
+                        let cover = |(i, s): &(&Image, _)| picture::cover(i, *s);
+                        part.iter().map(cover).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let done = parts.into_iter().map(|p| p.join().unwrap_or_default());
+            done.flatten().collect()
+        });
+        if done.len() != wanted.len() {
+            return;
+        }
+        self.clock += 1;
+        for ((path, image, size), pixels) in wanted.into_iter().zip(done) {
+            if let Some(pixels) = pixels {
+                self.keep((path, size, 1f32.to_bits()), &image, Rc::new(pixels));
+            }
+        }
+    }
+
+    fn get(
+        &mut self,
+        path: &Path,
+        image: &Rc<Image>,
+        size: (u32, u32),
+        alpha: f32,
+    ) -> Option<Rc<Vec<u8>>> {
+        self.clock += 1;
+        let key = (path.to_owned(), size, alpha.to_bits());
+        if let Some(fit) = self.kept.get_mut(&key)
+            && std::ptr::eq(fit.from.as_ptr(), Rc::as_ptr(image))
+        {
+            fit.used = self.clock;
+            return Some(fit.pixels.clone());
+        }
+        let mut pixels = picture::cover(image, size)?;
+        if alpha < 1.0 {
+            pixels = picture::faded(&pixels, alpha);
+        }
+        let pixels = Rc::new(pixels);
+        self.keep(key, image, pixels.clone());
+        Some(pixels)
+    }
+
+    fn keep(&mut self, key: FitKey, image: &Rc<Image>, pixels: Rc<Vec<u8>>) {
+        self.bytes += pixels.len();
+        let fit = Fit {
+            from: Rc::downgrade(image),
+            pixels,
+            used: self.clock,
+        };
+        if let Some(old) = self.kept.insert(key, fit) {
+            self.bytes -= old.pixels.len();
+        }
+        if self.bytes > FITTED_CAP {
+            // A quarter is let go at once, so this is rare.
+            let mut old: Vec<_> = self.kept.iter().map(|(k, f)| (f.used, k.clone())).collect();
+            old.sort_unstable_by_key(|(used, _)| *used);
+            for (used, key) in old {
+                if self.bytes <= FITTED_CAP / 4 * 3 || used == self.clock {
+                    break;
+                }
+                if let Some(f) = self.kept.remove(&key) {
+                    self.bytes -= f.pixels.len();
+                }
+            }
+        }
+    }
+}
+
 /// A thumbnail cover-fitted to its tile (and faded in the strip).
 struct Thumb {
     loader: Rc<Loader>,
+    fitted: Rc<RefCell<Fitted>>,
     path: PathBuf,
     orientation: u16,
     alpha: f32,
@@ -405,12 +528,8 @@ impl PictureSource for Thumb {
             self.loader
                 .get(&self.path, self.orientation, thumbs::Size::Thumb)?
         };
-        let pixels = picture::cover(&image, (width, height))?;
-        Some(Rc::new(if self.alpha < 1.0 {
-            picture::faded(&pixels, self.alpha)
-        } else {
-            pixels
-        }))
+        let mut fitted = self.fitted.borrow_mut();
+        fitted.get(&self.path, &image, (width, height), self.alpha)
     }
 }
 
@@ -921,14 +1040,29 @@ pub struct GalleryApp {
     waker: Option<sash_ui::app::Waker>,
     store: Store,
     loader: Rc<Loader>,
+    /// The tiles' pictures as they are drawn.
+    fitted: Rc<RefCell<Fitted>>,
     today: Civil,
     pub screen: Screen,
     shelf: Shelf,
     search: String,
     search_field: Option<NodeId>,
+    /// The bar has room for the search field all the time; if not, whether it is used.
+    search_docked: bool,
+    searching: bool,
+    /// Where the window's bar is, its place in the page, what is in it and what of that
+    /// is Gallery's; what did not fit; the name there (`bar::settle_bar`).
+    bar: window_bar::Place,
+    bar_place: Option<NodeId>,
+    built_bar: Option<window_bar::Built<Target>>,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Target>>,
+    title: Option<(NodeId, NodeId, NodeId, NodeId, bool)>,
     zoom: usize,
     top: usize,
     scroll: i32,
+    /// How the library gets to `top` when it is built next (a month glides).
+    go: Go,
     selecting: bool,
     selected: BTreeSet<PathBuf>,
     /// The viewer: its list (indices into `v_items`) and where it is.
@@ -960,13 +1094,12 @@ pub struct GalleryApp {
     dial: Option<NodeId>,
     sliders: Vec<NodeId>,
     zoom_slider: Option<NodeId>,
-    /// The editor's edit as its stage draws it, the sliders' value labels, Reset and
-    /// Save (changed in place while a slider is dragged).
+    /// The editor's edit as its stage draws it, and the sliders' value labels (changed in
+    /// place while a slider is dragged).
     edit_live: Rc<std::cell::Cell<Edit>>,
     /// The window closed while a copy was being saved: quit after it.
     closing: bool,
     value_labels: Vec<NodeId>,
-    edit_buttons: Vec<(NodeId, bool)>,
     /// The library's body (the sidebar and the page), built again alone when the
     /// thumbnail size changes (the size slider is being dragged).
     body: Option<NodeId>,
@@ -1038,14 +1171,24 @@ impl GalleryApp {
             waker: None,
             store,
             loader: Rc::new(Loader::inline()),
+            fitted: Rc::default(),
             today: Civil::from_unix(now).unwrap_or_default(),
             screen: Screen::Library,
             shelf: Shelf::Timeline,
             search: String::new(),
             search_field: None,
+            search_docked: true,
+            searching: false,
+            bar: window_bar::Place::default(),
+            bar_place: None,
+            built_bar: None,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
+            title: None,
             zoom: 2,
             top: 0,
             scroll: 0,
+            go: Go::Keep,
             selecting: false,
             selected: BTreeSet::new(),
             v_items: Rc::new(Vec::new()),
@@ -1074,7 +1217,6 @@ impl GalleryApp {
             edit_live: Rc::new(std::cell::Cell::new(Edit::default())),
             closing: false,
             value_labels: Vec::new(),
-            edit_buttons: Vec::new(),
             body: None,
             targets: Vec::new(),
             focus_after: None,
@@ -1168,7 +1310,7 @@ impl GalleryApp {
             app_id: "sash-gallery".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         self.blur = ctl.has_blur();
         self.can_wallpaper = ctl.has_settings();
@@ -1316,12 +1458,16 @@ impl GalleryApp {
         self.info && self.info_fits()
     }
 
-    /// Whether a press at (x, y) lands on the page beside the sidebar shown over it.
+    /// Whether a press at (x, y) lands beside the sidebar shown over the page: on the
+    /// page, or on the bar where nothing is.
     fn beside_over(&self, x: f64, y: f64) -> bool {
         self.screen == Screen::Library
             && self.sidebar.mode() == SidebarMode::Over
-            && x >= f64::from(SIDEBAR + 1)
-            && y >= f64::from(TOOLBAR + 1)
+            && if y >= f64::from(BAR) {
+                x >= f64::from(SIDEBAR + 1)
+            } else {
+                self.ui.hit(x, y).is_none()
+            }
     }
 
     /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice),
@@ -1412,6 +1558,11 @@ impl GalleryApp {
         }
     }
 
+    /// The window as if the compositor had made it.
+    pub fn set_surface_for_tests(&mut self, surface: SurfaceId) {
+        self.surface = Some(surface);
+    }
+
     /// Sets a setting as sash-wm would send it, then its "done" (tests: the light
     /// theme).
     pub fn set_value_for_tests(&mut self, key: &str, value: &str) {
@@ -1451,6 +1602,19 @@ impl GalleryApp {
         self.rebuild();
     }
 
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is Gallery's (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
     // ---- Building ------------------------------------------------------------------
 
     fn symbol(&self, symbol: Symbol) -> Rc<dyn IconSource> {
@@ -1479,12 +1643,17 @@ impl GalleryApp {
         self.ui.begin_batch();
         self.rebuild_now();
         self.ui.end_batch();
-        // A picker's menu after the layout (it needs the picker's place).
+        self.settle_bar();
+        // A menu after the layout (it needs its button's place).
         if self.menu.is_some()
             && let Some(layer) = self.layer
         {
             self.ui.begin_batch();
-            self.build_menu(layer);
+            if self.menu == Some(Pick::Bar) {
+                self.build_bar_menu(layer);
+            } else {
+                self.build_menu(layer);
+            }
             self.ui.end_batch();
             if !self
                 .ui
@@ -1506,14 +1675,13 @@ impl GalleryApp {
         self.sync_video();
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
-        let search_focused = focused.is_some() && focused == self.search_field;
+        let edit = self.search_field.and_then(|f| self.ui.field_edit(f));
         self.targets.clear();
         self.search_field = None;
         self.stage = None;
         self.dial = None;
         self.sliders.clear();
         self.value_labels.clear();
-        self.edit_buttons.clear();
         self.body = None;
         self.edit_live.set(self.edit);
         self.pan_live.set(self.pan);
@@ -1539,6 +1707,27 @@ impl GalleryApp {
             Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         self.main = Some(main);
+        // What the screens show may be gone: which one it is comes before the bar.
+        if self.screen == Screen::Edit && (self.current().is_none() || self.edit_base.is_none()) {
+            self.screen = Screen::Viewer;
+        }
+        if self.screen == Screen::Viewer && self.current().is_none() {
+            self.screen = Screen::Library;
+        }
+        self.built_bar = None;
+        self.title = None;
+        let full = self.fullscreen_view();
+        self.bar_place = (!full).then(|| {
+            let node = Node::column().width(Size::Flex(1)).height(Size::Fixed(BAR));
+            self.ui.add(main, node)
+        });
+        self.ui
+            .set_clear_top(if full { 0 } else { self.bar.clear_top() });
+        self.build_bar();
+        self.search_field = self.node_of(&Target::Search);
+        if let (Some(field), Some(edit)) = (self.search_field, edit) {
+            self.ui.set_field_edit(field, edit);
+        }
         match self.screen {
             Screen::Library => self.build_library(main),
             Screen::Viewer => self.build_viewer(main),
@@ -1549,7 +1738,11 @@ impl GalleryApp {
             Node::stack().width(Size::Flex(1)).height(Size::Flex(1)),
         );
         self.layer = Some(layer);
-        if self.menu.is_some() && !self.showing_video() {
+        let there = match self.menu {
+            Some(Pick::Bar) => self.node_of(&Target::Menu).is_some(),
+            _ => self.showing_video(),
+        };
+        if !there {
             self.menu = None;
         }
         self.menu_node = None;
@@ -1560,32 +1753,11 @@ impl GalleryApp {
             return;
         }
         self.fit_video();
-        let want = self.focus_after.take().or(if search_focused {
-            Some(Target::Search)
-        } else {
-            focused_target
-        });
-        if let Some(t) = want {
-            let node = match t {
-                Target::Search => self.search_field,
-                t => self.node_of(&t),
-            };
+        if let Some(t) = self.focus_after.take().or(focused_target) {
+            // What was in the bar may be behind the three dots now.
+            let node = self.node_of(&t).or_else(|| self.node_of(&Target::Menu));
             self.ui.refocus(node);
         }
-    }
-
-    fn toolbar(&mut self, root: NodeId) -> NodeId {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        self.ui.add(root, hairline());
-        bar
     }
 
     /// A 34 x 34 button with a glyph; `on` shows a toggle that is on.
@@ -1628,188 +1800,30 @@ impl GalleryApp {
         self.targets.push((id, target));
     }
 
-    /// A 34 high button with text (and a glyph).
-    fn text_button(
-        &mut self,
-        parent: NodeId,
-        symbol: Option<Symbol>,
-        label: &str,
-        target: Target,
-        enabled: bool,
-        accent: bool,
-    ) -> NodeId {
-        let pad = if symbol.is_some() { 10 } else { 13 };
-        let mut node = Node::row()
+    /// A 34 high button with text.
+    fn text_button(&mut self, parent: NodeId, label: &str, target: Target, enabled: bool) {
+        let node = Node::row()
             .height(Size::Fixed(BUTTON))
-            .padding(insets(0, 13, 0, pad))
-            .spacing(8)
+            .padding(insets(0, 13, 0, 13))
             .align(Align::Center)
             .radius(RADIUS)
             .pressable(label.to_owned())
-            .disabled(!enabled);
-        node = if accent {
-            node.fill(Paint::Accent).padding(insets(0, 16, 0, 16))
-        } else {
-            node.fill(Paint::Overlay(Overlay::Pressed))
-        };
+            .disabled(!enabled)
+            .fill(Paint::Overlay(Overlay::Pressed));
         let id = self.ui.add(parent, node);
-        let level = match (accent, enabled) {
-            (true, _) => TextLevel::OnAccent,
-            (false, true) => TextLevel::Primary,
-            (false, false) => TextLevel::Secondary,
-        };
-        if let Some(symbol) = symbol {
-            self.ui.add(
-                id,
-                Node::icon(self.symbol(symbol))
-                    .icon_size(GLYPH)
-                    .level(level),
-            );
-        }
-        let style = if accent {
-            TextStyle::HEADER
+        let level = if enabled {
+            TextLevel::Primary
         } else {
-            TextStyle::LABEL
+            TextLevel::Secondary
         };
-        self.ui.add(
-            id,
-            Node::label(label.to_owned()).text_style(style).level(level),
-        );
+        let label = Node::label(label.to_owned()).text_style(TextStyle::LABEL);
+        self.ui.add(id, label.level(level));
         self.targets.push((id, target));
-        id
-    }
-
-    /// Two lines: a title and the line under it.
-    fn title(&mut self, parent: NodeId, title: Text, line: Text) {
-        let col = self.ui.add(
-            parent,
-            Node::column()
-                .padding(insets(0, 0, 0, 5))
-                .spacing(2)
-                .width(Size::Flex(1)),
-        );
-        self.ui
-            .add(col, Node::label(title).text_style(TextStyle::HEADER));
-        self.ui
-            .add(col, Node::label(line).level(TextLevel::Secondary));
     }
 
     // ---- The library ---------------------------------------------------------------
 
     fn build_library(&mut self, root: NodeId) {
-        let bar = self.toolbar(root);
-        // The sidebar's toggle, first in the row (shown or not, it stays here).
-        let shown = self.sidebar.shown();
-        let name = self.sidebar.button_name();
-        self.icon_button(
-            bar,
-            Symbol::Sidebar,
-            name,
-            Target::Sidebar,
-            true,
-            Some(shown),
-        );
-        let middle = self
-            .ui
-            .add(bar, Node::row().width(Size::Flex(1)).align(Align::Center));
-        let centre = self.ui.add(
-            middle,
-            Node::row().width(Size::Flex(1)).align(Align::Center),
-        );
-        let _ = centre;
-        let field = self.ui.add(
-            middle,
-            Node::text_field(
-                "Search by date, folder or file name",
-                Some(self.symbol(Symbol::Search)),
-            )
-            .small()
-            .width(Size::Fixed(SEARCH_WIDTH)),
-        );
-        self.ui.add(
-            middle,
-            Node::row().width(Size::Flex(1)).align(Align::Center),
-        );
-        self.search_field = Some(field);
-        if !self.search.is_empty() {
-            let text = self.search.clone();
-            self.ui.set_field_text(field, &text);
-        }
-        // The thumbnail size.
-        let pill = self.ui.add(
-            bar,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 10, 0, 10))
-                .spacing(8)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .named("Thumbnail size")
-                .group(),
-        );
-        for (symbol, name, target, enabled) in [
-            (
-                Symbol::ZoomOut,
-                "Smaller thumbnails",
-                Target::ZoomOut,
-                self.zoom > 0,
-            ),
-            (
-                Symbol::ZoomIn,
-                "Larger thumbnails",
-                Target::ZoomIn,
-                self.zoom + 1 < ROW_HEIGHTS.len(),
-            ),
-        ] {
-            if target == Target::ZoomIn {
-                let slider = self.ui.add(
-                    pill,
-                    Node::slider(self.zoom as u16, ROW_HEIGHTS.len() as u16)
-                        .named("Thumbnail size")
-                        .width(Size::Fixed(ZOOM_SLIDER)),
-                );
-                self.zoom_slider = Some(slider);
-                self.targets.push((slider, Target::ZoomSlider));
-            }
-            let id = self.ui.add(
-                pill,
-                Node::stack()
-                    .width(Size::Fixed(GLYPH))
-                    .height(Size::Fixed(GLYPH))
-                    .align(Align::Center)
-                    .pressable(name)
-                    .disabled(!enabled),
-            );
-            self.ui.add(
-                id,
-                Node::icon(self.symbol(symbol))
-                    .icon_size(GLYPH)
-                    .level(if enabled {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Secondary
-                    }),
-            );
-            self.targets.push((id, target));
-        }
-        if self.selecting {
-            let n = self.selected.len();
-            if n > 0 {
-                self.text_button(
-                    bar,
-                    Some(Symbol::Heart),
-                    &format!("Add {} to Favourites", library::thousands(n)),
-                    Target::FavouriteSelected,
-                    true,
-                    false,
-                );
-            }
-            self.text_button(bar, None, "Done", Target::Select, true, false);
-        } else {
-            let any = !self.items.is_empty();
-            self.text_button(bar, None, "Select", Target::Select, any, false);
-        }
         // The body, and the sidebar over it when a narrow window shows it there.
         let body = self.ui.add(
             root,
@@ -1847,7 +1861,7 @@ impl GalleryApp {
         }
     }
 
-    /// Builds the library's sidebar and page again, keeping the toolbar (the size
+    /// Builds the library's sidebar and page again, keeping the bar (the size
     /// slider under the pointer); the zoom buttons follow the size.
     fn rebuild_body(&mut self) {
         let Some(body) = self.body.filter(|_| self.screen == Screen::Library) else {
@@ -1871,10 +1885,7 @@ impl GalleryApp {
             .collect();
         self.targets = live;
         self.build_body(body);
-        for (target, enabled) in [
-            (Target::ZoomOut, self.zoom > 0),
-            (Target::ZoomIn, self.zoom + 1 < ROW_HEIGHTS.len()),
-        ] {
+        for (target, enabled) in self.can_size() {
             if let Some(id) = self.node_of(&target) {
                 self.ui.set_disabled(id, !enabled);
                 let glyph = self
@@ -1883,14 +1894,8 @@ impl GalleryApp {
                     .get(id)
                     .and_then(|n| n.children().first().copied());
                 if let Some(glyph) = glyph {
-                    self.ui.set_level(
-                        glyph,
-                        if enabled {
-                            TextLevel::Primary
-                        } else {
-                            TextLevel::Secondary
-                        },
-                    );
+                    let level = self.size_level(enabled);
+                    self.ui.set_level(glyph, level);
                 }
             }
         }
@@ -2055,6 +2060,7 @@ impl GalleryApp {
             Node::column()
                 .width(Size::Fixed(self.page_width()))
                 .height(Size::Flex(1))
+                .scrolls(PICTURES)
                 .named("Pictures")
                 .group(),
         );
@@ -2085,13 +2091,22 @@ impl GalleryApp {
         }
         let (days, lines) = self.days_and_lines(&shown);
         self.top = self.top.min(lines.len().saturating_sub(1));
-        let room = self.size.1 - TOOLBAR - 1 - PAGE_TOP;
-        let mut used = 0;
+        let (rows, before) = self.ui.place_rows(
+            PICTURES,
+            lines.iter().map(|l| match l {
+                Line::Heading(_) => DAY_HEAD + DAY_HEAD_GAP,
+                Line::Row(_, row, last) => row.height + if *last { DAY_GAP } else { THUMB_GAP },
+            }),
+            lines.len(),
+            self.size.1 - BAR - PAGE_TOP,
+            self.top,
+            std::mem::take(&mut self.go),
+        );
+        if before > 0 {
+            self.ui.add(column, space(before));
+        }
         let g = self.gallery();
-        for line in &lines[self.top..] {
-            if used >= room {
-                break;
-            }
+        for line in &lines[rows] {
             match line {
                 Line::Heading(d) => {
                     let day = &days[*d];
@@ -2121,7 +2136,6 @@ impl GalleryApp {
                         Node::label(library::count_text(photos, videos)).level(TextLevel::Tertiary),
                     );
                     self.ui.add(column, space(DAY_HEAD_GAP));
-                    used += DAY_HEAD + DAY_HEAD_GAP;
                 }
                 Line::Row(d, row, last) => {
                     let r = self.ui.add(
@@ -2136,7 +2150,6 @@ impl GalleryApp {
                     }
                     let gap = if *last { DAY_GAP } else { THUMB_GAP };
                     self.ui.add(column, space(gap));
-                    used += row.height + gap;
                 }
             }
         }
@@ -2174,6 +2187,7 @@ impl GalleryApp {
         }
         node = node.picture(Rc::new(Thumb {
             loader: self.loader.clone(),
+            fitted: self.fitted.clone(),
             path: item.path.clone(),
             orientation: item.camera.orientation,
             alpha: 1.0,
@@ -2266,7 +2280,7 @@ impl GalleryApp {
                 }
             }
         }
-        let room = (self.size.1 - TOOLBAR - 1 - 2 * SCRUBBER_MARGIN.1) / SCRUB_ROW;
+        let room = (self.size.1 - BAR - 2 * SCRUBBER_MARGIN.1) / SCRUB_ROW;
         let room = room.max(1) as usize;
         if marks.len() > room {
             // Every n-th, the first always.
@@ -2329,53 +2343,12 @@ impl GalleryApp {
 
     fn build_viewer(&mut self, root: NodeId) {
         let Some(item) = self.current().cloned() else {
-            self.screen = Screen::Library;
-            return self.build_library(root);
+            return;
         };
         if self.fullscreen_view() {
             return self.build_fullscreen(root, &item);
         }
         let g = self.gallery();
-        let bar = self.toolbar(root);
-        self.icon_button(
-            bar,
-            Symbol::Back,
-            "Back to the library",
-            Target::Back,
-            true,
-            None,
-        );
-        let when = dates::when(item.taken, self.today);
-        self.title(bar, client(&item.name()), when.into());
-        let fav = self.is_favourite(&item);
-        self.icon_button(
-            bar,
-            if fav {
-                Symbol::HeartFilled
-            } else {
-                Symbol::Heart
-            },
-            "Favourite",
-            Target::Favourite,
-            true,
-            Some(fav),
-        );
-        self.text_button(
-            bar,
-            Some(Symbol::Sliders),
-            "Edit",
-            Target::Edit,
-            !item.is_video(),
-            false,
-        );
-        self.icon_button(
-            bar,
-            Symbol::DetailsPane,
-            "Details",
-            Target::Info,
-            self.info_fits(),
-            Some(self.info_shown()),
-        );
         let body = self
             .ui
             .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
@@ -2597,6 +2570,7 @@ impl GalleryApp {
             let elapsed = self.ui.add(
                 bar,
                 Node::label(c.elapsed_text())
+                    .steady()
                     .text_style(TextStyle::LABEL)
                     .level(on),
             );
@@ -2787,6 +2761,7 @@ impl GalleryApp {
             }
             node = node.picture(Rc::new(Thumb {
                 loader: self.loader.clone(),
+                fitted: self.fitted.clone(),
                 path: item.path.clone(),
                 orientation: item.camera.orientation,
                 alpha: if current { 1.0 } else { STRIP_FADE },
@@ -2829,7 +2804,7 @@ impl GalleryApp {
             picture && self.view_zoom > 0,
             None,
         );
-        self.text_button(tools, None, "Fit", Target::ViewFit, picture, false);
+        self.text_button(tools, "Fit", Target::ViewFit, picture);
         self.icon_button(
             tools,
             Symbol::ZoomIn,
@@ -3117,13 +3092,16 @@ impl GalleryApp {
         }
         self.pane_button(pane, "Show in Files", Target::ShowInFiles, true);
         self.ui.add(pane, space(8));
-        let wallpaper = self.can_wallpaper
-            && !item.is_video()
-            && item
-                .path
-                .to_str()
-                .is_some_and(|p| !p.chars().any(char::is_control));
+        let wallpaper = self.wallpaper_works();
         self.pane_button(pane, "Set as wallpaper", Target::Wallpaper, wallpaper);
+    }
+
+    fn wallpaper_works(&self) -> bool {
+        self.can_wallpaper
+            && self.current().is_some_and(|item| {
+                let path = item.path.to_str();
+                !item.is_video() && path.is_some_and(|p| !p.chars().any(char::is_control))
+            })
     }
 
     /// A full-width button at the foot of the details pane.
@@ -3169,30 +3147,9 @@ impl GalleryApp {
 
     fn build_edit(&mut self, root: NodeId) {
         let (Some(item), Some(base)) = (self.current().cloned(), self.edit_base.clone()) else {
-            self.screen = Screen::Viewer;
-            return self.build_viewer(root);
+            return;
         };
         let g = self.gallery();
-        let bar = self.toolbar(root);
-        self.text_button(bar, None, "Cancel", Target::Cancel, true, false);
-        self.title(bar, "Edit".into(), client(&item.name()));
-        let changed = !self.edit.is_identity();
-        let reset = self.text_button(bar, None, "Reset", Target::Reset, changed, false);
-        self.edit_buttons.push((reset, false));
-        let saving = self.saving.is_some();
-        let save = self.text_button(
-            bar,
-            None,
-            if saving {
-                "Saving\u{2026}"
-            } else {
-                "Save a copy"
-            },
-            Target::Save,
-            changed && !saving,
-            true,
-        );
-        self.edit_buttons.push((save, true));
         let body = self
             .ui
             .add(root, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
@@ -3336,33 +3293,17 @@ impl GalleryApp {
     /// A slider moved: its value, Reset and Save, and the stage change in place (the
     /// slider is not built again under the pointer).
     fn edit_changed_in_place(&mut self, slider: usize) {
-        self.edit_live.set(self.edit);
+        let was = self.edit_live.replace(self.edit).is_identity();
         if let Some(&label) = self.value_labels.get(slider) {
             let v = slider_value(&self.edit.adjust, slider);
             self.ui.set_text(label, edit::value_text(v));
         }
-        let changed = !self.edit.is_identity();
-        let saving = self.saving.is_some();
-        for (id, accent) in self.edit_buttons.clone() {
-            let enabled = changed && !(accent && saving);
-            self.ui.set_disabled(id, !enabled);
-            if !accent {
-                let label = self
-                    .ui
-                    .tree()
-                    .get(id)
-                    .and_then(|n| n.children().last().copied());
-                if let Some(label) = label {
-                    self.ui.set_level(
-                        label,
-                        if enabled {
-                            TextLevel::Primary
-                        } else {
-                            TextLevel::Secondary
-                        },
-                    );
-                }
-            }
+        // Reset and Save a copy: the bar alone, never the slider under the pointer.
+        if was != self.edit.is_identity() {
+            self.ui.begin_batch();
+            self.build_bar();
+            self.ui.end_batch();
+            self.settle_bar();
         }
         // The stage draws the edit again.
         self.ui.redraw_all();
@@ -3585,7 +3526,7 @@ impl GalleryApp {
         self.fullscreen && self.showing_video()
     }
 
-    /// The viewer's stage (logical px): the window less the toolbar, the strip and the
+    /// The viewer's stage (logical px): the window less the bar, the strip and the
     /// details pane; the whole window in full screen.
     fn stage_size(&self) -> (i32, i32) {
         if self.fullscreen_view() {
@@ -3594,7 +3535,7 @@ impl GalleryApp {
         let pane = if self.info_shown() { PANE + 1 } else { 0 };
         (
             (self.size.0 - pane).max(1),
-            (self.size.1 - (TOOLBAR + 1) - (STRIP + 1)).max(1),
+            (self.size.1 - BAR - (STRIP + 1)).max(1),
         )
     }
 
@@ -3999,7 +3940,7 @@ impl GalleryApp {
         match self.menu {
             Some(Pick::Audio) => self.video.audio_track,
             Some(Pick::Subtitles) => self.subs_row(),
-            None => 0,
+            Some(Pick::Bar) | None => 0,
         }
     }
 
@@ -4011,6 +3952,7 @@ impl GalleryApp {
     fn close_menu(&mut self) {
         if let Some(pick) = self.menu.take() {
             self.focus_after = Some(match pick {
+                Pick::Bar => Target::Menu,
                 Pick::Audio => Target::AudioPick,
                 Pick::Subtitles => Target::SubtitlePick,
             });
@@ -4024,6 +3966,7 @@ impl GalleryApp {
             return;
         };
         let (anchor_target, name, items): (Target, &str, Vec<MenuItem>) = match pick {
+            Pick::Bar => return,
             Pick::Audio => {
                 let chosen = self.video.audio_track;
                 let items = self
@@ -4100,7 +4043,7 @@ impl GalleryApp {
             self.targets.push((
                 node,
                 match pick {
-                    Pick::Audio => Target::AudioItem(i),
+                    Pick::Bar | Pick::Audio => Target::AudioItem(i),
                     Pick::Subtitles => Target::SubtitleItem(i),
                 },
             ));
@@ -4360,6 +4303,11 @@ impl GalleryApp {
             self.toggle_sidebar();
             return false;
         }
+        // Ctrl+F goes to the library's search, all of it selected.
+        if self.screen == Screen::Library && matches!(input, Input::Shortcut('f')) {
+            self.find();
+            return false;
+        }
         // A press on the page beside the sidebar shown over it closes it (and reaches
         // nothing: the page under it is inert meanwhile).
         if let Input::Pointer(Pointer::Press { x, y }) = input
@@ -4548,11 +4496,49 @@ impl GalleryApp {
     }
 
     fn scroll_lines(&mut self, by: isize) {
-        let max = self.lines().len().saturating_sub(1) as isize;
-        let top = (self.top as isize + by).clamp(0, max.max(0)) as usize;
-        if top != self.top {
-            self.top = top;
-            self.rebuild();
+        self.ui.roll_rows(PICTURES, by);
+        self.settle_rows();
+    }
+
+    /// Scales the pictures of tiles not drawn before, several at once: a row that comes to
+    /// show has many, and one after the other they would hold a frame up.
+    fn fit_tiles(&mut self, scale: f32) {
+        if self.screen != Screen::Library {
+            return;
+        }
+        let mut wanted = Vec::new();
+        let fitted = self.fitted.borrow();
+        for (id, target) in &self.targets {
+            let Target::Tile(i) = target else { continue };
+            let (Some(item), Some(node)) = (self.items.get(*i), self.ui.tree().get(*id)) else {
+                continue;
+            };
+            let d = sash_ui::to_device(node.rect(), scale);
+            if d.is_empty() {
+                continue;
+            }
+            let size = (d.w as u32, d.h as u32);
+            if let Some(image) = self.loader.cached_thumb(&item.path)
+                && !fitted.has(&item.path, &image, size)
+            {
+                wanted.push((item.path.clone(), image, size));
+            }
+        }
+        drop(fitted);
+        self.fitted.borrow_mut().fit(wanted);
+    }
+
+    /// `top` follows what scrolled: the lines that came to show are built, and the
+    /// month at the top is marked.
+    fn settle_rows(&mut self) {
+        let Some(top) = self.ui.row_at_top(PICTURES) else {
+            return;
+        };
+        let moved = top != self.top;
+        self.top = top;
+        if moved || self.ui.rows_stale(PICTURES) {
+            self.rebuild_body();
+            self.ui.point_again();
         }
     }
 
@@ -4565,8 +4551,13 @@ impl GalleryApp {
                         continue;
                     };
                     self.focus_after = Some(target.clone());
+                    // A row of the menu under the bar: the menu goes first.
+                    if self.menu == Some(Pick::Bar) {
+                        self.menu = None;
+                        self.rebuild();
+                    }
                     // Anything chosen while the sidebar shows over the page closes it
-                    // (a shelf from it, or a control of the toolbar).
+                    // (a shelf from it, or something in the bar).
                     if target != Target::Sidebar && self.sidebar.close_over() {
                         self.rebuild();
                     }
@@ -4584,7 +4575,10 @@ impl GalleryApp {
                         continue;
                     }
                     self.search = text;
+                    // Emptied, a field that took the bar stays until it is closed.
+                    self.searching = !self.search_docked;
                     self.top = 0;
+                    self.go = Go::Jump;
                     self.rebuild();
                 }
                 UiEvent::Changed(node) => match self.target(node) {
@@ -4614,6 +4608,9 @@ impl GalleryApp {
                     }
                     _ => {}
                 },
+                UiEvent::Scroll(dy)
+                    if self.screen == Screen::Library
+                        && self.ui.follow_rows(PICTURES, dy, SCROLL_LINE) => {}
                 UiEvent::Scroll(dy) if self.screen == Screen::Library => {
                     self.scroll += dy;
                     let lines = self.scroll / SCROLL_LINE;
@@ -4626,6 +4623,9 @@ impl GalleryApp {
                     Screen::Library if self.sidebar.close_over() => {
                         self.focus_after = Some(Target::Sidebar);
                         self.rebuild();
+                    }
+                    Screen::Library if !self.search_docked && self.search_open() => {
+                        self.open_search();
                     }
                     Screen::Edit => self.leave_edit(),
                     Screen::Viewer if self.fullscreen_view() => {
@@ -4644,6 +4644,7 @@ impl GalleryApp {
                 _ => {}
             }
         }
+        self.settle_rows();
     }
 
     fn set_zoom(&mut self, zoom: usize) {
@@ -4659,6 +4660,7 @@ impl GalleryApp {
                     _ => None,
                 });
             self.zoom = zoom;
+            self.go = Go::Jump;
             if let Some(d) = day {
                 self.top = self
                     .lines()
@@ -4690,9 +4692,16 @@ impl GalleryApp {
             Target::Shelf(shelf) => {
                 self.shelf = shelf;
                 self.top = 0;
+                self.go = Go::Jump;
                 self.rebuild();
             }
-            Target::Search | Target::ZoomSlider | Target::Slider(_) | Target::Crop => {}
+            Target::OpenSearch => self.open_search(),
+            Target::Menu => self.open_menu(Pick::Bar),
+            Target::Title
+            | Target::Search
+            | Target::ZoomSlider
+            | Target::Slider(_)
+            | Target::Crop => {}
             Target::ZoomOut => self.set_zoom(self.zoom.saturating_sub(1)),
             Target::ZoomIn => self.set_zoom(self.zoom + 1),
             Target::Select => {
@@ -4708,6 +4717,7 @@ impl GalleryApp {
             }
             Target::Month(line) => {
                 self.top = line;
+                self.go = Go::Glide;
                 self.rebuild();
             }
             Target::Tile(i) => {
@@ -4897,6 +4907,7 @@ impl GalleryApp {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 }
@@ -4906,6 +4917,7 @@ const MAX_SUBFOLDERS: usize = 8;
 
 impl App for GalleryApp {
     fn draw(&mut self, _surface: SurfaceId, canvas: &mut Canvas) {
+        self.fit_tiles(canvas.scale());
         self.ui.draw(canvas);
     }
 
@@ -4924,6 +4936,7 @@ impl App for GalleryApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
             }
             Event::Closed { surface } if Some(surface) == self.surface => {
                 self.stop.store(true, Ordering::Relaxed);
@@ -5007,8 +5020,9 @@ impl App for GalleryApp {
                     self.fullscreen = false;
                     self.fullscreen_sent = false;
                     self.rebuild();
-                    self.flush(ctl);
                 }
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Token { tag, token } => {
                 if let Some(path) = self.showing.remove(&tag) {
@@ -5049,6 +5063,10 @@ impl App for GalleryApp {
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
         for rect in View::frame(&mut self.ui, now).rects() {
+            ctl.damage(surface, *rect);
+        }
+        self.settle_rows();
+        for rect in self.ui.take_damage().rects() {
             ctl.damage(surface, *rect);
         }
     }

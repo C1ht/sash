@@ -63,7 +63,7 @@ impl Shell {
         let path = self.state_dir.as_ref().map(|d| d.join(FILE));
         self.software.last = path
             .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= 64))
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| sash_ui::plain::read_text(&p, 64).ok())
             .and_then(|t| t.trim().parse().ok());
         self
     }

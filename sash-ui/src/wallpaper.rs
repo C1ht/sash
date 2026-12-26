@@ -36,7 +36,7 @@ pub enum WallpaperError {
 /// The picture at `path`, cover-fitted to `size` (buffer pixels): premultiplied RGBA,
 /// row by row.
 pub fn load(path: &Path, size: (u32, u32)) -> Result<Vec<u8>, WallpaperError> {
-    let file = std::fs::File::open(path).map_err(|_| WallpaperError::Read)?;
+    let file = crate::plain::open(path).map_err(|_| WallpaperError::Read)?;
     let len = file.metadata().map_err(|_| WallpaperError::Read)?.len();
     if len > MAX_FILE {
         return Err(WallpaperError::TooLarge);
@@ -98,16 +98,16 @@ pub fn cover_named(
 pub fn load_fitted(path: &Path, max_side: u32) -> Result<(Vec<u8>, (u32, u32)), WallpaperError> {
     let name = path.to_string_lossy().to_ascii_lowercase();
     let own = if name.ends_with(".svg") {
-        let bytes = std::fs::read(path).map_err(|_| WallpaperError::Read)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err(WallpaperError::TooLarge);
-        }
+        let bytes = crate::plain::read(path, MAX_FILE).map_err(|e| match e.kind() {
+            std::io::ErrorKind::FileTooLarge => WallpaperError::TooLarge,
+            _ => WallpaperError::Read,
+        })?;
         let tree = crate::icon::svg::parse(&bytes, MAX_FILE as usize, GUARD)
             .map_err(|_| WallpaperError::Decode)?;
         let s = tree.size();
         (s.width().ceil() as u32, s.height().ceil() as u32)
     } else if name.ends_with(".png") || is_jpeg(&name) {
-        let file = std::fs::File::open(path).map_err(|_| WallpaperError::Read)?;
+        let file = crate::plain::open(path).map_err(|_| WallpaperError::Read)?;
         let len = file.metadata().map_err(|_| WallpaperError::Read)?.len();
         if len > MAX_FILE {
             return Err(WallpaperError::TooLarge);

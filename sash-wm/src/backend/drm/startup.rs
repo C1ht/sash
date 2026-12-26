@@ -9,8 +9,8 @@
 //!    colour first. After a reset it is drawn at once: the display is off anyway, and the
 //!    monitor needs its time to come back.
 //! 2. The input devices, which take a third of a second to open and hold the event loop
-//!    meanwhile: once a frame with the shell's picture is out, at the latest HOLD after
-//!    the start. They wait for the session while it is paused. The login screen's are
+//!    meanwhile: once a frame with the shell's picture is out and the login screen's has
+//!    risen off it (arrival.rs), at the latest HOLD after the start. They wait for the session while it is paused. The login screen's are
 //!    opened before it is served at all: a password typed as soon as its field shows must
 //!    not lose its first letters.
 //!

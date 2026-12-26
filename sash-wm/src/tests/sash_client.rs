@@ -56,6 +56,21 @@ pub mod text_editor {
     wayland_scanner::generate_client_code!("../protocols/sash-text-editor-v1.xml");
 }
 
+pub mod window_bar {
+    use wayland_client;
+    use wayland_client::backend as wayland_backend;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-window-bar-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../protocols/sash-window-bar-v1.xml");
+}
+
 pub mod gallery {
     use wayland_client;
     use wayland_client::backend as wayland_backend;

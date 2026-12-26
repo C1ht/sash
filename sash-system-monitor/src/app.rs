@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! System monitor's window (owner, 2026-12-15; mockups 26 to 28, docs/design.md
-//! "SYSTEM MONITOR"): a toolbar (search, All / Apps / Background, End task, the
-//! details pane), the sidebar (Processes; CPU, Memory, Disks, Network, Graphics;
-//! Startup apps) and the page. Under Sash's own bar (option A). Started by sash-wm it
+//! "SYSTEM MONITOR"): its things in the window's bar (`bar`; design 89), the sidebar
+//! (Processes; CPU, Memory, Disks, Network, Graphics; Startup apps) and the page. Started by sash-wm it
 //! reads the settings (the theme, the glass), asks for blur and hears which windows
 //! stopped answering (sash_system_monitor_v1).
 //!
@@ -13,6 +12,7 @@
 //!
 //! Process names, command lines and user names are client text: never logged.
 
+mod bar;
 mod build;
 mod chart;
 mod pages;
@@ -33,12 +33,14 @@ use sash_ui::{
     autostart::{self, Startup},
     icon::{IconLoader, loader::SymbolIcon},
     input::{Input, Key, Modifiers, Pointer},
+    scroll::Go,
     sidebar::{Sidebar, SidebarMode},
     theme::{Surface, Theme},
     tree::{Node, NodeId},
+    window_bar::{self, HEIGHT as BAR},
 };
 
-pub use chart::{HISTORY, History};
+pub use chart::{History, Span};
 
 use crate::{
     gpu::Nvidia,
@@ -48,10 +50,9 @@ use crate::{
 };
 
 /// docs/design.md, "SYSTEM MONITOR" (logical px).
-pub const WINDOW: (u32, u32) = (1500, 1000);
-/// The toolbar's controls (420 with its padding) and a search field of 144 (the
-/// menus' minimum width), the page scrolling below (owner, 2026-12-19: apps shrink
-/// further with the sidebar collapsed).
+pub const WINDOW: (u32, u32) = (1500, 978);
+/// The page scrolling, the sidebar collapsed (owner, 2026-12-19: apps shrink further
+/// so); the bar fits any width.
 pub const MIN_WINDOW: (u32, u32) = (MIN_WIDTH, 300);
 const MIN_WIDTH: u32 = 564;
 const WINDOW_RADIUS: u32 = 13;
@@ -100,6 +101,35 @@ enum Control {
     Startup(usize),
     WarnCancel,
     WarnConfirm,
+    /// The page's search field in the bar; the magnifier where it has no room, and its end;
+    /// the processes' search from a page without one.
+    Search,
+    OpenSearch,
+    Find,
+    /// How far back the charts go.
+    Span(Span),
+    /// What opens under the bar, and what is in it.
+    Open(Opened),
+    AddSearch,
+    /// An installed app (its index in the apps), to open at login; taking that back.
+    AddApp(usize),
+    UndoAdd,
+}
+
+/// What is open under the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// The menu behind the three dots.
+    Menu,
+    /// The apps to add to the startup apps.
+    Add,
+}
+
+/// What the last change to the startup apps did.
+enum StartupNote {
+    /// This app was added (its desktop file's name): Undo takes it away again.
+    Added(String),
+    Failed(&'static str),
 }
 
 /// A row of the right-click menu.
@@ -161,7 +191,8 @@ struct Silent {
     told: Option<Instant>,
 }
 
-/// The histories of the resource pages.
+/// The histories of the resource pages: shares 0 to 1, the disks' and the network's in
+/// bytes a second.
 #[derive(Default)]
 pub struct Histories {
     pub cpu: History,
@@ -172,9 +203,6 @@ pub struct Histories {
     pub net_in: History,
     pub net_out: History,
     pub graphics: History,
-    /// The largest disk and network rates of the last minute (the charts' scale).
-    disk_peak: Vec<f64>,
-    net_peak: Vec<f64>,
 }
 
 /// The chosen row's own history (the details pane's charts).
@@ -217,6 +245,8 @@ pub struct MonitorApp {
     pub pane: bool,
     /// The first list item shown.
     top: usize,
+    /// How the list gets to `top` when it is built next.
+    go: Go,
     targets: Vec<(NodeId, Control)>,
     focus_after: Option<Control>,
     menu: Option<Menu>,
@@ -226,6 +256,23 @@ pub struct MonitorApp {
     /// menu it asks for opens there.
     menu_click: Option<(f64, f64)>,
     pub warning: Option<Warning>,
+    /// How far back the charts go.
+    pub span: Span,
+    /// Where the window's bar is, its place in the page, what is in it and what of that is
+    /// the app's; what did not fit.
+    bar: window_bar::Place,
+    built_bar: Option<window_bar::Built<Control>>,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Control>>,
+    /// The search has the narrow bar.
+    searching: bool,
+    opened: Option<Opened>,
+    /// What Up and Down go through there.
+    opened_rows: Vec<NodeId>,
+    startup_search: String,
+    add_search: String,
+    add_field: Option<NodeId>,
+    startup_note: Option<StartupNote>,
     silent: HashMap<u32, Silent>,
     /// Not-responding notes the user chose to wait on (pids, until they answer).
     waiting: HashSet<u32>,
@@ -245,6 +292,8 @@ pub struct MonitorApp {
     pub note: Option<&'static str>,
     /// When the last reading was taken, and whether what it changed has been drawn.
     last_sample: Option<Instant>,
+    /// Seconds without a reading before the one that comes.
+    missed: usize,
     waiting_for_draw: bool,
     tick_armed: bool,
     nvidia: Option<Nvidia>,
@@ -298,12 +347,25 @@ impl MonitorApp {
             expanded: HashSet::new(),
             pane: true,
             top: 0,
+            go: Go::Keep,
             targets: Vec::new(),
             focus_after: None,
             menu: None,
             menu_priority: false,
             menu_click: None,
             warning: None,
+            span: Span::default(),
+            bar: window_bar::Place::default(),
+            built_bar: None,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
+            searching: false,
+            opened: None,
+            opened_rows: Vec::new(),
+            startup_search: String::new(),
+            add_search: String::new(),
+            add_field: None,
+            startup_note: None,
             silent: HashMap::new(),
             waiting: HashSet::new(),
             user,
@@ -316,6 +378,7 @@ impl MonitorApp {
             acted: Vec::new(),
             note: None,
             last_sample: None,
+            missed: 0,
             waiting_for_draw: false,
             tick_armed: false,
             nvidia: None,
@@ -338,7 +401,7 @@ impl MonitorApp {
             app_id: "sash-system-monitor".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         self.blur = ctl.has_blur();
         self.apply_theme();
@@ -422,35 +485,32 @@ impl MonitorApp {
             .iter()
             .filter_map(|p| Some((Target::new(p.pid, p.start)?, p.clone())))
             .collect();
+        let missed = std::mem::take(&mut self.missed);
         let h = &mut self.histories;
         if !snapshot.first {
-            h.cpu.push(snapshot.cpu);
+            h.cpu.push_after(missed, snapshot.cpu);
             h.cores.resize_with(snapshot.cores.len(), History::default);
             for (c, v) in h.cores.iter_mut().zip(&snapshot.cores) {
-                c.push(*v);
+                c.push_after(missed, *v);
             }
             let mem = snapshot.memory;
-            h.memory.push(if mem.total > 0 {
+            let used = if mem.total > 0 {
                 mem.used() as f64 / mem.total as f64
             } else {
                 0.0
-            });
-            push_rate(
-                &mut h.disk_peak,
-                &mut h.disk_read,
-                &mut h.disk_written,
-                snapshot.disk_read,
-                snapshot.disk_written,
-            );
-            push_rate(
-                &mut h.net_peak,
-                &mut h.net_in,
-                &mut h.net_out,
-                snapshot.net_in,
-                snapshot.net_out,
-            );
-            h.graphics
-                .push(main_gpu(&snapshot.gpus).and_then(|g| g.busy).unwrap_or(0.0) / 100.0);
+            };
+            h.memory.push_after(missed, used);
+            for (history, rate) in [
+                (&mut h.disk_read, snapshot.disk_read),
+                (&mut h.disk_written, snapshot.disk_written),
+                (&mut h.net_in, snapshot.net_in),
+                (&mut h.net_out, snapshot.net_out),
+            ] {
+                history.skip(missed, rate);
+                history.push_rate(rate);
+            }
+            let busy = main_gpu(&snapshot.gpus).and_then(|g| g.busy);
+            h.graphics.push_after(missed, busy.unwrap_or(0.0) / 100.0);
         }
         self.snapshot = snapshot;
         // Selected rows that ended are forgotten; so are opened ones.
@@ -468,11 +528,12 @@ impl MonitorApp {
             .collect();
         self.silent.retain(|pid, _| live.contains(pid));
         self.waiting.retain(|pid| live.contains(pid));
-        self.track_row();
+        self.track_row(missed);
         self.rebuild();
     }
 
-    fn track_row(&mut self) {
+    /// A reading for the chosen row's charts, `missed` seconds without one before it.
+    fn track_row(&mut self, missed: usize) {
         let Some(key) = self.selected.clone() else {
             self.row_history = RowHistory::default();
             return;
@@ -489,8 +550,9 @@ impl MonitorApp {
         let total = self.snapshot.memory.total.max(1) as f64;
         if let Some(row) = self.row(&key) {
             let (cpu, memory) = (row.cpu, row.memory);
-            self.row_history.cpu.push(cpu / 100.0);
-            self.row_history.memory.push(memory as f64 / total);
+            self.row_history.cpu.push_after(missed, cpu / 100.0);
+            let share = memory as f64 / total;
+            self.row_history.memory.push_after(missed, share);
         }
     }
 
@@ -504,6 +566,7 @@ impl MonitorApp {
         };
         let snapshot = sampler.sample(elapsed);
         self.last_sample = Some(Instant::now());
+        self.missed = (elapsed.as_secs_f64().round() as usize).saturating_sub(1);
         self.samples += 1;
         self.set_snapshot(snapshot);
     }
@@ -585,13 +648,14 @@ impl MonitorApp {
 
     pub fn select(&mut self, key: Option<RowKey>) {
         self.selected = key;
-        self.track_row();
+        self.track_row(0);
         self.rebuild();
     }
 
     pub fn set_search(&mut self, text: &str) {
         self.search = text.chars().take(128).collect();
         self.top = 0;
+        self.go = Go::Jump;
         self.rebuild();
     }
 
@@ -600,6 +664,7 @@ impl MonitorApp {
         self.filter = filter;
         self.page = Page::Processes;
         self.top = 0;
+        self.go = Go::Jump;
         self.rebuild();
     }
 
@@ -610,13 +675,19 @@ impl MonitorApp {
         self.column = column;
         model::sort(&mut self.rows, column);
         self.top = 0;
+        self.go = Go::Jump;
         self.rebuild();
     }
 
     pub fn go(&mut self, page: Page) {
         self.page = page;
         self.top = 0;
+        self.go = Go::Jump;
+        self.searching = false;
+        self.opened = None;
+        self.startup_note = None;
         if page == Page::Startup {
+            self.startup_search.clear();
             self.reload_startups();
         }
         self.rebuild();
@@ -880,11 +951,41 @@ impl MonitorApp {
         let (Some(user), Some(s)) = (self.autostart.0.clone(), self.startups.get(i)) else {
             return;
         };
-        if autostart::set_enabled(&user, s, !s.enabled).is_err() {
-            self.note = Some("That startup app could not be changed.");
-        }
+        self.startup_note = autostart::set_enabled(&user, s, !s.enabled)
+            .err()
+            .map(|_| StartupNote::Failed("That startup app could not be changed."));
         self.reload_startups();
         self.focus_after = Some(Control::Startup(i));
+        self.rebuild();
+    }
+
+    /// Adds an installed app: a copy of its own desktop file, as Settings does it.
+    fn add_startup(&mut self, i: usize) {
+        let (Some(user), Some(entry)) = (&self.autostart.0, self.apps.entries.get(i)) else {
+            return;
+        };
+        self.startup_note = Some(match autostart::add(user, entry) {
+            Ok(()) => StartupNote::Added(entry.id.clone()),
+            Err(_) => StartupNote::Failed("The app could not be added."),
+        });
+        self.startup_search.clear();
+        self.reload_startups();
+        self.focus_after = Some(Control::UndoAdd);
+        self.rebuild();
+    }
+
+    fn undo_add(&mut self) {
+        let Some(StartupNote::Added(id)) = self.startup_note.take() else {
+            return;
+        };
+        let added = self.startups.iter().find(|s| s.id == id);
+        if let (Some(user), Some(s)) = (&self.autostart.0, added)
+            && autostart::remove(user, s).is_err()
+        {
+            self.startup_note = Some(StartupNote::Failed("The app could not be taken away."));
+        }
+        self.reload_startups();
+        self.focus_after = Some(Control::Open(Opened::Add));
         self.rebuild();
     }
 
@@ -1001,10 +1102,87 @@ impl MonitorApp {
             .map(|s| s.id)
     }
 
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is System monitor's (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
     pub fn rebuild(&mut self) {
+        let focused = self.ui.focused().and_then(|f| self.control_of(f));
+        // The fields' selection and caret outlive the page built again.
+        let edit = |ui: &Ui, field: Option<NodeId>| field.and_then(|f| ui.field_edit(f));
+        let search_edit = edit(&self.ui, self.search_field);
+        let add_edit = edit(&self.ui, self.add_field);
         self.ui.begin_batch();
-        self.rebuild_now();
+        let base = self.rebuild_now();
         self.ui.end_batch();
+        // What opens under the bar goes under what is in it: after the layout.
+        self.ui.begin_batch();
+        self.build_layers(base);
+        for (field, edit) in [(self.search_field, search_edit), (self.add_field, add_edit)] {
+            if let (Some(field), Some(edit)) = (field, edit) {
+                self.ui.set_field_edit(field, edit);
+            }
+        }
+        if let Some(c) = self.focus_after.take().or(focused) {
+            // What was in the bar may be behind the three dots now.
+            let in_bar = matches!(
+                c,
+                Control::Sidebar
+                    | Control::Search
+                    | Control::OpenSearch
+                    | Control::Filter(_)
+                    | Control::Span(_)
+                    | Control::EndTask
+                    | Control::Pane
+                    | Control::Open(_)
+            );
+            let menu = || {
+                self.node_of(&Control::Open(Opened::Menu))
+                    .filter(|_| in_bar)
+            };
+            let node = self.node_of(&c).or_else(menu);
+            if node.is_some() {
+                self.ui.refocus(node);
+            }
+        }
+        self.ui.end_batch();
+        self.settle_bar();
+    }
+
+    /// Closes what is open under the bar; the keyboard goes back to its button.
+    fn close_opened(&mut self) {
+        if let Some(opened) = self.opened.take() {
+            self.add_search.clear();
+            self.focus_after = Some(Control::Open(opened));
+            self.rebuild();
+        }
+    }
+
+    /// Up and Down in what is open under the bar.
+    fn step_opened(&mut self, down: bool) {
+        let rows = &self.opened_rows;
+        let at = self
+            .ui
+            .focused()
+            .and_then(|f| rows.iter().position(|n| *n == f));
+        let to = match at {
+            Some(at) if down => at + 1,
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(n) = rows.get(to) {
+            self.ui.set_focus(Some(*n));
+        }
     }
 
     /// The selected row's key, if it is shown (keyboard shortcuts act on it).
@@ -1019,6 +1197,10 @@ impl MonitorApp {
                     let Some(control) = self.control_of(node) else {
                         continue;
                     };
+                    // A choice in the menu or the list of apps closes it.
+                    if self.opened.is_some() && control != Control::AddSearch {
+                        self.close_opened();
+                    }
                     self.focus_after = Some(control.clone());
                     // Anything chosen while the sidebar shows over the page closes it
                     // (a page from it, or a control of the page beside it).
@@ -1037,7 +1219,7 @@ impl MonitorApp {
                     // coordinates, with the list's scrolling already in them).
                     let click = self.menu_click.take();
                     self.selected = Some(key.clone());
-                    self.track_row();
+                    self.track_row(0);
                     self.rebuild();
                     let at = match click {
                         Some((x, y)) => Some(MenuAt::Pointer(Rect::new(
@@ -1055,7 +1237,9 @@ impl MonitorApp {
                         self.open_menu(key, at, ctl);
                     }
                 }
-                UiEvent::TextChanged(node) if Some(node) == self.search_field => {
+                UiEvent::TextChanged(node)
+                    if Some(node) == self.search_field || Some(node) == self.add_field =>
+                {
                     let text: String = self
                         .ui
                         .field_text(node)
@@ -1063,31 +1247,46 @@ impl MonitorApp {
                         .chars()
                         .take(128)
                         .collect();
-                    if text == self.search {
+                    let typed = match self.page {
+                        _ if Some(node) == self.add_field => &mut self.add_search,
+                        Page::Startup => &mut self.startup_search,
+                        _ => &mut self.search,
+                    };
+                    // Rebuilding puts the text back in the field: not a change.
+                    if text == *typed {
                         continue;
                     }
-                    self.search = text;
-                    self.top = 0;
-                    if self.page != Page::Processes {
-                        self.page = Page::Processes;
+                    *typed = text;
+                    if self.page == Page::Processes {
+                        self.top = 0;
+                        self.go = Go::Jump;
                     }
                     self.focus_after = None;
                     self.rebuild();
-                    self.ui.refocus(self.search_field);
                 }
                 UiEvent::Escape => {
-                    if self.warning.is_none() && self.sidebar.close_over() {
-                        self.focus_after = Some(Control::Sidebar);
-                        self.rebuild();
-                    } else if self.warning.take().is_some() {
+                    if self.warning.take().is_some() {
                         self.focus_after = None;
                         self.rebuild();
+                    } else if self.opened.is_some() {
+                        self.close_opened();
+                    } else if self.sidebar.close_over() {
+                        self.focus_after = Some(Control::Sidebar);
+                        self.rebuild();
+                    } else if self.node_of(&Control::Search).is_some()
+                        && self.node_of(&Control::OpenSearch).is_some()
+                    {
+                        self.open_search();
                     }
                 }
-                UiEvent::Scroll(dy) => self.scroll(dy),
+                UiEvent::Scroll(dy) if self.opened.is_none() => self.scroll(dy),
                 _ => {}
             }
         }
+        if self.ui.take_press_away() {
+            self.close_opened();
+        }
+        self.settle_rows();
     }
 
     fn activate(&mut self, control: Control, ctl: Option<&mut Ctl>) {
@@ -1138,9 +1337,8 @@ impl MonitorApp {
             }
             Control::ClearSearch => {
                 self.search.clear();
-                self.focus_after = None;
+                self.focus_after = Some(Control::Search);
                 self.rebuild();
-                self.ui.refocus(self.search_field);
             }
             Control::AllProcesses(c) => {
                 self.page = Page::Processes;
@@ -1148,6 +1346,22 @@ impl MonitorApp {
                 self.sort_by(c);
             }
             Control::Startup(i) => self.toggle_startup(i),
+            Control::Search | Control::AddSearch => {}
+            Control::OpenSearch => self.open_search(),
+            Control::Find => self.find(),
+            Control::Span(span) => {
+                self.span = span;
+                self.rebuild();
+            }
+            Control::Open(opened) => {
+                self.opened = Some(opened);
+                if opened == Opened::Add {
+                    self.focus_after = Some(Control::AddSearch);
+                }
+                self.rebuild();
+            }
+            Control::AddApp(i) => self.add_startup(i),
+            Control::UndoAdd => self.undo_add(),
             Control::WarnCancel => {
                 self.warning = None;
                 self.focus_after = None;
@@ -1166,8 +1380,19 @@ impl MonitorApp {
     fn key(&mut self, input: &Input, mods: Modifiers, ctl: &mut Ctl) -> bool {
         // Ctrl+B shows or hides the sidebar, wherever the focus is (also in the search
         // field, which would otherwise type nothing with it).
+        if self.opened.is_some() {
+            if let Input::Key(k @ (Key::Up | Key::Down)) = input {
+                self.step_opened(*k == Key::Down);
+                return true;
+            }
+            return matches!(input, Input::Shortcut('b' | 'f'));
+        }
         if self.warning.is_none() && matches!(input, Input::Shortcut('b')) {
             self.toggle_sidebar();
+            return true;
+        }
+        if self.warning.is_none() && matches!(input, Input::Shortcut('f')) {
+            self.find();
             return true;
         }
         if self.warning.is_some() || self.page != Page::Processes {
@@ -1325,6 +1550,7 @@ impl MonitorApp {
             for rect in self.take_changes().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 }
@@ -1335,18 +1561,6 @@ fn refusal_text(r: Refused) -> &'static str {
         Refused::NotYours => "Only your own processes can be changed.",
         Refused::Denied => "The system did not allow that.",
     }
-}
-
-/// Pushes two rates as shares of the largest of the last minute.
-fn push_rate(peaks: &mut Vec<f64>, a: &mut History, b: &mut History, x: f64, y: f64) {
-    peaks.push(x.max(y));
-    if peaks.len() > HISTORY {
-        peaks.remove(0);
-    }
-    // At least 1 MB/s full scale, so a quiet machine draws a quiet chart.
-    let peak = peaks.iter().copied().fold(1024.0 * 1024.0, f64::max);
-    a.push(x / peak);
-    b.push(y / peak);
 }
 
 /// The card the Graphics page follows: the first that says how busy it is, else the
@@ -1389,6 +1603,11 @@ impl App for MonitorApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { surface } => {
                 if self.menu.as_ref().is_some_and(|m| m.surface == surface) {
@@ -1421,7 +1640,12 @@ impl App for MonitorApp {
                 // reaches nothing: the page under it is inert meanwhile).
                 if let Input::Pointer(Pointer::Press { x, y }) = &input
                     && self.sidebar.mode() == SidebarMode::Over
-                    && build::beside_over(*x, *y)
+                    && if *y >= f64::from(BAR) {
+                        *x >= f64::from(build::SIDEBAR + 1)
+                    } else {
+                        // On the bar, where nothing is.
+                        self.ui.hit(*x, *y).is_none()
+                    }
                     && self.sidebar.close_over()
                 {
                     self.focus_after = Some(Control::Sidebar);
@@ -1487,6 +1711,10 @@ impl App for MonitorApp {
         for rect in View::frame(&mut self.ui, now).rects() {
             ctl.damage(surface, *rect);
         }
+        self.settle_rows();
+        for rect in self.ui.take_damage().rects() {
+            ctl.damage(surface, *rect);
+        }
     }
 }
 
@@ -1510,6 +1738,7 @@ pub fn system() -> MonitorApp {
         ("sash-system-monitor", Apps::add_system_monitor),
         ("sash-calculator", Apps::add_calculator),
         ("sash-calendar", Apps::add_calendar),
+        ("sash-terminal", Apps::add_terminal),
     ] {
         if sash_ui::apps::built_in_installed(program) {
             add(&mut apps);

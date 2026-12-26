@@ -21,10 +21,11 @@ pub enum AppIcon {
     SystemMonitor,
     Calculator,
     Calendar,
+    Terminal,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 8] = [
+    pub const ALL: [AppIcon; 9] = [
         AppIcon::Files,
         AppIcon::Settings,
         AppIcon::Software,
@@ -33,6 +34,7 @@ impl AppIcon {
         AppIcon::SystemMonitor,
         AppIcon::Calculator,
         AppIcon::Calendar,
+        AppIcon::Terminal,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -45,6 +47,7 @@ impl AppIcon {
             AppIcon::SystemMonitor => include_bytes!("../../icons/apps/system-monitor.svg"),
             AppIcon::Calculator => include_bytes!("../../icons/apps/calculator.svg"),
             AppIcon::Calendar => include_bytes!("../../icons/apps/calendar.svg"),
+            AppIcon::Terminal => include_bytes!("../../icons/apps/terminal.svg"),
         }
     }
 
@@ -67,6 +70,8 @@ impl AppIcon {
             Some(AppIcon::Calculator)
         } else if i == apps.calendar_app {
             Some(AppIcon::Calendar)
+        } else if i == apps.terminal {
+            Some(AppIcon::Terminal)
         } else {
             None
         }

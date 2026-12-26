@@ -344,18 +344,23 @@ impl SettingsApp {
         if self.menu.pending.is_none() || self.menu.choices.len() <= controls::MENU_ROWS {
             return false;
         }
-        let first = controls::scrolled(
-            self.menu.first,
-            by,
-            self.menu.choices.len(),
-            controls::MENU_ROWS,
-        );
-        if first != self.menu.first {
-            self.menu.first = first;
+        self.ui.roll_rows(controls::MENU_CHOICES, by as isize);
+        self.menu_settle();
+        true
+    }
+
+    /// The first row shown follows what scrolled; the rows that came to show are built.
+    pub(super) fn menu_settle(&mut self) {
+        let Some(first) = self.ui.row_at_top(controls::MENU_CHOICES) else {
+            return;
+        };
+        let moved = first != self.menu.first;
+        self.menu.first = first;
+        if moved || self.ui.rows_stale(controls::MENU_CHOICES) {
             let before = self.layer_focus();
             self.rebuild_layer(before);
+            self.ui.point_again();
         }
-        true
     }
 
     /// The menu's search text changed: the list again, from the top.
@@ -504,6 +509,11 @@ mod tests {
         app.rebuild();
         assert!(app.overlay_shown);
         let field = app.layer_field(&"Password".into()).expect("the field");
+        // The bar is not under it.
+        let children = app.ui.tree().get(app.layer).expect("layer").children();
+        let host = app.ui.tree().get(children[0]).expect("host").children();
+        let scrim = app.ui.tree().get(host[0]).expect("scrim").rect();
+        assert_eq!((scrim.y, scrim.bottom()), (BAR, WINDOW.1 as i32));
         app.ui.set_focus(Some(field));
         app.ui.set_field_text(field, "secret");
         app.rebuild();

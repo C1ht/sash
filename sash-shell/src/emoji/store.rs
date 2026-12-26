@@ -42,7 +42,7 @@ impl Store {
     pub fn load(path: &Path) -> Self {
         let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
         small
-            .then(|| std::fs::read_to_string(path).ok())
+            .then(|| sash_ui::plain::read_text(path, MAX_FILE).ok())
             .flatten()
             .map(|t| Self::parse(&t))
             .unwrap_or_default()

@@ -443,6 +443,26 @@ impl Screen {
         self.socket.shutdown(std::net::Shutdown::Both).unwrap();
     }
 
+    /// The same with a picture that is still to fade: sash-wm keeps its copy of the socket,
+    /// shut for sending.
+    pub fn hang_up_but_listen(&self) {
+        self.socket.shutdown(std::net::Shutdown::Write).unwrap();
+    }
+
+    /// Told to fade within `at_most`?
+    pub fn told(&mut self, at_most: Duration) -> bool {
+        self.socket.set_read_timeout(Some(at_most)).unwrap();
+        let mut byte = [0; 2];
+        self.socket
+            .read(&mut byte)
+            .is_ok_and(|n| byte[..n] == *b"F")
+    }
+
+    /// The picture has faded: sash-wm lets go of the socket.
+    pub fn faded(&self) {
+        self.hang_up();
+    }
+
     /// sash-dm closed its end (replies still waiting are skipped).
     pub fn closed(&mut self) {
         while self.next().is_some() {}

@@ -99,6 +99,7 @@ fn defaults() -> SettingsApp {
         ("pointer.speed", "0"),
         ("pointer.acceleration", "on"),
         ("pointer.scroll_speed", "100"),
+        ("pointer.smooth_scrolling", "on"),
         ("pointer.natural_scrolling", "off"),
         ("pointer.tap_to_click", "on"),
         ("cursor.size", "24"),
@@ -979,6 +980,37 @@ fn the_zoom_ends_after_233_ms_and_can_be_off() {
     assert!(App::animating(&app, 1));
     frames(&mut app, &[3000, 3234, 3900]);
     assert!(!App::animating(&app, 1));
+}
+
+/// What the header offers stands at its right, on the title's line, in the page (they once
+/// lay in the sidebar, under "About").
+#[test]
+fn the_header_has_its_controls() {
+    let (app, _) = ready();
+    let rect = |n: NodeId| app.ui.tree().get(n).expect("shown").rect();
+    let title = app
+        .ui
+        .tree()
+        .order()
+        .into_iter()
+        .filter(|n| {
+            matches!(app.ui.tree().get(*n).map(|n| &n.kind),
+                Some(sash_ui::tree::Kind::Label(l)) if said(&l.text) == "Disk Map")
+        })
+        .map(rect)
+        .find(|r| r.h > 21)
+        .expect("the title");
+    let (all, again) = (
+        rect(named(&app, "Show all files")),
+        rect(named(&app, "Count again")),
+    );
+    let map = rect(named(&app, "Videos, 52.0 GB"));
+    for control in [all, again] {
+        assert!(control.x > title.x, "{control:?} left of {title:?}");
+        assert!(control.y < title.bottom() && control.bottom() > title.y - 21);
+        assert!(control.bottom() < map.y, "over the map");
+    }
+    assert!(all.right() < again.x, "Count again is the last");
 }
 
 /// Every size down to the least fits, and Tab brings every control into view.

@@ -113,9 +113,9 @@ const CARD_GLYPH: i32 = 17;
 /// The card from the top and right of the screen (the toasts' place).
 pub const CARD_MARGIN: i32 = 21;
 
-const PART: TextStyle = TextStyle::new(13.0, 500).dm_sans();
-const PART_CHOSEN: TextStyle = TextStyle::new(13.0, 600).dm_sans();
-const COUNT_TEXT: TextStyle = TextStyle::new(17.0, 600).dm_sans();
+const PART: TextStyle = TextStyle::new(13.0, 500);
+const PART_CHOSEN: TextStyle = TextStyle::new(13.0, 600);
+const COUNT_TEXT: TextStyle = TextStyle::new(17.0, 600);
 
 /// What the tool takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1683,6 +1683,7 @@ impl Countdown {
         let label = ui.add(
             label_box,
             Node::label(Self::words(seconds))
+                .steady()
                 .text_style(PART)
                 .level(ink.text()),
         );

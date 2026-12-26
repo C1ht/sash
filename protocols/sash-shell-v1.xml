@@ -36,11 +36,13 @@
     (emoji_picker_show, emoji_picker_hide, emoji_picker_key, emoji_picker_pick,
     emoji_picker_close, set_text_selection); version 26 adds start_calendar; version
     27 adds the dock's keyboard (focus_dock) and show_desktop, and rounds a bigger
-    set_menu_preview picture more. Versions 14 and 15 are other features'
+    set_menu_preview picture more; version 28 adds place_apps and app_started (the apps
+    sash-wm starts get control groups of their own); version 29 the window menu; version
+    30 the Terminal in start_new. Versions 14 and 15 are other features'
     numbers.
   </description>
 
-  <interface name="sash_shell_v1" version="27">
+  <interface name="sash_shell_v1" version="30">
     <description summary="window state and actions for the shell">
       Bound once by the shell. Right after the bind, sash-wm sends window_state
       for every listed window. Unknown identifiers in requests are ignored.
@@ -210,6 +212,7 @@
       <entry name="system_monitor" value="5"/>
       <entry name="calculator" value="6"/>
       <entry name="calendar" value="7" since="26"/>
+      <entry name="terminal" value="8" since="30"/>
     </enum>
 
     <request name="start_new" since="13">
@@ -662,6 +665,27 @@
       <arg name="pidfd" type="fd"/>
     </event>
 
+    <request name="place_apps" since="28">
+      <description summary="the shell puts sash-wm's apps in groups of their own">
+        "Keep the desktop smooth" (owner, 2026-12-23): 1 while the user's systemd puts a
+        process in a control group of its own when the shell asks, 2 while it is slow to
+        answer, 0 when it cannot. While it is not 0 and session.keep_smooth is on,
+        app_started is sent for an app sash-wm starts itself (a first-party app, the
+        file dialog, the recovery terminal; never the shell, the login screen or the
+        screen reader); while it is 1 that app also waits before it runs until it is in
+        another group, at most 250 ms. Ends with the object.
+      </description>
+      <arg name="how" type="uint"/>
+    </request>
+
+    <event name="app_started" since="28">
+      <description summary="an app that is to get a group of its own">
+        A pidfd of an app sash-wm just started, only while place_apps is not 0. The shell
+        has it moved; the app sees that itself, so there is no answer.
+      </description>
+      <arg name="pidfd" type="fd"/>
+    </event>
+
     <event name="screen_reader_ended" since="23">
       <description summary="the screen reader is gone">
         The process of the last screen_reader_process exited (or was stopped). The
@@ -827,6 +851,49 @@
       </description>
       <arg name="display" type="uint"/>
     </event>
+
+    <enum name="window_menu_state" bitfield="true" since="29">
+      <entry name="maximized" value="1" summary="the window is maximized"/>
+      <entry name="can_maximize" value="2" summary="it can be maximized or restored now"/>
+      <entry name="on_top" value="4" summary="it is kept on top of the other windows"/>
+      <entry name="can_keep_on_top" value="8" summary="it floats: keeping it on top means something"/>
+    </enum>
+
+    <event name="window_menu" since="29">
+      <description summary="show a window's menu">
+        A right click on a window's bar, or mod+W: the shell shows the window menu
+        (minimize, maximize, keep on top, move to workspace, close) for this window, its
+        top left corner at x, y in the logical coordinates of the display with this number
+        (as emoji_picker_show counts them), kept inside it. The shell uses an overlay
+        surface with a dismiss grab. Never sent while the session is locked, on the login
+        screen, or while a surface holds the keyboard exclusively.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="display" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="state" type="uint" enum="window_menu_state"/>
+    </event>
+
+    <request name="set_maximized" since="29">
+      <description summary="maximize a window, or restore it">
+        What the bar's button does. Ignored for an unknown identifier, a fullscreen window
+        and while the session is locked.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="maximized" type="uint" summary="1 or 0"/>
+    </request>
+
+    <request name="set_on_top" since="29">
+      <description summary="keep a floating window above the other ones">
+        Only a place in the stacking of the floating windows (below a fullscreen window and
+        the shell's own surfaces), for the session; the window's dialogs come with it.
+        Ignored for an unknown identifier, a tile, a fullscreen window and while the session
+        is locked.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="on_top" type="uint" summary="1 or 0"/>
+    </request>
   </interface>
 
   <interface name="sash_shell_output_v1" version="1">

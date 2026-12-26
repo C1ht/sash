@@ -7,6 +7,9 @@
 # dconf or session bus.
 #
 # Usage: probe.py GTK_MAJOR SECONDS [CSS_FILE...]
+# GTK_MAJOR "adw" is a libadwaita app (GTK 4): only the headerbar window.
+# With PROBE_ICONS=1 it also prints which file each window button icon comes from, and
+# compares every icon of the theme in use with the same icon under plain Adwaita.
 # Prints the GtkSettings values the theme depends on (at start and on every change),
 # the CSS parse errors of each CSS_FILE, and opens two windows: "plain" (GTK's own
 # title bar, or Sash's bar if the compositor offers server-side decorations) and
@@ -14,7 +17,8 @@
 import os
 import sys
 
-major = sys.argv[1]
+adw = sys.argv[1] == "adw"
+major = "4" if adw else sys.argv[1]
 seconds = int(sys.argv[2])
 css_files = sys.argv[3:]
 
@@ -24,7 +28,12 @@ gi.require_version("Gtk", f"{major}.0")
 gi.require_version("Gdk", f"{major}.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-if major == "3":
+if adw:
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw  # noqa: E402
+
+    Adw.init()
+elif major == "3":
     Gtk.init(None)
 else:
     Gtk.init()
@@ -34,6 +43,7 @@ KEYS = [
     "gtk-theme-name",
     "gtk-decoration-layout",
     "gtk-font-name",
+    "gtk-icon-theme-name",
     "gtk-application-prefer-dark-theme",
 ]
 if major == "4":
@@ -91,8 +101,67 @@ if extra:
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
+
+
+def icon_file(theme, name, size=16):
+    if major == "3":
+        info = theme.lookup_icon(name, size, 0)
+        return info and info.get_filename()
+    if not theme.has_icon(name):
+        return None
+    file = theme.lookup_icon(name, None, size, 1, Gtk.TextDirection.LTR, 0).get_file()
+    return file and file.get_uri()
+
+
+BUTTONS = [f"window-{n}-symbolic" for n in ("close", "maximize", "restore", "minimize")]
+
+
+def show_icons(prefix):
+    if major == "3":
+        theme = Gtk.IconTheme.get_default()
+        plain = Gtk.IconTheme()
+        plain.set_custom_theme("Adwaita")
+        names = plain.list_icons(None)
+    else:
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        plain = Gtk.IconTheme(theme_name="Adwaita")
+        plain.set_search_path(theme.get_search_path())
+        plain.set_resource_path(theme.get_resource_path())
+        names = plain.get_icon_names()
+    for name in BUTTONS:
+        print(f"gtk{major} {prefix} icon {name} = {icon_file(theme, name)}", flush=True)
+    compared = 0
+    other = set()
+    for name in names:
+        for size in (16, 24, 32, 48, 128):
+            compared += 1
+            if icon_file(theme, name, size) != icon_file(plain, name, size):
+                other.add(name)
+    print(f"gtk{major} {prefix} icons: {len(names)} names, {compared} lookups,"
+          f" not Adwaita's: {sorted(other)}", flush=True)
+
+
+if os.environ.get("PROBE_ICONS"):
+    show_icons("start")
+    # After GTK itself has heard the change.
+    settings.connect(
+        "notify::gtk-icon-theme-name",
+        lambda *_: GLib.timeout_add(200, lambda: show_icons("changed")),
+    )
+
 windows = []
 for name, header in (("plain", False), ("headerbar", True)):
+    if adw:
+        if header:
+            w = Adw.Window(title=f"probe {name}")
+            w.set_default_size(420, 160)
+            view = Adw.ToolbarView()
+            view.add_top_bar(Adw.HeaderBar())
+            view.set_content(Gtk.Label(label="libadwaita"))
+            w.set_content(view)
+            w.present()
+            windows.append(w)
+        continue
     w = Gtk.Window()
     w.set_title(f"probe {name}")
     w.set_default_size(420, 160)
@@ -133,8 +202,8 @@ def heights(widget, depth=0):
 
 def report():
     for w in windows:
-        bar = w.get_titlebar()
-        if bar is not None and major == "3":
+        bar = w.get_titlebar() if major == "3" else None
+        if bar is not None:
             heights(bar)
     return False
 

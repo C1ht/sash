@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Text Editor in sash-wm (owner, 2026-12-14; CLAUDE.md "Text Editor"): Sash's bar
-//! (owner, 2026-12-18; integrated decorations stay for a first-party app that asks), and
-//! sash_text_editor_v1 (only the shell and Files send; paths wait for the editor and
+//! (owner, 2026-12-18), and sash_text_editor_v1 (only the shell and Files send; paths wait for the editor and
 //! are passed on unchanged).
 
 use wayland_client::Connection;
-use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 
-use super::{
-    client::TestClient,
-    decorations::size,
-    harness::{
-        Harness,
-        keys::{ALT, F},
-    },
-};
+use super::{client::TestClient, harness::Harness};
 use crate::{
     layout::{WindowId, decor::Decoration},
     text_editor::{MAX_PATH, MAX_WAITING},
@@ -33,84 +24,6 @@ fn client(stream: std::os::unix::net::UnixStream) -> TestClient {
     TestClient::from_connection(Connection::from_socket(stream).expect("connection"))
 }
 
-/// A first-party client asking for client-side decorations draws its own top row: it
-/// is told client-side, gets no bar (floating too), and keeps the outline, the
-/// rounding and the resize zones (it is still drawn as server-side). Its own maximize
-/// works while tiled, and its own minimize minimizes. An ordinary client asking the
-/// same is still answered server-side (decorations.rs).
-#[test]
-fn a_first_party_window_draws_its_own_top_row() {
-    let mut harness = Harness::new();
-    let files = privileged(&mut harness, Role::Files);
-    harness.run_with_remote(move |server| {
-        let mut c = client(files);
-        let w = c.create_window_without_commit();
-        let decoration = c.decorate(&w, Some(DecorationMode::ClientSide));
-        w.surface.commit();
-        c.dispatch_until("initial configure", |e| e.configures > 0);
-        c.ack_and_commit(&w);
-        assert_eq!(
-            c.decoration_modes(&decoration),
-            [DecorationMode::ClientSide]
-        );
-        let tiled = size(&c, &w);
-        server.on_server(|h| {
-            let layout = &h.server.state.windows.layout;
-            assert!(layout.is_integrated(WindowId(1)));
-            assert!(
-                h.server
-                    .state
-                    .windows
-                    .by_id(WindowId(1))
-                    .is_some_and(|m| m.server_side)
-            );
-        });
-        // Floating: no bar, so the client keeps the whole rectangle less the outline.
-        server.on_server(|h| h.chord(&[ALT, F]));
-        c.roundtrip();
-        c.ack_and_commit(&w);
-        let floating = size(&c, &w);
-        assert_eq!(floating, tiled, "no bar while floating");
-        server.on_server(|h| {
-            let decoration = h.server.state.windows.layout.decoration(WindowId(1));
-            assert_eq!(decoration, Decoration::BORDER, "the outline only");
-            h.chord(&[ALT, F]);
-        });
-        c.roundtrip();
-        c.ack_and_commit(&w);
-        // Its own maximize, while tiled (an ordinary client's is refused there).
-        w.toplevel.set_maximized();
-        c.roundtrip();
-        assert!(c.config(&w).is_some_and(|k| k.maximized), "maximized");
-        w.toplevel.unset_maximized();
-        c.roundtrip();
-        assert!(c.config(&w).is_some_and(|k| !k.maximized));
-        // Its own minimize.
-        w.toplevel.set_minimized();
-        c.roundtrip();
-        server.on_server(|h| {
-            assert!(h.server.state.windows.layout.is_minimized(WindowId(1)));
-        });
-    });
-}
-
-/// An ordinary client's minimize request is still ignored (only the integrated top row
-/// has a minimize button of its own).
-#[test]
-fn an_ordinary_clients_minimize_is_ignored() {
-    let mut harness = Harness::new();
-    let socket = harness.socket_path();
-    harness.run_with_remote(move |server| {
-        let mut c = TestClient::connect(&socket);
-        let w = c.create_window();
-        w.toplevel.set_minimized();
-        c.roundtrip();
-        server.on_server(|h| {
-            assert!(!h.server.state.windows.layout.is_minimized(WindowId(1)));
-        });
-    });
-}
-
 /// Who sees sash_text_editor_v1: the shell, Files and the editor; not Settings, not
 /// Software, not Gallery, not an ordinary client.
 #[test]
@@ -126,6 +39,7 @@ fn only_the_shell_files_and_the_editor_see_the_protocol() {
         Role::Gallery,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))
@@ -400,10 +314,7 @@ fn the_real_editor_has_sashs_bar_and_opens_what_the_shell_sends() {
         let (tx, rx) = std::sync::mpsc::channel();
         server.on_server(move |h| {
             let layout = &h.server.state.windows.layout;
-            let tiled = (
-                layout.is_integrated(WindowId(1)),
-                layout.decoration(WindowId(1)),
-            );
+            let tiled = layout.decoration(WindowId(1));
             h.server
                 .state
                 .run_action(crate::keybinds::Action::ToggleFloating);
@@ -413,10 +324,12 @@ fn the_real_editor_has_sashs_bar_and_opens_what_the_shell_sends() {
                 .run_action(crate::keybinds::Action::ToggleFloating);
             tx.send((tiled, floating)).unwrap();
         });
-        let ((integrated, tiled), floating) = rx.recv().unwrap();
-        assert!(!integrated, "Sash's bar, not its own top row");
-        assert_eq!(tiled, Decoration::BORDER, "the outline while tiled");
-        assert_eq!(floating, Decoration::FULL, "the bar while floating");
+        let (tiled, floating) = rx.recv().unwrap();
+        // It fills its bar: the row stays while tiled.
+        let row = |d| Decoration { row: true, ..d };
+        assert_eq!(tiled, row(Decoration::BORDER), "the outline while tiled");
+        assert!(floating.bar, "the bar while floating");
+        assert_eq!(floating.border, Decoration::FULL.border);
         // Typed keys reach the text (the window has focus when it maps).
         for _ in 0..20 {
             rt.dispatch(Some(Duration::from_millis(5)))

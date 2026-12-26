@@ -32,8 +32,8 @@ const CHIP_GAP: i32 = 8;
 const ITEM_RADIUS: f32 = 21.0;
 /// The selected card's accent ring, outside the card.
 const RING: i32 = 2;
-const APPS: TextStyle = TextStyle::new(13.0, 500).dm_sans();
-const NUMBER: TextStyle = TextStyle::new(13.0, 600).dm_sans();
+const APPS: TextStyle = TextStyle::new(13.0, 500);
+const NUMBER: TextStyle = TextStyle::new(13.0, 600);
 
 /// One workspace as the panel shows it: the names of its apps (client text, the most
 /// recent first), or none for an empty one.

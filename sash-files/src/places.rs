@@ -68,7 +68,7 @@ pub fn user_dirs_text(home: &Path) -> Option<String> {
     if meta.len() > MAX_FILE {
         return None;
     }
-    std::fs::read_to_string(path).ok()
+    sash_ui::plain::read_text(&path, MAX_FILE).ok()
 }
 
 /// The user's data folder: `$XDG_DATA_HOME` when it is absolute, else

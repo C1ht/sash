@@ -84,6 +84,15 @@ pub(super) const ACCELERATION: Switch = Switch {
     detail: "The pointer goes further when the mouse moves faster",
 };
 
+/// Whether Sash's apps glide when they scroll (owner, 2026-12-26).
+pub(super) const SMOOTH: Switch = Switch {
+    key: "pointer.smooth_scrolling",
+    title: "Smooth scrolling",
+    detail: "In Sash's own apps, pages glide instead of jumping",
+};
+/// Its line while Animations is off: nothing glides then.
+const SMOOTH_STILL: &str = "In Sash's own apps. Nothing glides while Animations is off";
+
 pub(super) const CURSOR: Choice = Choice {
     key: "cursor.size",
     title: "Cursor size",
@@ -352,6 +361,18 @@ impl SettingsApp {
         self.ui.add(group, hairline());
         self.device_switch(
             group,
+            &SMOOTH,
+            SMOOTH.title,
+            Some(if self.on("effects.animations") {
+                SMOOTH.detail
+            } else {
+                SMOOTH_STILL
+            }),
+            devices.mouse || devices.touchpad,
+        );
+        self.ui.add(group, hairline());
+        self.device_switch(
+            group,
             &POINTER_SWITCHES[0],
             "Scroll the way the content moves",
             Some("Natural scrolling"),
@@ -392,7 +413,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 )
 .full(full)
 .enter(enter)
-.terms("layout repeat pointer touchpad scrolling scroll speed wheel cursor tap shortcuts keybinds mouse")
+.terms("layout repeat pointer touchpad scrolling scroll speed smooth wheel cursor tap shortcuts keybinds mouse")
 .rows(&[
     find("Layouts", "keyboard layout language"),
     find("Delay before a held key repeats", "repeat delay"),
@@ -400,6 +421,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Shortcuts", "keybinds keyboard shortcuts"),
     find("Pointer speed", "mouse touchpad"),
     find("Mouse acceleration", "flat raw pointer games precision"),
+    find("Smooth scrolling", "scroll wheel glide jump touchpad"),
     find("Scroll the way the content moves", "natural scrolling"),
     find("Tap to click", "touchpad"),
     find("Cursor size", "pointer large"),

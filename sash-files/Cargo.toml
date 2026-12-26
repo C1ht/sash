@@ -22,6 +22,14 @@ sash-ui = { path = "../sash-ui" }
 nix = { version = "0.31", default-features = false, features = ["fs", "inotify"] }
 # UDisks2 for other drives (CLAUDE.md, "Files": through the same zbus as sash-shell).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# Compress and Extract (owner, 2026-12-25): exact versions, no bzip2, nothing in C. Only
+# Files' own window links them (`io::Archiver`), not the shell or Settings.
+# .tar.gz and .gz (owner, 2026-12-26): the version and the Rust backend already in the tree.
+flate2 = "1.1"
+zip = { version = "=9.10.1", default-features = false, features = ["aes-crypto", "deflate-flate2", "deflate64"] }
+sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["aes256", "compress", "util"] }
+tar = { version = "=0.4.47", default-features = false }
+lzma-rust2 = { version = "=0.27.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 
 [dev-dependencies]
 # A stand-in UDisks2 over a socket pair (tests only).

@@ -2,6 +2,8 @@
 
 //! Rasterisation: a line's glyphs through the cache into one ARGB8888 image.
 
+use std::rc::Rc;
+
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
     zeno::{Angle, Format, Transform},
@@ -108,6 +110,88 @@ pub(crate) fn draw(
     drop(placed);
     cache.end_draw();
     image
+}
+
+/// A character's picture (`TextStack::cell`): `left` and `top` are where its top left pixel
+/// is from the cell's left edge and the baseline (`top` is negative above it). A mask of
+/// coverage, one byte a pixel, or premultiplied R, G, B, A for a colour glyph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellGlyph {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub color: bool,
+    pub data: Vec<u8>,
+}
+
+/// The glyphs of `line` as one picture: masks join where they meet (the most coverage
+/// wins); with a colour glyph among them, that one alone.
+pub(crate) fn cell(
+    fonts: &mut Fonts,
+    scaler: &mut ScaleContext,
+    cache: &mut GlyphCache,
+    line: &Line,
+    scale: f32,
+) -> CellGlyph {
+    let scale = sanitize_scale(scale);
+    let px = line.style.size * scale;
+    cache.begin_draw();
+    let mut placed: Vec<_> = line
+        .glyphs
+        .iter()
+        .map(|glyph| {
+            let key = Key {
+                font: glyph.font,
+                id: glyph.id,
+                size: (px * 64.0).round() as u32,
+                weight: line.style.weight,
+                optical: (line.style.size * 4.0).round() as u16,
+                slant: line.style.slant,
+            };
+            let image = cache.get(key, || rasterise(fonts, scaler, key, px));
+            let x = (glyph.x * scale).round() as i32 + image.left;
+            let y = (glyph.y * scale).round() as i32 - image.top;
+            (image, x, y)
+        })
+        .filter(|(g, ..)| g.width > 0 && g.height > 0)
+        .collect();
+    cache.end_draw();
+    if let Some(at) = placed.iter().position(|(g, ..)| g.color) {
+        placed = vec![placed.swap_remove(at)];
+    }
+    let edge = |f: fn(i32, i32) -> i32, of: fn(&(Rc<GlyphImage>, i32, i32)) -> i32| {
+        placed.iter().map(of).reduce(f).unwrap_or(0)
+    };
+    let (x0, y0) = (edge(i32::min, |p| p.1), edge(i32::min, |p| p.2));
+    let x1 = edge(i32::max, |p| p.1 + p.0.width as i32);
+    let y1 = edge(i32::max, |p| p.2 + p.0.height as i32);
+    let (width, height) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let color = placed.first().is_some_and(|(g, ..)| g.color);
+    let data = match placed.as_slice() {
+        [(one, ..)] => one.data.clone(),
+        all => {
+            let mut data = vec![0; (width * height) as usize];
+            for (g, x, y) in all {
+                for (row, line) in g.data.chunks_exact(g.width as usize).enumerate() {
+                    let at = (*y - y0) as usize + row;
+                    let start = at * width as usize + (*x - x0) as usize;
+                    for (d, s) in data[start..].iter_mut().zip(line) {
+                        *d = (*d).max(*s);
+                    }
+                }
+            }
+            data
+        }
+    };
+    CellGlyph {
+        left: x0,
+        top: y0,
+        width,
+        height,
+        color,
+        data,
+    }
 }
 
 /// One glyph at `px` pixels; an empty image if the font or glyph has none.

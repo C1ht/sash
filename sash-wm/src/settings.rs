@@ -15,7 +15,8 @@
 //! The state file: `$XDG_STATE_HOME/sash/settings` (default `~/.local/state/sash/`),
 //! "key=value" lines, mode 0600 in a 0700 directory, written through a temporary file
 //! and a rename; anything that does not parse is ignored line by line (defaults
-//! stand). Nothing else reads or writes it: it is compositor state, not a user config
+//! stand). A file that cannot be read at all (too large, not text, not a regular file)
+//! gives the defaults; it stays as it is until a setting changes, which replaces it. Nothing else reads or writes it: it is compositor state, not a user config
 //! file.
 
 use std::{
@@ -46,7 +47,7 @@ pub const CURSOR_SIZES: [u32; 3] = [24, 36, 48];
 /// Blur strengths in logical pixels (owner, 2026-12-12: the Settings mockup's slider
 /// "Blur strength 55 px"; its stops are the design's Fibonacci scale).
 pub const BLUR_STRENGTHS: [u32; 5] = [13, 21, 34, 55, 89];
-/// Interface font sizes (owner, 2026-12-12: "Interface font Manrope, 13 px"; the sizes
+/// Interface font sizes (owner, 2026-12-12: "Interface font DM Sans, 13 px"; the sizes
 /// M14 compared by eye).
 pub const FONT_SIZES: [u32; 3] = [13, 14, 15];
 /// Pointer speeds in quarters of libinput's range (-1 to 1).
@@ -125,6 +126,9 @@ pub struct Settings {
     pub pointer_acceleration: bool,
     /// Percent, one of SCROLL_SPEEDS.
     pub scroll_speed: u32,
+    /// Sash's own apps glide when they scroll (owner, 2026-12-26). Only they act on it:
+    /// what clients are sent is the same either way.
+    pub smooth_scrolling: bool,
     pub natural_scrolling: bool,
     pub tap_to_click: bool,
     /// The glass effect, an effect toggle (owner, 2026-12-12): off draws the panels
@@ -175,6 +179,10 @@ pub struct Settings {
     /// `software.auto_update`, on or off, default off). The shell starts it; sash-wm
     /// only keeps it.
     pub software_auto_update: bool,
+    /// "Keep the desktop smooth" (owner, 2026-12-23: key `session.keep_smooth`, on or
+    /// off, default on): apps in groups of their own, kept out of the last tenth of the
+    /// memory. The shell applies it; sash-wm starts its own programs by it (trust.rs).
+    pub keep_smooth: bool,
     /// The Calculator's currency rates (owner, 2026-12-15: key `calculator.online`,
     /// on or off, default on). The Calculator applies it; sash-wm only keeps it.
     pub calculator_online: bool,
@@ -252,6 +260,7 @@ impl Default for Settings {
             pointer_speed: 0,
             pointer_acceleration: true,
             scroll_speed: 100,
+            smooth_scrolling: true,
             natural_scrolling: false,
             tap_to_click: true,
             glass: true,
@@ -271,6 +280,7 @@ impl Default for Settings {
             monitors_primary: String::new(),
             software_online: true,
             software_auto_update: false,
+            keep_smooth: true,
             calculator_online: true,
             media_online: true,
             desktop_icons: true,
@@ -304,7 +314,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 57] = [
+pub const KEYS: [&str; 59] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -321,6 +331,7 @@ pub const KEYS: [&str; 57] = [
     "pointer.speed",
     "pointer.acceleration",
     "pointer.scroll_speed",
+    "pointer.smooth_scrolling",
     "pointer.natural_scrolling",
     "pointer.tap_to_click",
     "effects.glass",
@@ -335,6 +346,7 @@ pub const KEYS: [&str; 57] = [
     "night_light.warmth",
     "software.online",
     "software.auto_update",
+    "session.keep_smooth",
     "calculator.online",
     "media.online",
     "desktop.icons",
@@ -775,6 +787,7 @@ impl Settings {
             "pointer.speed" => self.pointer_speed.to_string(),
             "pointer.acceleration" => on_off(self.pointer_acceleration),
             "pointer.scroll_speed" => self.scroll_speed.to_string(),
+            "pointer.smooth_scrolling" => on_off(self.smooth_scrolling),
             "pointer.natural_scrolling" => on_off(self.natural_scrolling),
             "pointer.tap_to_click" => on_off(self.tap_to_click),
             "effects.glass" => on_off(self.glass),
@@ -789,6 +802,7 @@ impl Settings {
             "night_light.warmth" => self.night_light_warmth.to_string(),
             "software.online" => on_off(self.software_online),
             "software.auto_update" => on_off(self.software_auto_update),
+            "session.keep_smooth" => on_off(self.keep_smooth),
             "calculator.online" => on_off(self.calculator_online),
             "media.online" => on_off(self.media_online),
             "desktop.icons" => on_off(self.desktop_icons),
@@ -879,6 +893,9 @@ impl Settings {
                 }
                 self.scroll_speed = v;
             }
+            "pointer.smooth_scrolling" => {
+                self.smooth_scrolling = parse_on_off(value).ok_or(invalid)?
+            }
             "pointer.natural_scrolling" => {
                 self.natural_scrolling = parse_on_off(value).ok_or(invalid)?
             }
@@ -900,6 +917,7 @@ impl Settings {
             "software.auto_update" => {
                 self.software_auto_update = parse_on_off(value).ok_or(invalid)?
             }
+            "session.keep_smooth" => self.keep_smooth = parse_on_off(value).ok_or(invalid)?,
             "calculator.online" => self.calculator_online = parse_on_off(value).ok_or(invalid)?,
             "media.online" => self.media_online = parse_on_off(value).ok_or(invalid)?,
             "desktop.icons" => self.desktop_icons = parse_on_off(value).ok_or(invalid)?,
@@ -1178,11 +1196,14 @@ pub fn state_path() -> Option<PathBuf> {
 }
 
 pub fn load(path: &Path) -> Settings {
-    match std::fs::metadata(path) {
-        Ok(m) if m.len() <= MAX_FILE => std::fs::read_to_string(path)
-            .map(|t| Settings::parse(&t))
-            .unwrap_or_default(),
-        _ => Settings::default(),
+    match crate::plain::read(path, MAX_FILE) {
+        Ok(text) => Settings::parse(&text),
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("the settings file cannot be read: the defaults are used");
+            }
+            Settings::default()
+        }
     }
 }
 
@@ -1196,11 +1217,12 @@ fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let tmp = dir.join(".settings.tmp");
+    // Always a new file: one left there could be a pipe, and opening that would wait.
+    let _ = std::fs::remove_file(&tmp);
     {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
         file.write_all(text.as_bytes())?;
@@ -2107,6 +2129,8 @@ mod tests {
             ("software.online", ""),
             ("software.auto_update", "yes"),
             ("software.auto_update", ""),
+            ("session.keep_smooth", "yes"),
+            ("session.keep_smooth", ""),
             ("calculator.online", "yes"),
             ("calculator.online", ""),
             ("media.online", "yes"),
@@ -2379,6 +2403,57 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(load(&path), s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Whatever has the settings file's name, reading it never waits, gives the
+    /// defaults and changes nothing; the next save puts a plain file there, also when
+    /// the temporary file's name is taken by a pipe.
+    #[test]
+    fn a_settings_file_that_is_no_file_is_the_defaults_and_never_waited_for() {
+        use std::os::unix::fs::{FileTypeExt, symlink};
+        let dir = std::env::temp_dir().join(format!("sash-settings-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let pipe = |name: &str| {
+            nix::unistd::mkfifo(&dir.join(name), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        };
+        let kept = Settings {
+            dim: false,
+            ..Settings::default()
+        };
+        pipe("pipe");
+        pipe(".settings.tmp");
+        symlink("pipe", dir.join("to-pipe")).unwrap();
+        symlink("/dev/zero", dir.join("to-device")).unwrap();
+        symlink("nothing", dir.join("to-nothing")).unwrap();
+        std::fs::write(dir.join("large"), " ".repeat(MAX_FILE as usize + 1)).unwrap();
+        std::fs::write(dir.join("not-text"), b"effects.dim=off\n\xff").unwrap();
+        std::fs::write(dir.join("real"), kept.serialize()).unwrap();
+        symlink("real", dir.join("link")).unwrap();
+        let at = dir.clone();
+        crate::plain::in_time("the settings file", move || {
+            for name in [
+                "pipe",
+                "to-pipe",
+                "to-device",
+                "to-nothing",
+                "folder",
+                "large",
+                "not-text",
+                "none",
+            ] {
+                assert_eq!(load(&at.join(name)), Settings::default(), "{name}");
+            }
+            // A link to a real one still works.
+            assert_eq!(load(&at.join("link")), kept);
+            // Reading left it alone; a changed setting replaces it.
+            let pipe = at.join("pipe");
+            assert!(std::fs::metadata(&pipe).unwrap().file_type().is_fifo());
+            save(&pipe, &kept).unwrap();
+            assert!(std::fs::symlink_metadata(&pipe).unwrap().is_file());
+            assert_eq!(load(&pipe), kept);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

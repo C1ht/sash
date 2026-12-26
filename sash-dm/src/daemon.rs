@@ -18,7 +18,7 @@
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::UnixStream,
@@ -153,6 +153,9 @@ pub struct Limits {
     /// and to show, from then, before the login screen goes anyway. With `open` and
     /// `ready` no more than the 13 s its sash-wm stays by itself.
     pub shown: Duration,
+    /// How long the login screen may take to fade to its last picture, before the desktop
+    /// is brought to the front anyway. It is part of `ready`, never on top of it.
+    pub fade: Duration,
     /// How long the login screen may take to end once told to, before it is killed; and
     /// for all but its sash-wm to be gone, once sash-greeter hung up.
     pub quit: Duration,
@@ -192,6 +195,8 @@ impl Limits {
         ready: Duration::from_secs(3),
         shown: Duration::from_secs(3),
         quit: Duration::from_secs(1),
+        // The fade itself is 144 ms.
+        fade: Duration::from_millis(233),
         glance: Duration::from_millis(10),
     };
 }
@@ -223,6 +228,11 @@ struct Greeter {
     /// Its worker watches for this to close; nothing is sent.
     _control: UnixStream,
     socket: Option<UnixStream>,
+    /// The same socket once the login is over: its other half is shut for good, and nothing
+    /// is read from it again. sash-wm holds it as long as its picture is still to fade.
+    picture: Option<UnixStream>,
+    /// Since when it fades: it was told to (`fades`).
+    fading: Option<Instant>,
     started: Instant,
     /// The number of its last hello; None: it has not said hello.
     number: Option<u64>,
@@ -282,6 +292,10 @@ enum Step {
 /// What the desktop may write into its pipe, in this order, and nothing else: it is
 /// ready to be shown; its first picture is on the screen.
 const NEWS: [u8; 2] = *b"RS";
+
+/// Tells the login screen's sash-wm to let its picture fade (greeter.rs there: whatever
+/// arrives means it).
+const FADE: u8 = b'F';
 
 struct Attempt {
     worker: u32,
@@ -386,6 +400,9 @@ impl<H: Host> Daemon<H> {
         fds.extend(socket.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
         fds.extend(control.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
         fds.extend(news.map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)));
+        // Its end only: there is nothing to read.
+        let picture = self.greeter.as_ref().and_then(|g| g.picture.as_ref());
+        fds.extend(picture.map(|s| PollFd::new(s.as_fd(), PollFlags::empty())));
         if poll(&mut fds, timeout).is_err() {
             // Interrupted: everything is looked at again.
             return;
@@ -402,6 +419,9 @@ impl<H: Host> Daemon<H> {
         }
         self.news();
         self.requests();
+        if let Some(g) = &mut self.greeter {
+            g.picture.take_if(|s| hung(s));
+        }
     }
 
     /// The next time something is due without anything happening.
@@ -569,6 +589,8 @@ impl<H: Host> Daemon<H> {
             Ok(Greeter {
                 worker,
                 _control: control,
+                picture: None,
+                fading: None,
                 socket: Some(ours),
                 started: now,
                 number: None,
@@ -1041,7 +1063,7 @@ impl<H: Host> Daemon<H> {
             self.end_greeter();
             return;
         }
-        g.socket = None;
+        g.picture = g.socket.take();
         g.clearing = true;
         g.push = Some(Push {
             at: now + self.limits.quit,
@@ -1132,8 +1154,20 @@ impl<H: Host> Daemon<H> {
         match o.step {
             Step::Opening(since) => end |= since + l.open <= now,
             Step::Preparing(since) => {
-                if screen && o.heard == 0 && now < since + l.ready {
-                    return;
+                if screen && now < since + l.ready {
+                    // The picture fades once the desktop is there, no sooner; for one that
+                    // says nothing, so that it has faded by the deadline.
+                    let late = since + l.ready.saturating_sub(l.fade) <= now;
+                    if (o.heard > 0 || late)
+                        && self.host.vt_in_front()
+                        && let Some(g) = &mut self.greeter
+                        && g.fades(now, l.fade)
+                    {
+                        return;
+                    }
+                    if o.heard == 0 {
+                        return;
+                    }
                 }
             }
             Step::Switched(since) => {
@@ -1262,6 +1296,7 @@ impl<H: Host> Daemon<H> {
             g.done = true;
             g.clearing = false;
             g.socket = None;
+            g.picture = None;
             g.push = Some(Push { at, kill: false });
             self.host.signal(g.worker, false);
         }
@@ -1292,6 +1327,29 @@ impl<H: Host> Daemon<H> {
             self.start = Some(now);
         }
     }
+}
+
+impl Greeter {
+    /// Whether the switch waits for the login screen's picture to fade. It is told to once,
+    /// by one byte, the only thing it hears after the login. It hangs up when it has faded,
+    /// or right after the login if nothing is to fade. Nobody waits longer than `at_most`.
+    fn fades(&mut self, now: Instant, at_most: Duration) -> bool {
+        let Some(mut picture) = self.picture.as_ref().filter(|s| !hung(s)) else {
+            return false;
+        };
+        if self.fading.is_none() && picture.write(&[FADE]).is_err() {
+            return false;
+        }
+        now < *self.fading.get_or_insert(now) + at_most
+    }
+}
+
+/// Whether nobody holds the other end of `socket` any more.
+fn hung(socket: &UnixStream) -> bool {
+    let mut fds = [PollFd::new(socket.as_fd(), PollFlags::empty())];
+    let gone = PollFlags::POLLHUP | PollFlags::POLLERR;
+    poll(&mut fds, PollTimeout::ZERO).is_ok()
+        && fds[0].revents().is_some_and(|r| r.intersects(gone))
 }
 
 impl Attempt {

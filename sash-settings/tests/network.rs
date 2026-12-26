@@ -18,7 +18,7 @@ use sash_shell::system::{
     },
 };
 use sash_text::ClientText;
-use sash_ui::{Canvas, Key, NodeId, Rect, Text, View};
+use sash_ui::{Canvas, Key, NodeId, Rect, Text};
 
 fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -63,8 +63,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 
 fn draw(app: &mut SettingsApp) -> Vec<u8> {
     let (w, h) = WINDOW;
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");

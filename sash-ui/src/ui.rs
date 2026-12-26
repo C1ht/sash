@@ -10,7 +10,7 @@
 
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use sash_text::{Image, TextStack};
+use sash_text::{ClientText, Image, Line, TextStack};
 
 use crate::{
     anim::Tween,
@@ -23,6 +23,7 @@ use crate::{
     input::{Input, Key, Pointer},
     layout::layout,
     panel::View,
+    scroll::{self, Glide, Go, Rows},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
         BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, ICON_GAP, Icon, Issue, Kind, Node,
@@ -74,6 +75,57 @@ struct CachedText {
     advance: f32,
 }
 
+/// Lines shaped lately, kept while pages are built again (a list that scrolls is, for
+/// every row that comes to show): the same text in the same style and width is shaped
+/// once. Labels only, never what is typed into a field.
+#[derive(Default)]
+struct Lines {
+    new: HashMap<LineKey, Rc<Line>>,
+    /// The ones before those: dropped when `new` is full, but for what was used again.
+    old: HashMap<LineKey, Rc<Line>>,
+}
+
+/// The text, its style and the width it is cut to.
+type LineKey = (
+    ClientText,
+    (u32, u16, sash_text::Family, u32, bool),
+    Option<u32>,
+);
+
+impl Lines {
+    /// Lines in each half.
+    const MOST: usize = 1024;
+
+    fn get(
+        &mut self,
+        stack: &mut TextStack,
+        text: ClientText,
+        style: sash_text::Style,
+        width: Option<f32>,
+    ) -> Rc<Line> {
+        let look = (
+            style.size.to_bits(),
+            style.weight,
+            style.family,
+            style.tracking.to_bits(),
+            style.slant,
+        );
+        let key = (text, look, width.map(f32::to_bits));
+        if let Some(line) = self.new.get(&key) {
+            return line.clone();
+        }
+        let line = self
+            .old
+            .remove(&key)
+            .unwrap_or_else(|| Rc::new(stack.line(&key.0, style, width)));
+        if self.new.len() >= Self::MOST {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(key, line.clone());
+        line
+    }
+}
+
 pub struct Ui {
     tree: Tree,
     /// Where the focused text field's caret was last drawn (logical x).
@@ -93,8 +145,12 @@ pub struct Ui {
     glass_kind: sash_theme::Glass,
     /// Widgets that touch each other (`set_flush`).
     flush: bool,
-    /// Its text is in DM Sans (`set_dm_sans`).
-    dm_sans: bool,
+    /// The widget whose own widgets are flush, in a surface that is not (`set_flush_in`).
+    flush_in: Vec<NodeId>,
+    /// The rows at the top left clear for the compositor's bar (`set_clear_top`), logical.
+    clear_top: i32,
+    /// The rows at the top a dialog leaves free (`set_dialog_top`), logical.
+    dialog_top: i32,
     /// Nothing is drawn behind the widgets (a full-screen overlay whose own fill
     /// dims what is under it: the authentication prompt).
     transparent: bool,
@@ -124,11 +180,19 @@ pub struct Ui {
     /// A widget held by the pointer: drawn at this offset from its place, above the
     /// rest, until it is put down.
     lifted: Option<(NodeId, (f32, f32))>,
+    /// Scroll containers gliding to their offset, by their key (scroll.rs): the tree is
+    /// laid out where they end; only the drawing and what is hit follow.
+    glides: HashMap<&'static str, Glide>,
+    /// A key is being handled: a list follows the focus it moves.
+    rows_follow: bool,
+    /// While drawing: how far down the widget being drawn still is, device pixels.
+    slid: i32,
     now: Duration,
     /// Device pixels.
     damage: Damage,
     events: Vec<UiEvent>,
     texts: HashMap<NodeId, CachedText>,
+    lines: Lines,
     icons: HashMap<(NodeId, u32), Option<Rc<IconRaster>>>,
     /// Open batches (`begin_batch`): while any is open, changes to the tree are laid
     /// out and checked once, when the last one ends.
@@ -166,7 +230,9 @@ impl Ui {
             glass: false,
             glass_kind: sash_theme::Glass::Window,
             flush: false,
-            dm_sans: false,
+            flush_in: Vec::new(),
+            clear_top: 0,
+            dialog_top: 0,
             transparent: false,
             overlay: false,
             pressed_away: false,
@@ -184,10 +250,14 @@ impl Ui {
             opacity: HashMap::new(),
             slides: HashMap::new(),
             lifted: None,
+            glides: HashMap::new(),
+            rows_follow: false,
+            slid: 0,
             now: Duration::ZERO,
             damage: Damage::default(),
             events: Vec::new(),
             texts: HashMap::new(),
+            lines: Lines::default(),
             icons: HashMap::new(),
             batches: 0,
             stale: false,
@@ -226,6 +296,31 @@ impl Ui {
         } else {
             self.theme
         }
+    }
+
+    /// The tokens `id` is drawn with: inside a glass window's opaque page, card or menu
+    /// with the plain fills and lines (docs/design.md, "PANELS": the light glass's white
+    /// ones would not show there).
+    fn theme_at(&self, id: NodeId) -> Theme {
+        if !self.glass || self.glass_kind != sash_theme::Glass::Window {
+            return self.drawn_theme();
+        }
+        let mut next = Some(id);
+        while let Some(node) = next.and_then(|n| self.tree.get(n)) {
+            if let Kind::Container(c) = &node.kind
+                && (c.plate
+                    || matches!(
+                        c.decor.fill,
+                        Some(crate::tree::Paint::Surface(_) | crate::tree::Paint::Popover)
+                    ))
+            {
+                return Theme {
+                    tokens: self.theme.tokens.on_glass_page(),
+                };
+            }
+            next = node.parent();
+        }
+        self.drawn_theme()
     }
 
     /// Adds `node` as the last child of `parent`.
@@ -305,7 +400,10 @@ impl Ui {
             if self.lifted.is_some_and(|(l, _)| l == n) {
                 self.lifted = None;
             }
-            self.icons.retain(|&(i, _), _| i != n);
+        }
+        if !self.icons.is_empty() {
+            let gone: std::collections::HashSet<NodeId> = gone.iter().copied().collect();
+            self.icons.retain(|(i, _), _| !gone.contains(i));
         }
         self.tree.remove(id);
         self.roving
@@ -432,7 +530,7 @@ impl Ui {
     /// The opacity `id` is drawn at now: its own and its ancestors' (`fade`).
     pub fn drawn_opacity(&self, id: NodeId) -> f32 {
         let mut alpha = 1.0;
-        let mut next = Some(id);
+        let mut next = (!self.opacity.is_empty()).then_some(id);
         while let Some(n) = next {
             if let Some(t) = self.opacity.get(&n) {
                 alpha *= t.value(self.now).clamp(0.0, 1.0);
@@ -526,15 +624,6 @@ impl Ui {
         }
     }
 
-    /// Draws this surface's text in DM Sans where a style says Manrope, its controls and
-    /// fields too (a panel whose design is in DM Sans).
-    pub fn set_dm_sans(&mut self, on: bool) {
-        if self.dm_sans != on {
-            self.dm_sans = on;
-            self.text_changed();
-        }
-    }
-
     /// What this panel is: the dock, a panel or a menu (docs/design.md, "SHARED PANEL
     /// AND MENU LOOK"). Its tokens hold with the glass effect off too: only the tint
     /// becomes solid then. `Glass::Window` (the default) is the glass of a window.
@@ -554,9 +643,42 @@ impl Ui {
         self.flush = true;
     }
 
-    /// How far outside its widget the focus ring's outer edge is.
-    fn ring_out(&self) -> i32 {
-        if self.flush { 0 } else { RING_GAP + RING_WIDTH }
+    /// As `set_flush`, only for the widgets inside `id` (the window bar: 3 apart).
+    pub fn set_flush_in(&mut self, id: NodeId) {
+        self.flush_in.retain(|n| self.tree.get(*n).is_some());
+        self.flush_in.push(id);
+    }
+
+    fn is_flush(&self, id: NodeId) -> bool {
+        self.flush || self.flush_in.iter().any(|f| self.is_within(id, *f))
+    }
+
+    /// Dialogs (`controls::add_dialog`) keep off the top `rows`: the window's bar, by which
+    /// it is still moved and closed.
+    pub fn set_dialog_top(&mut self, rows: i32) {
+        self.dialog_top = rows;
+    }
+
+    pub(crate) fn dialog_top(&self) -> i32 {
+        self.dialog_top
+    }
+
+    /// Leaves the top `rows` (logical) of a window's background clear: the compositor's
+    /// bar shows there, behind the widgets (`window_bar::Place::clear_top`).
+    pub fn set_clear_top(&mut self, rows: i32) {
+        if self.clear_top != rows {
+            self.clear_top = rows;
+            self.mark_all();
+        }
+    }
+
+    /// How far outside the widget `id` its focus ring's outer edge is.
+    fn ring_out(&self, id: NodeId) -> i32 {
+        if self.is_flush(id) {
+            0
+        } else {
+            RING_GAP + RING_WIDTH
+        }
     }
 
     /// Draws no background: what is under the surface shows through.
@@ -873,6 +995,8 @@ impl Ui {
     pub fn resize(&mut self, width: i32, height: i32) {
         if self.size != (width, height) {
             self.size = (width.max(0), height.max(0));
+            // A glide does not go on in another window: it is at its place.
+            self.glides.clear();
             self.settle();
             self.mark_all();
         }
@@ -990,6 +1114,12 @@ impl Ui {
             || self.fades.values().any(|t| t.running(self.now))
             || self.opacity.values().any(|t| t.running(self.now))
             || self.slides.values().any(|t| t.running(self.now))
+            || self.scrolling()
+    }
+
+    /// Whether a scroll container or list is gliding to its place.
+    pub fn scrolling(&self) -> bool {
+        !self.glides.is_empty()
     }
 
     /// The offset `id` is drawn at now, from its place.
@@ -1118,9 +1248,36 @@ impl Ui {
                 self.mark_moving(drawn);
             }
         }
+        if self.scrolling() {
+            self.advance_glides();
+        }
+    }
+
+    /// The scrolling part of `advance`: what glides is drawn again, and what came under a
+    /// still pointer is pointed at.
+    fn advance_glides(&mut self) {
+        for key in self.glides.keys().copied().collect::<Vec<_>>() {
+            self.mark_container(key);
+            if let Some(g) = self.glides.get_mut(key) {
+                g.advance(self.now);
+                if !g.running() {
+                    self.glides.remove(key);
+                }
+            }
+        }
+        if let Some((x, y)) = self.pointer_at.filter(|_| self.pressed.is_none()) {
+            let hit = self.hit(x, y);
+            self.set_hover(hit);
+        }
     }
 
     pub fn key(&mut self, key: Key, now: Duration) {
+        self.rows_follow = true;
+        self.key_pressed(key, now);
+        self.rows_follow = false;
+    }
+
+    fn key_pressed(&mut self, key: Key, now: Duration) {
         self.advance(now);
         match key {
             Key::Tab | Key::BackTab => {
@@ -1466,6 +1623,7 @@ impl Ui {
             }
             Pointer::Press { x, y } => {
                 self.pointer_at = Some((x, y));
+                self.stop_glides(x, y);
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
                 if let Some(id) = hit {
@@ -1501,8 +1659,9 @@ impl Ui {
             // Apps act on it themselves (the Text Editor's long lines).
             Pointer::ScrollSideways { .. } => {}
             // Apps act on it themselves (the dock's new window).
-            Pointer::Middle { .. } => {}
+            Pointer::Middle { x, y } => self.stop_glides(x, y),
             Pointer::Menu { x, y } => {
+                self.stop_glides(x, y);
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
                 // A press of the primary button in progress is dropped (no activation).
@@ -1526,12 +1685,90 @@ impl Ui {
         }
     }
 
-    /// The topmost enabled interactive widget at (x, y), logical pixels.
+    /// The topmost enabled interactive widget at (x, y), logical pixels: while something
+    /// glides, the one drawn there.
     pub fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        let (x, y) = (x.floor() as i32, y.floor() as i32);
-        self.tree.order().into_iter().rev().find(|&id| {
-            self.tree.is_focusable(id) && self.tree.get(id).is_some_and(|n| n.rect.contains(x, y))
+        self.tree
+            .order()
+            .into_iter()
+            .rev()
+            .find(|&id| self.tree.is_focusable(id) && self.shows_at(id, x, y))
+    }
+
+    /// Whether `id` is drawn at (x, y), logical pixels (gliding with what it scrolls in).
+    fn shows_at(&self, id: NodeId, x: f64, y: f64) -> bool {
+        let Some(node) = self.tree.get(id) else {
+            return false;
+        };
+        let inside = |r: Rect, y: f64| r.contains(x.floor() as i32, y.floor() as i32);
+        let Some(port) = node.port.filter(|_| self.scrolling()) else {
+            return inside(node.rect, y);
+        };
+        let own = y - f64::from(self.glide_left(id));
+        inside(node.frame, own)
+            && node.port_clip.is_none_or(|c| inside(c, own))
+            && self.shows_at(port, x, y)
+    }
+
+    /// How far below its place `id` is drawn, as the scroll containers it is in glide
+    /// (logical pixels).
+    fn glide_left(&self, id: NodeId) -> f32 {
+        self.glides_over(id).sum()
+    }
+
+    /// The same in whole device pixels at `scale`: all of a container's content moves by
+    /// the same pixels, so nothing in it shimmers.
+    fn glide_shift(&self, id: NodeId, scale: f32) -> i32 {
+        self.glides_over(id)
+            .map(|left| (left * scale).round() as i32)
+            .sum()
+    }
+
+    /// What each gliding scroll container `id` is in has left to go, innermost first.
+    fn glides_over(&self, id: NodeId) -> impl Iterator<Item = f32> + '_ {
+        let first = self.tree.get(id).and_then(|n| n.port);
+        let first = first.filter(|_| self.scrolling());
+        let up = |c: &NodeId| self.tree.get(*c).and_then(|n| n.port);
+        std::iter::successors(first, up).filter_map(|c| {
+            let key = self.scroll_key(c)?;
+            let glide = self.glides.get(key)?;
+            let max = self.tree.scroll_max.get(key).copied().unwrap_or(0) as f32;
+            Some(glide.target() - glide.value(self.now).clamp(0.0, max.max(0.0)))
         })
+    }
+
+    /// What `id` is cut by where it is drawn, device pixels (its `clip` at rest).
+    fn drawn_cut(&self, id: NodeId, s: f32) -> Option<Rect> {
+        let node = self.tree.get(id)?;
+        let Some(port) = node.port.filter(|_| self.scrolling()) else {
+            return node.clip.map(|c| to_device(c, s));
+        };
+        let down = |r: Rect, id: NodeId| {
+            let d = to_device(r, s);
+            Rect::new(d.x, d.y + self.glide_shift(id, s), d.w, d.h)
+        };
+        let mut cut = down(self.tree.get(port)?.frame, port);
+        if let Some(c) = self.drawn_cut(port, s) {
+            cut = cut.intersect(&c);
+        }
+        if let Some(c) = node.port_clip {
+            cut = cut.intersect(&down(c, id));
+        }
+        Some(cut)
+    }
+
+    /// A press at (x, y): what glides there stops where it is drawn, so what is pressed is
+    /// what was seen and it stays under the pointer.
+    fn stop_glides(&mut self, x: f64, y: f64) {
+        for key in self.glides.keys().copied().collect::<Vec<_>>() {
+            let there = self
+                .scroll_container(key)
+                .is_some_and(|id| self.shows_at(id, x, y));
+            if there && let Some(mut g) = self.glides.remove(key) {
+                g.stop(self.now);
+                self.put_glide(key, g);
+            }
+        }
     }
 
     /// Debug builds: every interactive widget has an accessible name (the scan is
@@ -1635,17 +1872,55 @@ impl Ui {
         Some((self.tree.scrolls.get(key).copied().unwrap_or(0), max))
     }
 
-    /// Scrolls the container `key` to `offset` (kept within its range), redrawn.
+    /// Scrolls the container `key` to `offset` (kept within its range), redrawn: at once
+    /// (another page, a drag). `scroll_to` glides.
     pub fn set_scroll_offset(&mut self, key: &'static str, offset: i32) {
-        let Some((now, max)) = self.scroll_offset(key) else {
+        let Some((_, max)) = self.scroll_offset(key) else {
             return;
         };
-        let to = offset.clamp(0, max);
-        if to == now {
+        self.put_glide(key, Glide::at(offset.clamp(0, max) as f32));
+    }
+
+    /// Scrolls the container `key` to `offset` (kept within its range), gliding there.
+    pub fn scroll_to(&mut self, key: &'static str, offset: i32) {
+        let Some((_, max)) = self.scroll_offset(key) else {
+            return;
+        };
+        let (mut glide, view) = (self.take_glide(key), self.view_height(key));
+        glide.to(offset.clamp(0, max) as f32, view, self.now);
+        self.put_glide(key, glide);
+    }
+
+    /// The glide of container `key`, taken out to be changed (`put_glide`).
+    fn take_glide(&mut self, key: &'static str) -> Glide {
+        self.glides
+            .remove(key)
+            .unwrap_or_else(|| Glide::at(self.tree.scrolls.get(key).copied().unwrap_or(0) as f32))
+    }
+
+    /// Container `key` goes where `glide` says: laid out there at once, drawn on its way.
+    fn put_glide(&mut self, key: &'static str, glide: Glide) {
+        let to = glide.target().round() as i32;
+        let before = self.tree.scrolls.get(key).copied().unwrap_or(0);
+        if glide.running() {
+            self.glides.insert(key, glide);
+        } else if self.glides.remove(key).is_none() && to == before {
             return;
         }
         self.tree.scrolls.insert(key, to);
         // Its scroll bar moves too: the container is drawn again.
+        self.mark_container(key);
+        if to == before {
+            return;
+        }
+        if self.batches > 0 {
+            self.stale = true;
+        } else {
+            self.relayout();
+        }
+    }
+
+    fn mark_container(&mut self, key: &'static str) {
         if let Some(r) = self
             .scroll_container(key)
             .and_then(|id| self.tree.get(id))
@@ -1653,11 +1928,147 @@ impl Ui {
         {
             self.mark(r);
         }
-        if self.batches > 0 {
-            self.stale = true;
-        } else {
+    }
+
+    /// The height container `key` shows.
+    fn view_height(&self, key: &'static str) -> f32 {
+        self.scroll_container(key)
+            .and_then(|id| self.tree.get(id))
+            .map_or(0, |n| n.frame.h) as f32
+    }
+
+    // ---- Lists that build only the rows that show ------------------------------------
+
+    /// Says what a list's scroll container `key` holds, before its rows are built: the
+    /// `heights` of all its rows in order, the last one that can be at the top (`last`),
+    /// the height it shows, and the row now at the `top`, reached as `go` says. Returns
+    /// the rows to build and the room to leave before the first (a spacer of that
+    /// height): the ones that show, also on the way there. Once the way is behind them
+    /// `rows_stale` says so.
+    pub fn place_rows(
+        &mut self,
+        key: &'static str,
+        heights: impl Iterator<Item = i32>,
+        last: usize,
+        view: i32,
+        top: usize,
+        go: Go,
+    ) -> (std::ops::Range<usize>, i32) {
+        let mut rows = Rows::new(heights, last, view);
+        let known = self.tree.rows.get(key).map(|r| r.part);
+        rows.part = known.unwrap_or(0.0);
+        let at = self.tree.scrolls.get(key).copied().unwrap_or(0);
+        let to = rows.top_of(top);
+        let there = at <= rows.max() && rows.top_of(rows.nearest(at as f32)) == to;
+        if go != Go::Keep && at != to || !there {
+            let mut g = self.take_glide(key);
+            if go == Go::Glide && known.is_some() {
+                g.to(to as f32, view as f32, self.now);
+            } else {
+                g.jump(to as f32);
+            }
+            self.tree.scrolls.insert(key, to);
+            if g.running() {
+                self.glides.insert(key, g);
+            }
+        }
+        rows.built = self.rows_needed(key, &rows);
+        let (first, end) = rows.built;
+        let before = rows.start_of(first);
+        self.tree.rows.insert(key, rows);
+        self.stale = true;
+        if self.batches == 0 {
+            self.stale = false;
             self.relayout();
         }
+        (first..end, before)
+    }
+
+    /// The rows that show of list `key` from where it is drawn to where it goes.
+    fn rows_needed(&self, key: &'static str, rows: &Rows) -> (usize, usize) {
+        let to = self.tree.scrolls.get(key).copied().unwrap_or(0) as f32;
+        let from = self.glides.get(key).map_or(to, |g| g.value(self.now));
+        let max = rows.max() as f32;
+        rows.covering(from.clamp(0.0, max), to.clamp(0.0, max))
+    }
+
+    /// Whether list `key` must be built again: rows are missing on its way, or it came to
+    /// rest and has more than show (not while a button is held: its press stays).
+    pub fn rows_stale(&self, key: &'static str) -> bool {
+        let Some(rows) = self.tree.rows.get(key) else {
+            return false;
+        };
+        let (first, end) = self.rows_needed(key, rows);
+        let (a, b) = rows.built;
+        first < a
+            || end > b
+            || ((first, end) != (a, b) && !self.glides.contains_key(key) && self.pressed.is_none())
+    }
+
+    /// After a list was built again as it scrolled: the widget now under a still pointer is
+    /// pointed at, with no fade (the one it replaces was).
+    pub fn point_again(&mut self) {
+        let Some((x, y)) = self.pointer_at else {
+            return;
+        };
+        if self.hover.is_some() || self.pressed.is_some() {
+            return;
+        }
+        if let Some(id) = self.hit(x, y) {
+            self.fades.insert(id, Tween::at(1.0));
+            self.hover = Some(id);
+            if let Some(rect) = self.tree.get(id).map(Node::rect) {
+                self.mark(rect);
+            }
+        }
+    }
+
+    /// The row of list `key` at the top (where it is going).
+    pub fn row_at_top(&self, key: &'static str) -> Option<usize> {
+        let rows = self.tree.rows.get(key)?;
+        Some(rows.nearest(self.tree.scrolls.get(key).copied().unwrap_or(0) as f32))
+    }
+
+    /// How many rows list `key` has.
+    pub fn row_count(&self, key: &'static str) -> Option<usize> {
+        self.tree.rows.get(key).map(Rows::count)
+    }
+
+    /// Scrolls list `key` by whole rows (the wheel): from where it is going, or, turning,
+    /// from where it is drawn.
+    pub fn roll_rows(&mut self, key: &'static str, by: isize) {
+        if by == 0 || !self.tree.rows.contains_key(key) {
+            return;
+        }
+        let mut glide = self.take_glide(key);
+        let rows = &self.tree.rows[key];
+        let from = rows.nearest(glide.base(by as f32, self.now));
+        let to = rows.top_of(from.saturating_add_signed(by)) as f32;
+        glide.to(to, rows.view() as f32, self.now);
+        self.put_glide(key, glide);
+    }
+
+    /// A finger's small step of `dy` over list `key` (`scroll::fine`) moves it along at
+    /// once, `row` pixels of travel for a row; false for a wheel's notch, or with smooth
+    /// scrolling off: the list then moves by whole rows (`roll_rows`).
+    pub fn follow_rows(&mut self, key: &'static str, dy: impl Into<f64>, row: i32) -> bool {
+        if !scroll::fine() || !scroll::smooth() || !self.tree.rows.contains_key(key) {
+            return false;
+        }
+        let mut glide = self.take_glide(key);
+        let Some(rows) = self.tree.rows.get_mut(key) else {
+            return false;
+        };
+        let by = dy.into() as f32 * rows.height_at(glide.target()) as f32 / row.max(1) as f32;
+        if rows.part * by < 0.0 {
+            rows.part = 0.0;
+        }
+        let whole = (rows.part + by).trunc();
+        rows.part += by - whole;
+        let (max, view) = (rows.max() as f32, rows.view() as f32);
+        glide.wheel(whole, 0.0..=max, view, self.now);
+        self.put_glide(key, glide);
+        true
     }
 
     fn scroll_container(&self, key: &'static str) -> Option<NodeId> {
@@ -1695,21 +2106,24 @@ impl Ui {
         let Some((x, y)) = self.pointer_at else {
             return false;
         };
-        let (x, y) = (x.floor() as i32, y.floor() as i32);
         let under = self.tree.order().into_iter().rev().find(|&id| {
-            self.tree.get(id).is_some_and(|n| n.rect.contains(x, y))
+            self.shows_at(id, x, y)
                 && self
                     .scroll_key(id)
+                    // A list goes by its own rows: its app moves it.
+                    .filter(|k| !self.tree.rows.contains_key(k))
                     .and_then(|k| self.scroll_offset(k))
                     .is_some_and(|(at, max)| if by > 0 { at < max } else { by < 0 && at > 0 })
         });
         let Some(key) = under.and_then(|id| self.scroll_key(id)) else {
             return false;
         };
-        let (at, _) = self.scroll_offset(key).unwrap_or_default();
-        self.set_scroll_offset(key, at + by);
+        let (_, max) = self.scroll_offset(key).unwrap_or_default();
+        let (mut glide, view) = (self.take_glide(key), self.view_height(key));
+        glide.wheel(by as f32, 0.0..=max as f32, view, self.now);
+        self.put_glide(key, glide);
         // What is under the pointer now.
-        let hit = self.hit(f64::from(x), f64::from(y));
+        let hit = self.hit(x, y);
         self.set_hover(hit);
         true
     }
@@ -1726,31 +2140,41 @@ impl Ui {
             let Some((at, max)) = self.scroll_offset(key) else {
                 continue;
             };
-            if max == 0 {
+            // A list's app moves its own rows.
+            if max == 0 || self.tree.rows.contains_key(key) {
                 continue;
             }
             let page = self.tree.get(id).map_or(0, |n| {
                 (n.frame.h - crate::tree::BUTTON_HEIGHT).max(crate::tree::BUTTON_HEIGHT)
             });
-            self.set_scroll_offset(key, if down { at + page } else { at - page });
+            self.scroll_to(key, if down { at + page } else { at - page });
             return;
         }
     }
 
-    /// Brings the focused widget (with its focus ring) into view in each scroll
-    /// container it is in, innermost first.
-    /// What shows of the innermost scroll container holding `id`, if any.
-    fn scrolled_in(&self, id: NodeId) -> Option<Rect> {
-        let mut next = self.tree.get(id).and_then(Node::parent);
-        while let Some(at) = next {
-            if self.scroll_key(at).is_some() {
-                return self.tree.get(at).map(|n| n.rect);
-            }
-            next = self.tree.get(at).and_then(Node::parent);
+    /// What the focus ring of `id` is cut by, device pixels: what shows of the innermost
+    /// scroll container holding it. A list's rows reach its edges: beside them, and at
+    /// rest above and below, the ring has the room it needs.
+    fn ring_cut(&self, id: NodeId, s: f32) -> Option<Rect> {
+        let port = self.tree.get(id)?.port?;
+        let mut r = self.tree.get(port)?.rect;
+        let key = self.scroll_key(port)?;
+        if self.tree.rows.contains_key(key) {
+            let out = self.ring_out(id);
+            let up = if self.glides.contains_key(key) {
+                0
+            } else {
+                out
+            };
+            r = Rect::new(r.x - out, r.y - up, r.w + 2 * out, r.h + 2 * up);
         }
-        None
+        let mut d = to_device(r, s);
+        d.y += self.glide_shift(port, s);
+        Some(d)
     }
 
+    /// Brings the focused widget (with its focus ring) into view in each scroll
+    /// container it is in, innermost first.
     fn reveal_focus(&mut self) {
         let Some(focus) = self.focus else { return };
         self.reveal(focus);
@@ -1760,7 +2184,9 @@ impl Ui {
     /// "scroll into view").
     pub fn scroll_into_view(&mut self, id: NodeId) {
         if self.tree.get(id).is_some() {
+            self.rows_follow = true;
             self.reveal(id);
+            self.rows_follow = false;
         }
     }
 
@@ -1779,7 +2205,7 @@ impl Ui {
             ) else {
                 return;
             };
-            let out = self.ring_out();
+            let out = self.ring_out(focus);
             let top = widget.y.min(part.y - out);
             let bottom = widget.bottom().max(part.bottom() + out);
             let Some((at, _)) = self.scroll_offset(key) else {
@@ -1793,8 +2219,15 @@ impl Ui {
             } else {
                 0
             };
+            // A list comes to rest on a whole row, and only a key moves it here: its app
+            // building it again with the same row focused does not.
+            let to = match self.tree.rows.get(key) {
+                Some(_) if !self.rows_follow => continue,
+                Some(rows) if by != 0 => rows.whole(at + by, by > 0),
+                _ => at + by,
+            };
             if by != 0 {
-                self.set_scroll_offset(key, at + by);
+                self.scroll_to(key, to);
             }
         }
     }
@@ -1820,7 +2253,7 @@ impl Ui {
             return None;
         }
         let r = self.tree.get(self.state_part(id))?.frame;
-        let out = self.ring_out();
+        let out = self.ring_out(id);
         Some(Rect::new(
             r.x - out,
             r.y - out,
@@ -1900,8 +2333,7 @@ impl Ui {
         width: i32,
         lines: usize,
     ) -> Vec<sash_text::ClientText> {
-        self.text
-            .wrap(text, style.text_in(self.dm_sans), width as f32, lines)
+        self.text.wrap(text, style.text(), width as f32, lines)
     }
 
     /// `text` broken as [`Ui::wrap`] does, each line in pieces of one style
@@ -1914,34 +2346,27 @@ impl Ui {
         width: i32,
         lines: usize,
     ) -> Vec<Vec<sash_text::Segment>> {
-        self.text.wrap_styled(
-            text,
-            style.text_in(self.dm_sans),
-            bold_weight,
-            width as f32,
-            lines,
-        )
+        self.text
+            .wrap_styled(text, style.text(), bold_weight, width as f32, lines)
     }
 
     /// The advance width of `text` set on one line in `style` (logical pixels): an
     /// app laying out styled runs itself (a notification body's markup).
     pub fn text_width(&mut self, text: &sash_text::ClientText, style: TextStyle) -> f32 {
-        self.text
-            .line(text, style.text_in(self.dm_sans), None)
-            .width()
+        self.text.line(text, style.text(), None).width()
     }
 
     /// The size the content takes (logical pixels): what a panel sized to its content
     /// asks the compositor for (the dock).
     pub fn natural_size(&mut self) -> (i32, i32) {
-        let (text, dm_sans) = (&mut self.text, self.dm_sans);
-        crate::layout::natural_size(&self.tree, &mut |_, node| measure(text, dm_sans, node))
+        let (text, lines) = (&mut self.text, &mut self.lines);
+        crate::layout::natural_size(&self.tree, &mut |_, node| measure(text, lines, node))
     }
 
     /// The size `id`'s content takes (logical pixels), whatever the surface's size.
     pub fn natural_size_of(&mut self, id: NodeId) -> (i32, i32) {
-        let (text, dm_sans) = (&mut self.text, self.dm_sans);
-        crate::layout::natural_size_of(&self.tree, id, &mut |_, node| measure(text, dm_sans, node))
+        let (text, lines) = (&mut self.text, &mut self.lines);
+        crate::layout::natural_size_of(&self.tree, id, &mut |_, node| measure(text, lines, node))
     }
 
     fn relayout(&mut self) {
@@ -1958,12 +2383,18 @@ impl Ui {
                 Some((id, (n.rect, n.frame)))
             })
             .collect();
-        let (text, dm_sans) = (&mut self.text, self.dm_sans);
+        let (text, lines) = (&mut self.text, &mut self.lines);
         layout(
             &mut self.tree,
             Rect::sized(self.size.0, self.size.1),
-            &mut |_, node| measure(text, dm_sans, node),
+            &mut |_, node| measure(text, lines, node),
         );
+        // A glide whose place is gone (a shorter page) ends: it is where layout put it.
+        let tree = &self.tree;
+        self.glides.retain(|key, g| {
+            tree.scroll_max.contains_key(key)
+                && tree.scrolls.get(key).copied().unwrap_or(0) == g.target().round() as i32
+        });
         for id in self.tree.order() {
             let Some((now, frame)) = self.tree.get(id).map(|n| (n.rect, n.frame)) else {
                 continue;
@@ -2084,6 +2515,12 @@ impl Ui {
                 canvas.glass_edge(full, r, &self.theme.tokens.glass_edge());
             }
         }
+        if self.clear_top > 0 {
+            let top = to_device(Rect::new(0, 0, self.size.0, self.clear_top), s);
+            let before = canvas.narrow_clip(top);
+            canvas.clear();
+            canvas.restore_clip(before);
+        }
         let out = RING_GAP + RING_WIDTH + 1;
         // The held widget is drawn last, above the rest.
         let mut order = self.tree.order();
@@ -2091,7 +2528,9 @@ impl Ui {
             order.retain(|&id| id != held);
             order.push(held);
         }
-        let visible: Vec<(NodeId, Rect, Option<Rect>, Kind)> = order
+        // Neighbours are mostly in the same container: its glide is looked up once.
+        let mut last = None;
+        let visible: Vec<(NodeId, Rect, Option<Rect>, i32, Kind)> = order
             .into_iter()
             .filter_map(|id| {
                 let node = self.tree.get(id)?;
@@ -2101,11 +2540,24 @@ impl Ui {
                 }
                 // Cut off by a scroll container or a parent it does not fit in: what
                 // shows of it, if anything, in device pixels.
+                let gliding = self.scrolling() && node.port.is_some();
+                let moved = gliding.then(|| match last {
+                    Some((port, clip, moved)) if (port, clip) == (node.port, node.port_clip) => {
+                        moved
+                    }
+                    _ => {
+                        let moved = (self.drawn_cut(id, s), self.glide_shift(id, s));
+                        last = Some((node.port, node.port_clip, moved));
+                        moved
+                    }
+                });
                 let cut = match node.clip {
+                    Some(_) if gliding => moved.and_then(|m| m.0),
                     Some(_) if node.rect.w <= 0 || node.rect.h <= 0 => return None,
                     Some(c) => Some(to_device(c, s)),
                     None => None,
                 };
+                let shift = moved.map_or(0, |m| m.1);
                 // A tile's marks, count and lit square lie outside its rectangle.
                 let extra = match &node.kind {
                     Kind::Button(Button {
@@ -2117,10 +2569,12 @@ impl Ui {
                 let o = out + extra;
                 let grown = Rect::new(r.x - o, r.y - o, r.w + 2 * o, r.h + 2 * o);
                 let area = cut.map_or(clip, |c| c.intersect(&clip));
-                if to_device(grown, s).intersect(&area).is_empty() {
+                let mut drawn = to_device(grown, s);
+                drawn.y += shift;
+                if drawn.intersect(&area).is_empty() {
                     return None;
                 }
-                Some((id, r, cut, node.kind.clone()))
+                Some((id, r, cut, shift, node.kind.clone()))
             })
             .collect();
         // A container's outline is drawn above its children (an outline is the box's
@@ -2145,7 +2599,7 @@ impl Ui {
                 canvas.restore_clip(before);
             }
         };
-        for (id, rect, cut, kind) in visible {
+        for (id, rect, cut, shift, kind) in visible {
             while let Some(owner) = open.last().map(Open::owner) {
                 if self.is_within(id, owner) {
                     break;
@@ -2153,6 +2607,7 @@ impl Ui {
                 let item = open.pop().expect("an open item");
                 close(canvas, item);
             }
+            self.slid = shift;
             if let Some(alpha) = self
                 .opacity
                 .get(&id)
@@ -2165,10 +2620,11 @@ impl Ui {
                     rect.w + 2 * out,
                     rect.h + 2 * out,
                 );
-                let d = to_device(grown, s).intersect(&clip);
+                let d = self.dev(grown, s).intersect(&clip);
                 let saved = canvas.snapshot(d);
                 open.push(Open::Group(id, d, saved, alpha));
             }
+            self.drawn = self.theme_at(id);
             let disabled = self.tree.is_disabled(id);
             let before = cut.map(|c| canvas.narrow_clip(c));
             if let Kind::Container(c) = &kind
@@ -2188,7 +2644,7 @@ impl Ui {
                 Kind::Slider(sl) => self.draw_slider(canvas, id, &sl, rect, disabled),
                 Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
                 Kind::Separator => {
-                    canvas.fill(to_device(rect, s), self.drawn.hairline());
+                    canvas.fill(self.dev(rect, s), self.drawn.hairline());
                 }
                 Kind::Label(l) => {
                     let level = if disabled {
@@ -2200,11 +2656,7 @@ impl Ui {
                     let rect = if l.end {
                         let width = self
                             .text
-                            .line(
-                                &l.text.shaped(),
-                                l.style.text_in(self.dm_sans),
-                                Some(rect.w as f32),
-                            )
+                            .line(&l.text.shaped(), l.style.text(), Some(rect.w as f32))
                             .width()
                             .ceil() as i32;
                         let x = rect.x + (rect.w - width).max(0);
@@ -2232,14 +2684,17 @@ impl Ui {
         while let Some(item) = open.pop() {
             close(canvas, item);
         }
+        self.slid = self.focus.map_or(0, |f| self.glide_shift(f, s));
+        self.drawn = self.drawn_theme();
         let ring_alpha = self.focus.map_or(1.0, |f| self.drawn_opacity(f));
         // A bare field among flush widgets shows the keyboard with its caret alone.
-        let caret_only = self.flush
-            && self.focus.is_some_and(|f| {
-                self.tree
+        let caret_only = self.focus.is_some_and(|f| {
+            self.is_flush(f)
+                && self
+                    .tree
                     .get(f)
                     .is_some_and(|n| matches!(&n.kind, Kind::TextField(t) if t.bare))
-            });
+        });
         if self.ring_shown && ring_alpha > 0.0 && !caret_only {
             // With its widget where that is drawn (a widget gliding to its place).
             let (dx, dy) = self.focus.map_or((0.0, 0.0), |f| self.offset(f));
@@ -2250,9 +2705,9 @@ impl Ui {
                 at.w,
                 at.h,
             );
-            let r = to_device(at, s);
+            let r = self.dev(at, s);
             let width = ((RING_WIDTH as f32 * s).round() as i32).max(1);
-            let outset = (self.ring_out() as f32 * s).round();
+            let outset = (self.focus.map_or(0, |f| self.ring_out(f)) as f32 * s).round();
             // Concentric with the widget's corners: its radius (its own, when it has
             // one, as its container is drawn) plus the outset.
             let o = outset as i32;
@@ -2272,8 +2727,8 @@ impl Ui {
             let cut = self
                 .focus
                 .filter(|_| !self.ring.running(self.now))
-                .and_then(|f| self.scrolled_in(f))
-                .map(|c| canvas.narrow_clip(to_device(c, s)));
+                .and_then(|f| self.ring_cut(f, s))
+                .map(|c| canvas.narrow_clip(c));
             canvas.ring(
                 r,
                 radius,
@@ -2284,16 +2739,29 @@ impl Ui {
                 canvas.restore_clip(b);
             }
         }
+        self.slid = 0;
+    }
+
+    /// `rect` in device pixels where the widget being drawn is (`slid`).
+    fn dev(&self, rect: Rect, s: f32) -> Rect {
+        let d = to_device(rect, s);
+        Rect::new(d.x, d.y + self.slid, d.w, d.h)
     }
 
     /// A scroll container's bar while its content is taller than it (PROPOSAL, the
     /// long menu's bar: 3 wide, faint, rounded; 5 in from the container's right edge,
     /// top and bottom, as long as the part shown, at least 4 times its width).
     fn scroll_bar(&self, id: NodeId, c: &crate::tree::Container, s: f32) -> Option<Open> {
-        let (at, max) = self.scroll_offset(c.scroll?)?;
-        if max <= 0 {
+        let key = c.scroll?;
+        let (at, max) = self.scroll_offset(key)?;
+        // A list that builds only its rows has none (as before it glided).
+        if max <= 0 || self.tree.rows.contains_key(key) {
             return None;
         }
+        let at = self
+            .glides
+            .get(key)
+            .map_or(at as f32, |g| g.value(self.now).clamp(0.0, max as f32));
         let node = self.tree.get(id)?;
         let view = node.frame;
         let track = view.h - 2 * SCROLL_BAR_INSET;
@@ -2303,20 +2771,25 @@ impl Ui {
         let tall = view.h + max;
         let thumb = (i64::from(track) * i64::from(view.h) / i64::from(tall)) as i32;
         let thumb = thumb.max(controls::MENU_BAR * 4).min(track);
-        let top = (i64::from(track - thumb) * i64::from(at) / i64::from(max)) as i32;
+        let top = f64::from(track - thumb) * f64::from(at) / f64::from(max);
         let bar = Rect::new(
             view.right() - SCROLL_BAR_INSET - controls::MENU_BAR,
-            view.y + SCROLL_BAR_INSET + top,
+            view.y + SCROLL_BAR_INSET + top as i32,
             controls::MENU_BAR,
             thumb,
         );
-        let shown = to_device(node.rect, s);
-        if to_device(bar, s).intersect(&shown).is_empty() {
+        let mut bar = self.dev(bar, s);
+        // On its way it moves by device pixels, not whole logical ones.
+        if self.glides.contains_key(key) {
+            bar.y += (top.fract() * f64::from(s)).round() as i32;
+        }
+        let shown = self.dev(node.rect, s);
+        if bar.intersect(&shown).is_empty() {
             return None;
         }
         Some(Open::Bar(
             id,
-            to_device(bar, s),
+            bar,
             controls::MENU_BAR as f32 * s / 2.0,
             self.drawn.text(TextLevel::Faint),
             shown,
@@ -2336,7 +2809,7 @@ impl Ui {
         off: bool,
     ) -> Option<(Rect, f32, i32, Color)> {
         let s = canvas.scale();
-        let d = to_device(rect, s);
+        let d = self.dev(rect, s);
         let px = |v: f32| ((v * s).round() as i32).max(1);
         if c.plate {
             canvas.fill_rounded(d, radius(d, s), self.drawn.surface_color(Surface::Raised));
@@ -2389,11 +2862,11 @@ impl Ui {
             let k = hover.clamp(0.0, 1.0);
             let fill = theme.overlay(Overlay::Hover);
             canvas.fill_rounded(d, r, fill.with_alpha(f32::from(fill.a) / 255.0 * k));
-            if self.outlines_hover() && !self.flush {
+            if self.outlines_hover() && !self.is_flush(owner) {
                 let h = theme.hairline();
                 canvas.ring(d, r, px(1.0), h.with_alpha(f32::from(h.a) / 255.0 * k));
             }
-        } else if self.flush && self.focus_visible && self.focus == Some(owner) {
+        } else if self.focus_visible && self.focus == Some(owner) && self.is_flush(owner) {
             canvas.fill_rounded(d, r, theme.overlay(Overlay::Hover));
         }
         outline
@@ -2413,7 +2886,7 @@ impl Ui {
         let s = canvas.scale();
         let (w, h) = crate::tree::TOGGLE;
         let track = Rect::new(rect.x, rect.y + (rect.h - h) / 2, w, h);
-        let d = to_device(track, s);
+        let d = self.dev(track, s);
         let r = h as f32 / 2.0 * s;
         let theme = self.drawn;
         if off {
@@ -2435,7 +2908,7 @@ impl Ui {
         } else {
             track.x + inset
         };
-        let knob = to_device(Rect::new(x, track.y + inset, k, k), s);
+        let knob = self.dev(Rect::new(x, track.y + inset, k, k), s);
         let ink = if off {
             theme.text(TextLevel::Secondary)
         } else {
@@ -2476,7 +2949,7 @@ impl Ui {
             let mid = rect.x + k / 2 + span / 2;
             let cy = rect.y + rect.h / 2;
             let t = crate::tree::CENTRED_TRACK;
-            let track = to_device(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
+            let track = self.dev(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
             canvas.fill_rounded(track, t as f32 / 2.0 * s, theme.overlay(Overlay::Strong));
             let (from, to) = (mid.min(at), mid.max(at));
             if to > from {
@@ -2485,15 +2958,15 @@ impl Ui {
                 } else {
                     theme.accent()
                 };
-                canvas.fill(to_device(Rect::new(from, cy - t / 2, to - from, t), s), ink);
+                canvas.fill(self.dev(Rect::new(from, cy - t / 2, to - from, t), s), ink);
             }
             let (mw, mh) = crate::tree::CENTRED_MARK;
             canvas.fill(
-                to_device(Rect::new(mid, cy - mh / 2, mw, mh), s),
+                self.dev(Rect::new(mid, cy - mh / 2, mw, mh), s),
                 theme.text(TextLevel::Secondary),
             );
             let kk = crate::tree::CENTRED_KNOB;
-            let knob = to_device(Rect::new(at - kk / 2, cy - kk / 2, kk, kk), s);
+            let knob = self.dev(Rect::new(at - kk / 2, cy - kk / 2, kk, kk), s);
             let knob_ink = if off {
                 theme.text(TextLevel::Secondary)
             } else {
@@ -2506,13 +2979,13 @@ impl Ui {
             + k / 2
             + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
         let cy = rect.y + rect.h / 2;
-        let track = to_device(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
+        let track = self.dev(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
         let tr = t as f32 / 2.0 * s;
         let track_ink = sl
             .seek
             .map_or_else(|| theme.overlay(Overlay::Strong), crate::theme::color);
         canvas.fill_rounded(track, tr, track_ink);
-        let filled = to_device(
+        let filled = self.dev(
             Rect::new(rect.x + k / 2, cy - t / 2, at - rect.x - k / 2, t),
             s,
         );
@@ -2530,7 +3003,7 @@ impl Ui {
         } else {
             k
         };
-        let knob = to_device(Rect::new(at - k / 2, cy - k / 2, k, k), s);
+        let knob = self.dev(Rect::new(at - k / 2, cy - k / 2, k, k), s);
         let knob_ink = if off {
             theme.text(TextLevel::Secondary)
         } else {
@@ -2560,7 +3033,7 @@ impl Ui {
         let last = i64::from(sl.stops.max(2) - 1);
         let part = |of: i32| (i64::from(of) * i64::from(sl.value) / last) as i32;
         let cy = rect.y + rect.h / 2;
-        let bar = |w: i32| to_device(Rect::new(rect.x, cy - t / 2, w, t), s);
+        let bar = |w: i32| self.dev(Rect::new(rect.x, cy - t / 2, w, t), s);
         let r = t as f32 / 2.0 * s;
         canvas.fill_rounded(bar(rect.w), r, theme.overlay(Overlay::Strong));
         let level = part(rect.w);
@@ -2573,7 +3046,7 @@ impl Ui {
             canvas.fill_rounded(bar(level.max(t)), r, ink);
         }
         let left = rect.x + part((rect.w - k).max(0));
-        let knob = to_device(Rect::new(left, cy - k / 2, k, k), s);
+        let knob = self.dev(Rect::new(left, cy - k / 2, k, k), s);
         let r = knob.w as f32 / 2.0;
         let shadow = ShadowMask::new(knob, r, s.round() as i32, 3.0 * s);
         canvas.shadow(&shadow, knob, r, color(sash_theme::KNOB_SHADOW));
@@ -2583,7 +3056,7 @@ impl Ui {
 
     fn draw_button(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
         let s = canvas.scale();
-        let r = to_device(rect, s);
+        let r = self.dev(rect, s);
         let radius = radius(r, s);
         let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
         let inset = |r: Rect, d: i32| Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d);
@@ -2677,13 +3150,13 @@ impl Ui {
         let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
         let hover = self.drawn_hover(id);
         let pressed = self.pressed == Some(id);
-        let cell = to_device(rect, s);
+        let cell = self.dev(rect, s);
         let cell_radius = radius(cell, s);
         if let Some(halo) = b.halo {
             // The dock's lit square: only a fill, its shape shows only while lit.
             let o = halo.out;
             let square = Rect::new(rect.x - o, rect.y - o, rect.w + 2 * o, rect.h + 2 * o);
-            let square = to_device(square, s);
+            let square = self.dev(square, s);
             if !off && (b.lit || pressed) {
                 canvas.fill_rounded(square, halo.radius * s, theme.overlay(Overlay::Strong));
             } else if !off && hover > 0.0 {
@@ -2742,7 +3215,7 @@ impl Ui {
             // A built-in glyph sits on the stand-in plate (docs/design.md, "Icons"):
             // the ink gradient, the inner edge, the top highlight, the glyph at about
             // 60% of the plate in white 96%.
-            let plate = to_device(
+            let plate = self.dev(
                 Rect::new(
                     rect.x + (rect.w - icon.size) / 2,
                     rect.y,
@@ -2832,7 +3305,7 @@ impl Ui {
                 Mark::Window => theme.text(TextLevel::Tertiary),
                 Mark::Hidden => crate::theme::color(sash_theme::hidden_mark(theme.tokens.mode)),
             };
-            let r = to_device(r, s);
+            let r = self.dev(r, s);
             let radius = (MARK_RADIUS * s).min(r.w.min(r.h) as f32 / 2.0);
             canvas.fill_rounded(r, radius, color);
         }
@@ -2862,7 +3335,7 @@ impl Ui {
             COUNT_HEIGHT,
         );
         let theme = self.drawn;
-        canvas.fill_rounded(to_device(r, s), COUNT_RADIUS * s, theme.accent());
+        canvas.fill_rounded(self.dev(r, s), COUNT_RADIUS * s, theme.accent());
         let slot = Rect::new(r.x + (r.w - width.ceil() as i32) / 2, r.y, r.w, r.h);
         self.draw_text(
             canvas,
@@ -2880,7 +3353,7 @@ impl Ui {
         let s = canvas.scale();
         let theme = self.drawn;
         let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
-        let r = to_device(rect, s);
+        let r = self.dev(rect, s);
         let rad = radius(r, s);
         if !off && self.pressed == Some(id) {
             canvas.fill_rounded(r, rad, theme.overlay(Overlay::Pressed));
@@ -2935,7 +3408,7 @@ impl Ui {
     ) {
         let s = canvas.scale();
         let theme = self.drawn;
-        let r = to_device(rect, s);
+        let r = self.dev(rect, s);
         // docs/design.md, "PANELS": fill white 8%, radius 13, padding 0 13 0 21, gap 13;
         // the compact field radius 8, padding 0 10, gap 10, 13 px text.
         let (corner, left, right, gap, style) = if f.small {
@@ -2955,11 +3428,13 @@ impl Ui {
         let slot = Rect::new(x, rect.y, (rect.right() - x - right).max(0), rect.h);
         // The caret: 2 wide, the middle 40% of the field, the accent; at the start of an
         // empty field (over the placeholder) so a focused field shows it is ready.
+        let shift = self.slid;
         let caret = |at: i32| {
-            to_device(
+            let d = to_device(
                 Rect::new(at, rect.y + rect.h * 3 / 10, 2, rect.h * 4 / 10),
                 s,
-            )
+            );
+            Rect::new(d.x, d.y + shift, d.w, d.h)
         };
         let focused = self.focus == Some(id);
         let mut caret_x = slot.x - 1;
@@ -2986,11 +3461,9 @@ impl Ui {
             };
             // The caret after the text.
             let (width, height) = {
-                let line = self.text.line(
-                    &typed.shaped(),
-                    style.text_in(self.dm_sans),
-                    Some(slot.w as f32),
-                );
+                let line = self
+                    .text
+                    .line(&typed.shaped(), style.text(), Some(slot.w as f32));
                 (line.width().ceil() as i32, line.height().ceil() as i32)
             };
             // The whole text selected: the selection (the accent at 35%, as the Text
@@ -2998,7 +3471,7 @@ impl Ui {
             if f.all_selected && focused && !f.masked {
                 let top = rect.y + (rect.h - height) / 2;
                 canvas.fill(
-                    to_device(Rect::new(slot.x, top, width.min(slot.w), height), s),
+                    self.dev(Rect::new(slot.x, top, width.min(slot.w), height), s),
                     crate::theme::color(theme.tokens.code().selection),
                 );
             }
@@ -3006,11 +3479,9 @@ impl Ui {
             // inside the text); never for a password.
             let mut width_to = |n: usize| -> i32 {
                 let part = Text::from(f.text[..n.min(f.text.len())].to_owned());
-                let line = self.text.line(
-                    &part.shaped(),
-                    style.text_in(self.dm_sans),
-                    Some(slot.w as f32),
-                );
+                let line = self
+                    .text
+                    .line(&part.shaped(), style.text(), Some(slot.w as f32));
                 (line.width().ceil() as i32).min(slot.w)
             };
             let selected_part = f
@@ -3025,7 +3496,7 @@ impl Ui {
             if let Some(w) = selected_part {
                 let top = rect.y + (rect.h - height) / 2;
                 canvas.fill(
-                    to_device(Rect::new(slot.x, top, w, height), s),
+                    self.dev(Rect::new(slot.x, top, w, height), s),
                     crate::theme::color(theme.tokens.code().selection),
                 );
             }
@@ -3073,11 +3544,9 @@ impl Ui {
         color: Color,
     ) {
         let width = {
-            let line = self.text.line(
-                &text.shaped(),
-                TextStyle::SMALL.text_in(self.dm_sans),
-                Some(slot.w as f32),
-            );
+            let line = self
+                .text
+                .line(&text.shaped(), TextStyle::SMALL.text(), Some(slot.w as f32));
             line.width().ceil() as i32
         };
         let x = slot.x + ((slot.w - width) / 2).max(0);
@@ -3099,11 +3568,16 @@ impl Ui {
         let s = canvas.scale();
         let key = (s.to_bits(), color.rgba(), slot.w, crate::tree::font_size());
         if self.texts.get(&id).is_none_or(|c| c.key != key) {
-            let line = self.text.line(
-                &text.shaped(),
-                style.text_in(self.dm_sans),
-                Some(slot.w as f32),
-            );
+            let (style, width) = (style.text(), Some(slot.w as f32));
+            let typed = self
+                .tree
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, Kind::TextField(_)));
+            let line = if typed {
+                Rc::new(self.text.line(&text.shaped(), style, width))
+            } else {
+                self.lines.get(&mut self.text, text.shaped(), style, width)
+            };
             let image = self.text.draw(&line, s, color.rgba());
             self.texts.insert(
                 id,
@@ -3119,13 +3593,13 @@ impl Ui {
         let cached = &self.texts[&id];
         let top = slot.y as f32 + (slot.h as f32 - cached.height) / 2.0;
         let x = (slot.x as f32 * s).round() as i32;
-        let y = (top * s).round() as i32;
+        let y = (top * s).round() as i32 + self.slid;
         canvas.text(&cached.image, x, y);
         if style.underline {
             // One line (1 px at 1x, growing with the scale) 2 px under the baseline,
             // the width of the text as drawn.
             let thick = (s.round() as i32).max(1);
-            let under = ((top + cached.ascent + 2.0) * s).round() as i32;
+            let under = ((top + cached.ascent + 2.0) * s).round() as i32 + self.slid;
             let width = (cached.advance * s).round() as i32;
             canvas.fill(Rect::new(x, under, width.max(0), thick), color);
         }
@@ -3172,7 +3646,7 @@ impl Ui {
         }
         .min(rect.h as f32 / 2.0);
         canvas.fill_rounded(
-            to_device(rect, s),
+            self.dev(rect, s),
             radius * s,
             match &sl.look {
                 Some(look) => crate::theme::color(look.track),
@@ -3192,7 +3666,7 @@ impl Ui {
         if level > 0 && !off {
             let w = level.max((radius * 2.0) as i32).min(rect.w);
             canvas.fill_rounded(
-                to_device(Rect::new(rect.x, rect.y, w, rect.h), s),
+                self.dev(Rect::new(rect.x, rect.y, w, rect.h), s),
                 radius * s,
                 match &sl.look {
                     Some(look) if look.muted => crate::theme::color(look.muted_fill),
@@ -3240,11 +3714,11 @@ impl Ui {
         let color = color.with_alpha(f32::from(color.a) / 255.0 * opacity.clamp(0.0, 1.0));
         let s = canvas.scale();
         let px = ((icon.size as f32 * s).round() as u32).max(1);
+        let d = self.dev(slot, s);
         let raster = self
             .icons
             .entry((id, px))
             .or_insert_with(|| icon.source.raster(px, s));
-        let d = to_device(slot, s);
         let x = d.x + (d.w - px as i32) / 2;
         let y = d.y + (d.h - px as i32) / 2;
         match raster.as_deref() {
@@ -3267,13 +3741,20 @@ fn knob_line(canvas: &mut Canvas, knob: Rect, ink: crate::canvas::Color) {
     canvas.ring(around, knob.w as f32 / 2.0 + hair as f32, hair, ink);
 }
 
-fn measure(text: &mut TextStack, dm_sans: bool, node: &Node) -> (i32, i32) {
+fn measure(text: &mut TextStack, lines: &mut Lines, node: &Node) -> (i32, i32) {
     let (label, style) = match &node.kind {
         Kind::Label(l) => (&l.text, l.style),
         Kind::Button(Button { label: Some(l), .. }) => (l, TextStyle::SMALL),
         _ => return (0, 0),
     };
-    let line = text.line(&label.shaped(), style.text_in(dm_sans), None);
+    let shaped = match (&node.kind, label) {
+        // Every figure as wide as DM Sans's widest, the 0.
+        (Kind::Label(crate::tree::Label { steady: true, .. }), Text::Own(t)) => {
+            sash_text::ClientText::from(t.replace(|c: char| c.is_ascii_digit(), "0").as_str())
+        }
+        _ => label.shaped(),
+    };
+    let line = lines.get(text, shaped, style.text(), None);
     (line.width().ceil() as i32, line.height().ceil() as i32)
 }
 
@@ -3338,10 +3819,11 @@ impl Open {
 
 #[cfg(test)]
 mod tests {
-    use sash_text::ClientText;
-
     use super::*;
-    use crate::{Modifiers, tree::Size};
+    use crate::{
+        Modifiers,
+        tree::{Paint, Size},
+    };
 
     /// A page: a column of rows, each a label and a button (made-up text).
     fn page(ui: &mut Ui, rows: usize) -> Vec<NodeId> {
@@ -3378,6 +3860,28 @@ mod tests {
         assert_eq!(text.as_ptr(), at, "handed over, not copied");
         assert_eq!(text.chars().count(), 201);
         assert_eq!(ui.field_text(field), Some(""));
+    }
+
+    /// What is beside a time that counts stays where it is, whatever its figures.
+    #[test]
+    fn a_steady_label_keeps_its_width() {
+        let mut ui = sized();
+        let row = ui.add(ui.root(), Node::row());
+        let time = ui.add(row, Node::label("1:00").steady());
+        let next = ui.add(row, Node::label("next"));
+        let at = |ui: &Ui| ui.tree().get(next).unwrap().rect().x;
+        let first = at(&ui);
+        for t in ["1:11", "4:17", "8:08"] {
+            ui.set_text(time, t);
+            assert_eq!(at(&ui), first, "{t}");
+        }
+        for figure in '0'..='9' {
+            let width =
+                |ui: &mut Ui, t: String| ui.text_width(&t.as_str().into(), TextStyle::SMALL);
+            assert!(width(&mut ui, figure.to_string()) <= width(&mut ui, "0".to_owned()));
+        }
+        ui.set_text(time, "10:00");
+        assert!(at(&ui) > first, "a longer time takes more");
     }
 
     /// A group in a group is one item of the outer one: Up and Down leave a row of
@@ -3467,10 +3971,9 @@ mod tests {
         assert_eq!(ui.slider_value(slider), Some(100));
     }
 
-    /// A field whose box shows the focus has no ring of its own; text in DM Sans is
-    /// measured in it.
+    /// A field whose box shows the focus has no ring of its own.
     #[test]
-    fn own_focus_and_dm_sans() {
+    fn a_field_with_its_own_focus_has_no_ring() {
         let mut ui = sized();
         let root = ui.root();
         let plain = ui.add(root, Node::text_field("A", None));
@@ -3479,10 +3982,6 @@ mod tests {
         assert!(ui.drawn_ring().is_some());
         ui.set_focus(Some(own));
         assert_eq!(ui.drawn_ring(), None);
-        let text = ClientText::from("Harbour walk");
-        let manrope = ui.text_width(&text, TextStyle::LABEL);
-        ui.set_dm_sans(true);
-        assert_ne!(ui.text_width(&text, TextStyle::LABEL), manrope);
     }
 
     /// A page built in a batch is laid out once, not once per widget, and ends up
@@ -3600,5 +4099,46 @@ mod tests {
         assert_ne!(target, start);
         // Gliding: drawn where it started, not jumped.
         assert_eq!(ui.drawn_ring(), Some(start));
+    }
+
+    /// Inside a glass window's opaque page a fill is the plain overlay: the light glass's
+    /// white one does not show there. On the glass itself it stays the glass's.
+    #[test]
+    fn an_opaque_page_in_a_glass_window_has_the_plain_fills() {
+        let light = Theme::light();
+        let square = || {
+            Node::stack()
+                .width(Size::Fixed(20))
+                .height(Size::Fixed(20))
+                .fill(Paint::Overlay(Overlay::Pressed))
+                .radius(0.0)
+        };
+        let mut ui = Ui::new(Node::row(), light, Surface::Chrome);
+        ui.set_glass(true);
+        let root = ui.root();
+        let on_glass = ui.add(root, square());
+        let page = ui.add(
+            root,
+            Node::stack()
+                .fill(Paint::Surface(Surface::Page))
+                .radius(0.0),
+        );
+        let on_page = ui.add(page, square());
+        View::configure(&mut ui, (60, 20));
+        let mut pixels = vec![0u8; 60 * 20 * 4];
+        let mut canvas = Canvas::new(&mut pixels, 60, 20, Rect::new(0, 0, 60, 20)).unwrap();
+        ui.draw(&mut canvas);
+        let at = |id: NodeId| {
+            let r = ui.tree().get(id).unwrap().rect();
+            let i = (((r.y + 10) * 60 + r.x + 10) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
+        // #1B2126 at 8% over the page, #FFFFFF.
+        let [r, g, b] = at(on_page);
+        assert!(
+            (236..=238).contains(&r) && (236..=239).contains(&g) && b < 240,
+            "{r} {g} {b}"
+        );
+        assert_ne!(at(on_glass), at(on_page));
     }
 }

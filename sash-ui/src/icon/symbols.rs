@@ -119,10 +119,21 @@ pub enum Symbol {
     Bulb,
     Flag,
     Omega,
+    // Files' menus (owner, 2026-12-25).
+    Scissors,
+    CursorText,
+    FolderOpen,
+    FolderPlus,
+    Terminal,
+    PutBack,
+    Clipboard,
+    Archive,
+    CornerDownRight,
+    FileZip,
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 96] = [
+    pub const ALL: [Symbol; 106] = [
         Symbol::Power,
         Symbol::Restart,
         Symbol::Suspend,
@@ -219,6 +230,16 @@ impl Symbol {
         Symbol::Bulb,
         Symbol::Flag,
         Symbol::Omega,
+        Symbol::Scissors,
+        Symbol::CursorText,
+        Symbol::FolderOpen,
+        Symbol::FolderPlus,
+        Symbol::Terminal,
+        Symbol::PutBack,
+        Symbol::Clipboard,
+        Symbol::Archive,
+        Symbol::CornerDownRight,
+        Symbol::FileZip,
     ];
 
     /// The Tabler file name (without ".svg").
@@ -320,6 +341,16 @@ impl Symbol {
             Symbol::Bulb => "bulb",
             Symbol::Flag => "flag",
             Symbol::Omega => "omega",
+            Symbol::Scissors => "scissors",
+            Symbol::CursorText => "cursor-text",
+            Symbol::FolderOpen => "folder-open",
+            Symbol::FolderPlus => "folder-plus",
+            Symbol::Terminal => "terminal",
+            Symbol::PutBack => "arrow-back-up",
+            Symbol::Clipboard => "clipboard",
+            Symbol::Archive => "archive",
+            Symbol::CornerDownRight => "corner-down-right",
+            Symbol::FileZip => "file-zip",
         }
     }
 
@@ -422,6 +453,16 @@ impl Symbol {
             Symbol::Bulb => "Objects",
             Symbol::Flag => "Flags",
             Symbol::Omega => "Characters",
+            Symbol::Scissors => "Cut",
+            Symbol::CursorText => "Text",
+            Symbol::FolderOpen => "Open folder",
+            Symbol::FolderPlus => "New folder",
+            Symbol::Terminal => "Terminal",
+            Symbol::PutBack => "Put back",
+            Symbol::Clipboard => "Clipboard",
+            Symbol::Archive => "Archive",
+            Symbol::CornerDownRight => "Into another folder",
+            Symbol::FileZip => "Compressed file",
         }
     }
 
@@ -525,6 +566,16 @@ impl Symbol {
             Symbol::Bulb => include_bytes!("../../icons/tabler/bulb.svg"),
             Symbol::Flag => include_bytes!("../../icons/tabler/flag.svg"),
             Symbol::Omega => include_bytes!("../../icons/tabler/omega.svg"),
+            Symbol::Scissors => include_bytes!("../../icons/tabler/scissors.svg"),
+            Symbol::CursorText => include_bytes!("../../icons/tabler/cursor-text.svg"),
+            Symbol::FolderOpen => include_bytes!("../../icons/tabler/folder-open.svg"),
+            Symbol::FolderPlus => include_bytes!("../../icons/tabler/folder-plus.svg"),
+            Symbol::Terminal => include_bytes!("../../icons/tabler/terminal.svg"),
+            Symbol::PutBack => include_bytes!("../../icons/tabler/arrow-back-up.svg"),
+            Symbol::Clipboard => include_bytes!("../../icons/tabler/clipboard.svg"),
+            Symbol::Archive => include_bytes!("../../icons/tabler/archive.svg"),
+            Symbol::CornerDownRight => include_bytes!("../../icons/tabler/corner-down-right.svg"),
+            Symbol::FileZip => include_bytes!("../../icons/tabler/file-zip.svg"),
         }
     }
 }

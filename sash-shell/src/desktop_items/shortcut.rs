@@ -69,8 +69,7 @@ pub fn resolve(apps: &Apps, name: &OsStr, path: &Path) -> Option<String> {
         return None;
     }
     if meta.len() <= MAX_FILE
-        && let Ok(bytes) = std::fs::read(path)
-        && bytes.len() as u64 <= MAX_FILE
+        && let Ok(bytes) = sash_ui::plain::read(path, MAX_FILE)
         && let Some(id) = std::str::from_utf8(&bytes).ok().and_then(named_id)
     {
         return apps.by_id(&id).map(|_| id);

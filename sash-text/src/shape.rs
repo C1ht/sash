@@ -59,7 +59,7 @@ struct Shaped {
     cut: bool,
     ellipsis: Vec<Placed>,
     ellipsis_width: f32,
-    /// Font index and name of every font used, Manrope first.
+    /// Font index and name of every font used, the family's first.
     fonts: Vec<(usize, &'static str)>,
 }
 
@@ -69,7 +69,7 @@ impl Line {
         self.width
     }
 
-    /// Ascent plus descent of the fonts used (at least Manrope's).
+    /// Ascent plus descent of the fonts used (at least the family's).
     pub fn height(&self) -> f32 {
         self.ascent + self.descent
     }

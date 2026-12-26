@@ -34,9 +34,10 @@ pub enum Program {
     Calendar,
     /// The login screen (privileged: the greeter role), in `sash-wm --greeter` only.
     Greeter,
-    /// A terminal for recovery (unprivileged).
-    #[cfg_attr(test, expect(dead_code, reason = "tests start no terminal"))]
+    /// The Terminal (privileged: Files' role).
     Terminal,
+    /// Another terminal, for when Sash's own is missing or does not start (unprivileged).
+    BackupTerminal,
     /// The screen reader (owner, 2026-12-20, "Accessibility"): Orca, unprivileged like
     /// the terminal (screen_reader.rs).
     ScreenReader,
@@ -55,8 +56,9 @@ fn candidates(program: Program) -> &'static [&'static str] {
         Program::Calculator => &["/usr/bin/sash-calculator"],
         Program::Calendar => &["/usr/bin/sash-calendar"],
         Program::Greeter => &["/usr/bin/sash-greeter"],
+        Program::Terminal => &["/usr/bin/sash-terminal"],
         // Debian's alternatives link is checked after it is resolved.
-        Program::Terminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
+        Program::BackupTerminal => &["/usr/bin/foot", "/usr/bin/x-terminal-emulator"],
         Program::ScreenReader => &["/usr/bin/orca"],
     }
 }
@@ -148,6 +150,13 @@ mod tests {
     #[test]
     fn the_screen_reader_is_orca_by_its_absolute_path() {
         assert_eq!(candidates(Program::ScreenReader), ["/usr/bin/orca"]);
+    }
+
+    /// Sash's own terminal, and foot behind it (owner, 2026-12-26).
+    #[test]
+    fn the_terminals_are_ours_then_foot() {
+        assert_eq!(candidates(Program::Terminal), ["/usr/bin/sash-terminal"]);
+        assert_eq!(candidates(Program::BackupTerminal)[0], "/usr/bin/foot");
     }
 
     #[test]

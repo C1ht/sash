@@ -27,8 +27,6 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use nix::fcntl::OFlag;
-
 /// The shared folder.
 pub const DIR: &str = "/var/lib/sash/greeter";
 
@@ -77,7 +75,7 @@ pub fn share(dir: &Path, uid: u32, source: &Path) -> io::Result<()> {
         if !meta.is_file() || meta.len() > sash_ui::wallpaper::MAX_FILE {
             return Err(io::Error::other("not a picture that can be shared"));
         }
-        let bytes = fs::read(source)?;
+        let bytes = sash_ui::plain::read(source, sash_ui::wallpaper::MAX_FILE)?;
         let side = sash_ui::wallpaper::raster_size(&bytes).map_or(0, |(w, h)| w.max(h));
         if bytes.len() as u64 > MAX_BYTES || side > MAX_SIDE {
             drop(bytes);
@@ -230,11 +228,7 @@ fn own_folder_only(m: &fs::Metadata, uid: u32) -> bool {
 /// waited for.
 pub(crate) fn read(dir: &Path, uid: u32, name: &str, max: u64) -> Option<Vec<u8>> {
     let path = trusted(dir, uid, name, max)?;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
-        .open(path)
-        .ok()?;
+    let file = sash_ui::plain::open_itself(&path).ok()?;
     let m = file.metadata().ok()?;
     if !own_file(&m, uid, max) {
         return None;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Building the window (docs/design.md, "SYSTEM MONITOR"): the toolbar, the sidebar,
+//! Building the window (docs/design.md, "SYSTEM MONITOR"): the sidebar,
 //! the processes page with its details pane, the right-click menu and the warning.
 
 use std::rc::Rc;
@@ -14,26 +14,26 @@ use sash_ui::{
 };
 
 use super::{
-    Control, Menu, MenuAction, MenuAt, MonitorApp, Page,
-    chart::{Chart, Series},
+    BAR, Control, Menu, MenuAction, MenuAt, MonitorApp, Page,
+    chart::{Chart, Series, Span},
 };
 use crate::{
     format,
-    model::{Column, Filter, Group, Row, RowKey},
+    model::{Column, Group, Row, RowKey},
     os::Priority,
 };
 
-pub const TOOLBAR: i32 = 55;
 pub const BUTTON: i32 = 34;
 pub const RADIUS: f32 = 8.0;
 pub const GLYPH: i32 = 17;
-const SIDEBAR: i32 = 233;
+pub const SIDEBAR: i32 = 233;
 /// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
 /// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
 const PAGE_MIN: i32 = 377;
-const SEARCH_WIDTH: i32 = 420;
 const SEGMENT: i32 = 28;
 const HEAD: i32 = 62;
+/// The list's scroll container.
+const PROCESSES: &str = "monitor.processes";
 const ROW: i32 = 34;
 const ROW_GAP: i32 = 1;
 const CELL: i32 = 124;
@@ -59,7 +59,8 @@ pub const MENU_MIN: i32 = 144;
 pub const MENU_MAX: i32 = 377;
 const MENU_PADDING: i32 = 8;
 const WARNING_WIDTH: i32 = 440;
-const WARNING_TOP: i32 = 190;
+/// Under the bar: 168 from the window's top.
+const WARNING_TOP: i32 = 134;
 /// The gap between lines of a paragraph (13 px text at line 1.5).
 const LINE_GAP: i32 = 3;
 /// The footnote under a searched list: its padding and one line.
@@ -79,12 +80,6 @@ pub fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
 /// screen's bottom, it opens above the row, never over it.
 pub fn under_row(row: Rect) -> Rect {
     Rect::new(row.x + ROW_PADDING - 1, row.y, 1, row.h)
-}
-
-/// Whether a press at (x, y) lands on the page beside the sidebar shown over it (below
-/// the toolbar, right of the sidebar).
-pub fn beside_over(x: f64, y: f64) -> bool {
-    x >= f64::from(SIDEBAR + 1) && y >= f64::from(TOOLBAR + 1)
 }
 
 pub fn hairline() -> Node {
@@ -120,12 +115,12 @@ enum Item {
 type MenuOption = (&'static str, MenuAction, bool, &'static str, bool);
 
 impl MonitorApp {
-    pub(super) fn rebuild_now(&mut self) {
-        let focused = self.ui.focused();
-        let focused_control = focused.and_then(|f| self.control_of(f));
-        let search_focused = focused.is_some() && focused == self.search_field;
+    /// The bar, the sidebar and the page; comes back with the node that holds them.
+    pub(super) fn rebuild_now(&mut self) -> NodeId {
         self.targets.clear();
+        self.opened_rows.clear();
         self.search_field = None;
+        self.add_field = None;
         let root = self.ui.root();
         let children = self
             .ui
@@ -142,8 +137,7 @@ impl MonitorApp {
             root,
             Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
         );
-        self.build_toolbar(base);
-        self.ui.add(base, hairline());
+        self.build_bar(base);
         // The body, and the sidebar over it when a narrow window shows it there.
         let area = self.ui.add(
             base,
@@ -172,7 +166,7 @@ impl MonitorApp {
             page => self.build_resource(content, page),
         }
         if self.sidebar.mode() == SidebarMode::Over {
-            // The page waits under it: a press there closes it (`beside_over`).
+            // The page waits under it: a press there closes it.
             self.ui.set_inert(body, true);
             let over = self.ui.add(
                 area,
@@ -185,22 +179,31 @@ impl MonitorApp {
             self.build_sidebar(over);
             self.ui.add(over, vline());
         }
+        base
+    }
+
+    /// What lies over the page, after its layout: the warning, or what is open under the
+    /// bar.
+    pub(super) fn build_layers(&mut self, base: NodeId) {
+        let root = self.ui.root();
+        let layer = Node::stack()
+            .width(Size::Flex(1))
+            .height(Size::Flex(1))
+            .align(Align::Start);
         if self.warning.is_some() {
             self.ui.set_inert(base, true);
-            self.build_warning(root);
-        }
-        let want = self.focus_after.take().or(if search_focused {
-            None
-        } else {
-            focused_control
-        });
-        if search_focused && self.warning.is_none() {
-            self.ui.refocus(self.search_field);
-        } else if let Some(c) = want {
-            let node = self.node_of(&c);
-            if node.is_some() {
-                self.ui.refocus(node);
-            }
+            // It leaves the bar free: the window can still be moved.
+            let layer = self.ui.add(root, layer);
+            let below = Node::stack()
+                .at(0, BAR)
+                .width(Size::Fixed(self.size.0))
+                .height(Size::Fixed((self.size.1 - BAR).max(1)));
+            let below = self.ui.add(layer, below);
+            self.build_warning(below);
+        } else if let Some(opened) = self.opened {
+            self.ui.set_inert(base, true);
+            let layer = self.ui.add(root, layer);
+            self.build_opened(layer, opened);
         }
     }
 
@@ -243,122 +246,6 @@ impl MonitorApp {
             }
             self.ui.add(col, label);
         }
-    }
-
-    // ---- Toolbar -------------------------------------------------------------------
-
-    fn build_toolbar(&mut self, root: NodeId) {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        // The sidebar's toggle, first in the row (shown or not, it stays here).
-        let shown = self.sidebar.shown();
-        let toggle = self.ui.add(
-            bar,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if shown {
-                    Overlay::Strong
-                } else {
-                    Overlay::Pressed
-                }))
-                .pressable(self.sidebar.button_name())
-                .checked(shown),
-        );
-        self.ui.add(
-            toggle,
-            Node::icon(self.symbol(Symbol::Sidebar))
-                .icon_size(GLYPH)
-                .level(TextLevel::Primary),
-        );
-        self.targets.push((toggle, Control::Sidebar));
-        let middle = self
-            .ui
-            .add(bar, Node::row().width(Size::Flex(1)).align(Align::Center));
-        let field = self.ui.add(
-            middle,
-            Node::text_field("Search processes", Some(self.symbol(Symbol::Search)))
-                .small()
-                .width(Size::Fixed(SEARCH_WIDTH)),
-        );
-        self.search_field = Some(field);
-        if !self.search.is_empty() {
-            let text = self.search.clone();
-            self.ui.set_field_text(field, &text);
-        }
-        let options: Vec<(&'static str, Control, bool)> = Filter::ALL
-            .iter()
-            .map(|f| (f.label(), Control::Filter(*f), *f == self.filter))
-            .collect();
-        self.segmented(bar, "Show", &options, &[]);
-        // End task: the danger hue, for the chosen row when it is the user's own and
-        // shown (on Processes).
-        let own = self.page == Page::Processes
-            && self
-                .chosen()
-                .and_then(|k| self.row(&k))
-                .is_some_and(|r| r.own);
-        let danger = self.monitor_colours().danger;
-        let end = self.ui.add(
-            bar,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Token(danger.at(14)))
-                .ring(Paint::Token(danger.at(30)), 1.0)
-                .pressable("End task")
-                .disabled(!own),
-        );
-        self.ui.add(
-            end,
-            Node::icon(self.symbol(Symbol::Close))
-                .icon_size(GLYPH)
-                .level(TextLevel::Fixed(danger)),
-        );
-        self.ui.add(
-            end,
-            Node::label("End task")
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Fixed(danger)),
-        );
-        self.targets.push((end, Control::EndTask));
-        let pane = self.ui.add(
-            bar,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if self.pane_shown() {
-                    Overlay::Strong
-                } else {
-                    Overlay::Pressed
-                }))
-                .pressable("Details pane")
-                .checked(self.pane_shown())
-                // Too narrow for the list and the pane: the pane waits (the button
-                // shows it cannot open, a state shape, not only colour).
-                .disabled(!self.pane_fits()),
-        );
-        self.ui.add(
-            pane,
-            Node::icon(self.symbol(Symbol::DetailsPane))
-                .icon_size(GLYPH)
-                .level(TextLevel::Primary),
-        );
-        self.targets.push((pane, Control::Pane));
     }
 
     /// A segmented control (docs/design.md: 34 high, segments 28); `off` are the
@@ -608,11 +495,17 @@ impl MonitorApp {
         } else {
             FOOTNOTE
         };
-        let h = self.size.1 - TOOLBAR - 1 - HEAD - 1 - 5 - footnote;
+        let h = self.size.1 - BAR - HEAD - 1 - 5 - footnote;
         ((h + ROW_GAP) / (ROW + ROW_GAP)).max(1) as usize
     }
 
     pub fn scroll(&mut self, dy: i32) {
+        // A notch is 3 rows; a finger's travel moves the list along with it.
+        let row = sash_ui::input::WHEEL_NOTCH as i32 / 3;
+        if self.ui.follow_rows(PROCESSES, dy, row) {
+            self.settle_rows();
+            return;
+        }
         self.scroll_items(if dy > 0 { 3 } else { -3 });
     }
 
@@ -620,14 +513,21 @@ impl MonitorApp {
         if self.page != Page::Processes {
             return;
         }
-        let shown = self.shown();
-        let total = self.items(&shown.rows).len();
-        let fit = self.page_items();
-        let top = (self.top as isize + by).max(0) as usize;
-        let top = top.min(total.saturating_sub(fit));
-        if top != self.top {
-            self.top = top;
+        self.ui.roll_rows(PROCESSES, by);
+        self.settle_rows();
+    }
+
+    /// `top` follows what scrolled: the rows that came to show are built, and how many
+    /// more there are is said again.
+    pub(super) fn settle_rows(&mut self) {
+        let Some(top) = self.ui.row_at_top(PROCESSES) else {
+            return;
+        };
+        let moved = top != self.top;
+        self.top = top;
+        if moved || self.ui.rows_stale(PROCESSES) {
             self.rebuild();
+            self.ui.point_again();
         }
     }
 
@@ -658,11 +558,33 @@ impl MonitorApp {
             let more = items.len() > self.top + fit;
             let take = if more { fit - 1 } else { fit };
             let maxima = column_maxima(&shown.rows);
-            for item in items.iter().skip(self.top).take(take) {
+            // The rows in a box of their own, exactly as high as the ones that show.
+            let room = take as i32 * (ROW + ROW_GAP) - ROW_GAP;
+            let rows_box = self.ui.add(
+                items_box,
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(room.max(0)))
+                    .spacing(ROW_GAP)
+                    .scrolls(PROCESSES),
+            );
+            let (built, before) = self.ui.place_rows(
+                PROCESSES,
+                items.iter().map(|_| ROW + ROW_GAP),
+                items.len().saturating_sub(fit),
+                room,
+                self.top,
+                std::mem::take(&mut self.go),
+            );
+            if before > 0 {
+                let above = Node::row().height(Size::Fixed(before - ROW_GAP));
+                self.ui.add(rows_box, above);
+            }
+            for item in &items[built] {
                 match item {
-                    Item::Group(g, n) => self.group_header(items_box, *g, *n),
-                    Item::Row(i) => self.process_row(items_box, &shown.rows[*i], &maxima),
-                    Item::Child(i, m) => self.child_row(items_box, &shown.rows[*i], *m, &maxima),
+                    Item::Group(g, n) => self.group_header(rows_box, *g, *n),
+                    Item::Row(i) => self.process_row(rows_box, &shown.rows[*i], &maxima),
+                    Item::Child(i, m) => self.child_row(rows_box, &shown.rows[*i], *m, &maxima),
                 }
             }
             if more {
@@ -1183,8 +1105,8 @@ impl MonitorApp {
         let cards = self
             .ui
             .add(pane, Node::row().width(Size::Flex(1)).spacing(8));
-        let cpu_values = self.row_history.cpu.values();
-        let mem_values = self.row_history.memory.values();
+        let cpu_values = self.row_history.cpu.values(Span::Minute);
+        let mem_values = self.row_history.memory.values(Span::Minute);
         self.pane_chart(cards, "CPU", format::share(row.cpu), cpu_values, m.cpu);
         self.pane_chart(
             cards,
@@ -1328,6 +1250,7 @@ impl MonitorApp {
                         line: hue,
                         fill: hue.at(34),
                     }],
+                    span: Span::Minute,
                     width: 1.5,
                     grid: None,
                 })),

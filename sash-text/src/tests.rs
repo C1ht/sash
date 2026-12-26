@@ -7,9 +7,9 @@ use std::rc::Rc;
 use proptest::prelude::*;
 
 use crate::{
-    ClientText, Style, TextStack,
+    CellGlyph, ClientText, Family, Style, TextStack,
     cache::{GlyphCache, GlyphImage, Key},
-    fonts::{Fonts, MANROPE},
+    fonts::{self, Fonts},
     raster::{image_size, sanitize_scale},
 };
 
@@ -34,16 +34,6 @@ fn image(bytes: usize) -> GlyphImage {
 }
 
 #[test]
-fn the_embedded_manrope_parses_and_has_a_weight_axis() {
-    let font = swash::FontRef::from_index(MANROPE, 0).expect("Manrope parses");
-    let wght = font
-        .variations()
-        .find(|v| v.tag() == swash::tag_from_bytes(b"wght"))
-        .expect("a weight axis");
-    assert_eq!((wght.min_value(), wght.max_value()), (200.0, 800.0));
-}
-
-#[test]
 fn the_embedded_dm_sans_parses_with_weight_and_optical_size_axes() {
     let font = swash::FontRef::from_index(crate::fonts::DM_SANS, 0).expect("DM Sans parses");
     let axis = |tag: &[u8; 4]| {
@@ -57,20 +47,15 @@ fn the_embedded_dm_sans_parses_with_weight_and_optical_size_axes() {
     assert_eq!(axis(b"opsz"), (9.0, 40.0));
 }
 
-/// DM Sans is set in DM Sans, its optical size follows the text size (a 40 px line is
+/// The default typeface is DM Sans, its optical size follows the text size (a 40 px line is
 /// not a 9 px line scaled up), and letter spacing moves every cluster.
 #[test]
 fn dm_sans_lines_use_their_optical_size_and_tracking() {
     let mut stack = TextStack::new();
     let text = ClientText::from("Thursday 14");
-    let dm = |size: f32| Style {
-        family: crate::Family::DmSans,
-        ..Style::new(size, 600)
-    };
+    let dm = |size: f32| Style::new(size, 600);
     let line = stack.line(&text, dm(40.0), None);
     assert_eq!(line.fonts_used(), ["DM Sans"]);
-    let manrope = stack.line(&text, Style::new(40.0, 600), None);
-    assert_eq!(manrope.fonts_used(), ["Manrope"]);
     // The same glyphs drawn at 40 px: from the 9 px design scaled (scale 40 / 9) and
     // from the 40 px design differ.
     let big = stack.draw(&line, 1.0, [0, 0, 0, 255]);
@@ -175,12 +160,15 @@ fn check_bounds(text: &str, size: f32, weight: u16, scale: f32) {
     let baseline = (line.ascent() * scale).round() as i32;
     let mut ctx = swash::scale::ScaleContext::new();
     for g in &line.glyphs {
-        let font = fonts.get(usize::from(g.font)).expect("Manrope");
+        let font = fonts
+            .get(usize::from(g.font))
+            .expect("a font used is loaded");
+        let variations = font.variations(line.style.size, line.style.weight);
         let mut scaler = ctx
             .builder(font.font())
             .size(px)
             .hint(true)
-            .variations(&[("wght", f32::from(line.style.weight))])
+            .variations(variations.iter().copied())
             .build();
         let Some(img) = swash::scale::Render::new(&[swash::scale::Source::Outline])
             .format(swash::zeno::Format::Alpha)
@@ -461,4 +449,80 @@ fn styled_text_wraps_into_pieces() {
             .is_empty()
     );
     assert!(stack.wrap_styled(&plain, style, 600, 60.0, 0).is_empty());
+}
+
+/// The characters of `text` DM Sans itself has a glyph for.
+fn in_dm_sans(text: &str) -> bool {
+    let font = swash::FontRef::from_index(fonts::DM_SANS, 0).expect("DM Sans parses");
+    text.chars().all(|c| font.charmap().map(c) != 0)
+}
+
+/// What DM Sans covers itself (Danish and the accents of western and central Europe) and
+/// what it leaves to Noto Sans (Greek, Cyrillic, Vietnamese; Manrope had these).
+#[test]
+fn dm_sans_covers_danish_and_leaves_greek_and_cyrillic_to_noto_sans() {
+    assert!(in_dm_sans(
+        "æøåÆØÅ éèüñçöäßłŁőŻžŠčřğİışÞðœ –—…“”‘’«»•·€£$°×÷±←→↑↓"
+    ));
+    let others = ["Αθήνα", "Київ", "Tiếng Việt"];
+    for text in others {
+        assert!(!in_dm_sans(text), "{text}");
+    }
+    if Fonts::system().get(1).is_none() {
+        eprintln!("skipped: font not installed: Noto Sans");
+        return;
+    }
+    let mut stack = TextStack::new();
+    for text in others {
+        let line = stack.line(&ClientText::from(text), Style::default(), None);
+        assert!(line.fonts_used().contains(&"Noto Sans"), "{text}");
+        assert!(
+            line.glyphs.iter().all(|g| g.id != 0),
+            "{text}: an empty box"
+        );
+    }
+}
+
+/// Each second place to look for a fallback font is for the font at the same position.
+#[test]
+fn the_other_places_of_the_fallback_fonts_match_the_list() {
+    for ((_, path, _), other) in fonts::FALLBACK.iter().zip(fonts::ELSEWHERE) {
+        let name = |p: &str| p.rsplit('/').next().unwrap().to_owned();
+        assert_eq!(name(path), name(other));
+        assert!(other.starts_with("/usr/share/fonts/"));
+    }
+}
+
+/// A cell's picture is what the line draws, for a letter, an accent put on one, a space.
+#[test]
+fn a_cells_picture_is_the_lines() {
+    let mut t = TextStack::new();
+    let style = Style {
+        family: Family::JetBrainsMono,
+        ..Style::new(13.0, 400)
+    };
+    for scale in [1.0, 1.5, 2.0] {
+        for text in ["g", "W", "e\u{301}", "\u{2502}"] {
+            let line = t.line(&ClientText::from(text), style, None);
+            let image = t.draw(&line, scale, [255; 4]);
+            let cell = t.cell(text, style, scale);
+            assert!(!cell.color && cell.width > 0, "{text}");
+            assert_eq!(cell.data.len(), (cell.width * cell.height) as usize);
+            let base = (line.ascent() * scale).round() as i32 + image.origin.1 as i32;
+            for y in 0..cell.height {
+                for x in 0..cell.width {
+                    let (px, py) = (
+                        x as i32 + cell.left + image.origin.0 as i32,
+                        y as i32 + cell.top + base,
+                    );
+                    let a = image.argb(px as u32, py as u32).0;
+                    let c = cell.data[(y * cell.width + x) as usize];
+                    // Overlapping masks: the line blends them, a cell takes the most.
+                    assert!(a >= c, "{text} at {scale}: {a} {c}");
+                }
+            }
+        }
+        assert_eq!(t.cell(" ", style, scale), CellGlyph::default());
+        assert_eq!(t.cell("", style, scale), CellGlyph::default());
+    }
 }

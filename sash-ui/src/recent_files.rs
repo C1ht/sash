@@ -71,7 +71,7 @@ pub fn load_newest(path: &Path, count: usize) -> Vec<RecentFile> {
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Vec::new();
     }
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(bytes) = crate::plain::read(path, MAX_FILE) else {
         return Vec::new();
     };
     // Checked newest first, only until `count` are found (each check is a stat).
@@ -423,7 +423,7 @@ fn defaults_of(list: &Path) -> Vec<(String, Vec<String>)> {
     if meta.len() > 1024 * 1024 {
         return Vec::new();
     }
-    let Ok(text) = std::fs::read_to_string(list) else {
+    let Ok(text) = crate::plain::read_text(list, 1024 * 1024) else {
         return Vec::new();
     };
     let mut out = Vec::new();

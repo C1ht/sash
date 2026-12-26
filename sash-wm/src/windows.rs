@@ -17,8 +17,6 @@
 //! window on release. Pulling a snapped window out restores its pre-snap size.
 
 use std::collections::HashMap;
-#[cfg(not(test))]
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use smithay::{
@@ -112,10 +110,8 @@ pub struct Managed {
     pub mapped: bool,
     /// The client negotiated xdg-decoration (always answered server-side).
     pub server_side: bool,
-    /// A first-party app that draws its own top row (owner, 2026-12-14: the Text
-    /// Editor): the outline, rounding, dim and resize zones are sash-wm's, the bar is
-    /// the app's. Answered client_side.
-    pub integrated: bool,
+    /// A first-party app's things in the window's bar (window_bar.rs).
+    pub row: Option<crate::window_bar::Row>,
     sent: Option<Sent>,
     /// Send a configure even if nothing changed (a client request needs an answer).
     reply_due: bool,
@@ -416,6 +412,12 @@ impl Windows {
         self.monitors
             .iter()
             .find_map(|m| m.layout.layout_of(window))
+    }
+
+    /// How a window is decorated now, whatever workspace it is on.
+    pub fn decoration_of(&self, window: WindowId) -> Decoration {
+        self.layout_of(window)
+            .map_or(Decoration::NONE, |l| l.decoration(window))
     }
 
     /// The layout of the workspace a window is on, on whichever monitor.
@@ -825,16 +827,29 @@ impl Windows {
         self.list.iter().find(|m| m.id == id)
     }
 
+    /// Whether `client` has a mapped window, on any workspace.
+    pub fn has_window_of(
+        &self,
+        client: &smithay::reexports::wayland_server::backend::ClientId,
+    ) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        self.list.iter().any(|m| {
+            m.mapped
+                && m.window
+                    .toplevel()
+                    .and_then(|t| t.wl_surface().client())
+                    .is_some_and(|c| c.id() == *client)
+        })
+    }
+
     pub(crate) fn by_id_mut(&mut self, id: WindowId) -> Option<&mut Managed> {
         self.list.iter_mut().find(|m| m.id == id)
     }
 
-    /// Notes whether the client negotiated server-side decorations, and whether it
-    /// draws its own top row (`Managed::integrated`).
-    pub fn set_server_side(&mut self, id: WindowId, server_side: bool, integrated: bool) {
+    /// Notes whether the client negotiated server-side decorations.
+    pub fn set_server_side(&mut self, id: WindowId, server_side: bool) {
         if let Some(managed) = self.by_id_mut(id) {
             managed.server_side = server_side;
-            managed.integrated = server_side && integrated;
         }
     }
 
@@ -986,7 +1001,7 @@ impl Sash {
             window,
             mapped: false,
             server_side: false,
-            integrated: false,
+            row: None,
             sent: None,
             reply_due: false,
             resize_sent_at: None,
@@ -1042,12 +1057,12 @@ impl Sash {
         let Some(managed) = self.windows.by_surface(surface) else {
             return;
         };
-        let (id, window, mapped, server_side, integrated) = (
+        let (id, window, mapped, server_side, row) = (
             managed.id,
             managed.window.clone(),
             managed.mapped,
             managed.server_side,
-            managed.integrated,
+            managed.row.is_some(),
         );
         window.on_commit();
         record!(
@@ -1101,7 +1116,7 @@ impl Sash {
                 parent,
                 limits,
                 server_side,
-                integrated,
+                row,
                 pointer,
             };
             record_context!(self, "open window");
@@ -1150,6 +1165,7 @@ impl Sash {
     /// list, is placed, and takes focus by the rules below. The caller arranges.
     pub(crate) fn window_mapped(&mut self, id: WindowId, size: (i32, i32)) {
         self.windows.by_id_mut(id).expect("managed").mapped = true;
+        self.terminal_mapped(id);
         self.list_window(id);
         record!(self, "map", "window" => id);
         record_context!(self, "map");
@@ -1434,8 +1450,17 @@ impl Sash {
                 activated: active == Some(id),
                 suspended,
             };
+            let has_bar = self.windows.decoration_of(id).bar;
             let managed = self.windows.by_id_mut(id).expect("listed");
-            let reply = std::mem::take(&mut managed.reply_due);
+            let mut reply = std::mem::take(&mut managed.reply_due);
+            // The buttons came or went: told with the configure of the same change.
+            if let Some(row) = &mut managed.row {
+                reply |= row.tell(if has_bar {
+                    crate::window_bar::BUTTONS_WIDTH
+                } else {
+                    0
+                });
+            }
             // An X11 window: its states as _NET_WM_STATE, its rectangle by
             // configure_x11 (xwayland.rs).
             if let Some(x11) = managed.window.x11_surface().cloned() {
@@ -1456,18 +1481,12 @@ impl Sash {
                     managed.resize_sent_at.get_or_insert_with(Instant::now);
                 }
                 managed.sent = Some(want);
-                let (server_side, integrated) = (managed.server_side, managed.integrated);
+                let server_side = managed.server_side;
                 toplevel.with_pending_state(|state| {
                     state.size = presentation.size.map(Into::into);
-                    // Every client that negotiates gets server-side decorations, except
-                    // a first-party app that draws its own top row (client_side; sash-wm
-                    // still draws its outline); the mode goes out with the size in the
-                    // same configure.
-                    state.decoration_mode = server_side.then_some(if integrated {
-                        DecorationMode::ClientSide
-                    } else {
-                        DecorationMode::ServerSide
-                    });
+                    // Every client that negotiates gets server-side decorations; the
+                    // mode goes out with the size in the same configure.
+                    state.decoration_mode = server_side.then_some(DecorationMode::ServerSide);
                     let tiled = presentation.tiled;
                     for (on, tiled_state) in [tiled.left, tiled.right, tiled.top, tiled.bottom]
                         .into_iter()
@@ -1901,11 +1920,20 @@ impl Sash {
 
     /// What (x, y) is on a window's decorations; None in the client's area.
     pub fn decoration_part(&self, visible: &Visible<'_>, x: i32, y: i32) -> Option<Part> {
+        // Full screen the bar of an app that fills it is the app's alone.
+        if visible.layer == Layer::Fullscreen {
+            return None;
+        }
         let layout = &self.windows.layout;
-        visible.decoration.hit(
+        let row = self.windows.by_id(visible.id).and_then(|m| m.row.as_ref());
+        // In a tile an app's row may be content: no bar there, only the resize zones.
+        let mut decoration = visible.decoration;
+        decoration.row &= decoration.bar || !row.is_some_and(|r| r.content);
+        decoration.hit(
             visible.outer,
             layout.resize_zones(visible.id),
             layout.output(),
+            row.map_or(&[], |r| r.items.as_slice()),
             x,
             y,
         )
@@ -2463,9 +2491,7 @@ impl Sash {
     /// they start (kitty: about 0.2 s after its first frame) and covered the tiles. The
     /// window stays in its tile and is told it is not maximized. The keybind and the
     /// bar's button still maximize a tiled window; a floating window still obeys its
-    /// app; un-maximize and fullscreen requests are unchanged. A first-party app that
-    /// draws its own top row (`Managed::integrated`) asks only from its own maximize
-    /// button, so its request is the bar's button (owner, 2026-12-14).
+    /// app; un-maximize and fullscreen requests are unchanged.
     pub fn client_state_request(&mut self, surface: &WlSurface, request: StateRequest) {
         if let Some(id) = self.windows.by_surface(surface).map(|m| m.id) {
             self.window_state_request(id, request);
@@ -2474,8 +2500,7 @@ impl Sash {
 
     /// `client_state_request` for window `id` (an X11 window asks by its X id).
     pub fn window_state_request(&mut self, id: WindowId, request: StateRequest) {
-        let Some((mapped, integrated)) = self.windows.by_id(id).map(|m| (m.mapped, m.integrated))
-        else {
+        let Some(mapped) = self.windows.by_id(id).map(|m| m.mapped) else {
             return;
         };
         record_context!(self, format!("client request {request:?}"));
@@ -2491,8 +2516,7 @@ impl Sash {
                 tracing::debug!(window = id.0, "a dragged tile's state request: ignored");
             }
             StateRequest::Maximize(true)
-                if !mapped
-                    || (!integrated && layout.mode(id) == Some(crate::layout::Mode::Tiled)) =>
+                if !mapped || layout.mode(id) == Some(crate::layout::Mode::Tiled) =>
             {
                 let reason = if mapped { "tiled" } else { "before map" };
                 tracing::debug!(window = id.0, reason, "an app's maximize: ignored");
@@ -2584,6 +2608,7 @@ impl Sash {
                     | Action::Minimize
                     | Action::ShowDesktop
                     | Action::FocusDock
+                    | Action::WindowMenu
                     | Action::MoveTile(_)
                     | Action::ToggleSplit
                     | Action::FloatAll
@@ -2642,6 +2667,7 @@ impl Sash {
             Action::Screenshot(kind) => self.want_screenshot(0, kind),
             Action::ShowDesktop => self.toggle_show_desktop(),
             Action::FocusDock => self.focus_dock(),
+            Action::WindowMenu => self.window_menu_by_key(),
             Action::Minimize => {
                 if let Some(id) = focused {
                     self.minimize_window(id);
@@ -2749,45 +2775,6 @@ impl Sash {
         } else if let Some(x11) = window.x11_surface() {
             crate::xwayland::close(x11);
         }
-    }
-
-    /// The terminal from the fixed program list (programs.rs): unprivileged, a clean
-    /// environment, WAYLAND_DISPLAY only.
-    #[cfg(not(test))]
-    fn spawn_terminal(&mut self) {
-        let Some(path) = crate::programs::find(crate::programs::Program::Terminal) else {
-            tracing::warn!("no terminal installed (or not root-owned)");
-            return;
-        };
-        let mut command = Command::new(path);
-        crate::trust::clean_environment(&mut command);
-        crate::trust::new_session(&mut command);
-        if let Some(display) = self.xwayland.display_name() {
-            command.env("DISPLAY", display);
-        }
-        let spawned = command
-            .env("WAYLAND_DISPLAY", &self.keybinds.display_name)
-            .spawn();
-        tracing::info!("recovery terminal started from its keybind");
-        match spawned {
-            // Reap the child when it exits so it does not linger as a zombie.
-            Ok(mut child) => {
-                // Its first window may take focus although keys were typed just
-                // before (the typing guard's exemption).
-                self.focus.note_spawn();
-                drop(std::thread::spawn(move || child.wait()));
-            }
-            Err(err) => tracing::warn!(%err, "could not start the terminal"),
-        }
-    }
-
-    /// Tests start no foot: the display it would connect to is recorded.
-    #[cfg(test)]
-    fn spawn_terminal(&mut self) {
-        self.terminals_spawned
-            .borrow_mut()
-            .push(self.keybinds.display_name.clone());
-        self.focus.note_spawn();
     }
 }
 

@@ -5,7 +5,7 @@
 //! the search field holds text, the results in place of the pages.
 //!
 //! It collapses (docs/plan.md, "Collapsible sidebars (owner, 2026-12-19)"): its toggle
-//! sits at the window's top-left corner, left of the search field, and at the same
+//! sits at the top left under the window's bar, left of the search field, and at the same
 //! place above the page while the sidebar is hidden; Ctrl+B does the same. The toggle
 //! is the last tab stop (it is laid over the window, after the page in the tree), so
 //! Tab from the window's start still reaches the search, the pages and the page's
@@ -19,9 +19,9 @@ use super::*;
 use sash_ui::sidebar::{Sidebar, SidebarMode};
 
 /// The smallest window (PROPOSAL): 480 wide, where every page's rows keep a readable
-/// label beside their control and the accent colours all show; 300 high, the page and
-/// the page list scrolling below the toggle.
-pub const MIN_WINDOW: (u32, u32) = (480, 300);
+/// label beside their control and the accent colours all show; 300 high under the bar, the
+/// page and the page list scrolling below the toggle.
+pub const MIN_WINDOW: (u32, u32) = (480, 300 + BAR as u32);
 /// The narrowest page column beside the docked sidebar (PROPOSAL): the column the
 /// smallest window gives with the sidebar hidden (480 less its 8 px margin), so a page
 /// never gets narrower docked than hidden; narrower, the sidebar hides by itself (under
@@ -136,7 +136,7 @@ fn add_toggle(
     toggle
 }
 
-/// Where the toggle sits: 13 from the window's top-left corner, as the sidebar's
+/// Where the toggle sits: 13 from the corner under the window's bar, as the sidebar's
 /// padding puts its first row.
 const TOGGLE_AT: (i32, i32) = (13, 13);
 
@@ -284,6 +284,17 @@ impl SettingsApp {
     /// Whether it was taken.
     pub(super) fn sidebar_input(&mut self, input: &sash_ui::Input) -> bool {
         match input {
+            // Ctrl+F: the search, all of it selected, with the sidebar it is in.
+            sash_ui::Input::Shortcut('f')
+                if self.open.is_none() && !self.ui.tree().is_inert(self.main) =>
+            {
+                if !self.side.state.shown() {
+                    self.toggle_sidebar();
+                }
+                self.ui.set_focus(Some(self.search));
+                self.ui.select_all_field(self.search);
+                return true;
+            }
             sash_ui::Input::Shortcut('b')
                 if self.open.is_none() && !self.ui.tree().is_inert(self.main) =>
             {
@@ -295,8 +306,9 @@ impl SettingsApp {
                 }
                 return true;
             }
-            sash_ui::Input::Pointer(sash_ui::Pointer::Press { x, .. })
-                if self.side.state.mode() == SidebarMode::Over && *x >= f64::from(SIDEBAR + 1) =>
+            sash_ui::Input::Pointer(sash_ui::Pointer::Press { x, y })
+                if self.side.state.mode() == SidebarMode::Over
+                    && (*x >= f64::from(SIDEBAR + 1) || *y < f64::from(BAR)) =>
             {
                 self.close_sidebar_over();
             }

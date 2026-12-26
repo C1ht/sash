@@ -59,7 +59,11 @@ pub const BUTTONS: [Button; 3] = [Button::Close, Button::Maximize, Button::Minim
 /// What a window is decorated with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decoration {
+    /// The bar, with its buttons.
     pub bar: bool,
+    /// The bar is filled by the window's app (owner, 2026-12-25; window_bar.rs): it lies
+    /// inside the client's rectangle, and stays when the buttons go (a tile).
+    pub row: bool,
     /// The edges with a border: an edge on the output boundary of a tile, a snapped or
     /// a maximized window has none (owner, after M11b).
     pub border: Edges,
@@ -80,21 +84,24 @@ pub enum Part {
 impl Decoration {
     pub const NONE: Decoration = Decoration {
         bar: false,
+        row: false,
         border: Edges::NONE,
     };
     pub const BORDER: Decoration = Decoration {
         bar: false,
+        row: false,
         border: Edges::ALL,
     };
     pub const FULL: Decoration = Decoration {
         bar: true,
+        row: false,
         border: Edges::ALL,
     };
 
     /// Space taken on the left, top, right and bottom.
     pub fn insets(self) -> (i32, i32, i32, i32) {
         let b = |on: bool| if on { BORDER } else { 0 };
-        let bar = if self.bar { BAR } else { 0 };
+        let bar = if self.bar && !self.row { BAR } else { 0 };
         let e = self.border;
         (b(e.left), b(e.top) + bar, b(e.right), b(e.bottom))
     }
@@ -136,9 +143,9 @@ impl Decoration {
         Self { bar, ..self }
     }
 
-    /// The bar's rectangle (inside the borders).
+    /// The bar's rectangle (inside the borders): with buttons, or an app's row without.
     pub fn bar_rect(self, outer: Rect) -> Option<Rect> {
-        if !self.bar {
+        if !self.bar && !self.row {
             return None;
         }
         let (l, t, r, _) = self.with_bar(false).insets();
@@ -153,8 +160,11 @@ impl Decoration {
     /// Where the title goes (owner, M18b): the bar less SLOTS x BUTTON + TITLE_MARGIN
     /// on BOTH sides, so a short title is centred on the bar and adding a button to
     /// a button moves nothing. None without a bar or when no width is left.
-    /// Part of the bar for hit-testing (the drag handle).
+    /// Part of the bar for hit-testing (the drag handle). None in a bar its app fills.
     pub fn title_rect(self, outer: Rect) -> Option<Rect> {
+        if self.row {
+            return None;
+        }
         let bar = self.bar_rect(outer)?;
         let reserve = SLOTS * BUTTON + TITLE_MARGIN;
         let (left, right) = (bar.x + reserve, bar.right() - reserve);
@@ -172,6 +182,9 @@ impl Decoration {
     }
 
     fn slot_rect(self, outer: Rect, index: i32, side: Side) -> Option<Rect> {
+        if !self.bar {
+            return None;
+        }
         let bar = self.bar_rect(outer)?;
         let x = match side {
             Side::Left => bar.x + index * BUTTON,
@@ -185,8 +198,17 @@ impl Decoration {
     /// What (x, y) is on the decorations of a window at `outer`; None in the client's
     /// rectangle or outside the window. `zones` are the edges that have resize zones (a
     /// tile has none on the output boundary). Points outside `area` (the output) hit
-    /// nothing, so zones are clamped to the output. Buttons win over zones.
-    pub fn hit(self, outer: Rect, zones: Edges, area: Rect, x: i32, y: i32) -> Option<Part> {
+    /// nothing, so zones are clamped to the output. Buttons win over zones, and so do
+    /// `items`: the things of an app that fills the bar, in its surface's coordinates.
+    pub fn hit(
+        self,
+        outer: Rect,
+        zones: Edges,
+        area: Rect,
+        items: &[Rect],
+        x: i32,
+        y: i32,
+    ) -> Option<Part> {
         if self == Decoration::NONE || !outer.contains(x, y) || !area.contains(x, y) {
             return None;
         }
@@ -197,6 +219,10 @@ impl Decoration {
             {
                 return Some(Part::Button(button));
             }
+        }
+        let bar = self.bar_rect(outer).filter(|r| r.contains(x, y));
+        if self.row && bar.is_some_and(|b| items.iter().any(|i| i.contains(x - b.x, y - b.y))) {
+            return None;
         }
         // A zone reaches ZONE px inside the border (or inside the edge, where there is
         // no border).
@@ -244,7 +270,7 @@ impl Decoration {
         if edges != Edges::default() {
             return Some(Part::Resize(edges));
         }
-        if self.bar_rect(outer).is_some_and(|r| r.contains(x, y)) {
+        if bar.is_some() {
             return Some(Part::Bar);
         }
         (!self.inner(outer).contains(x, y)).then_some(Part::Border)
@@ -339,7 +365,7 @@ mod tests {
     fn hit_every_zone_and_button() {
         let d = Decoration::FULL;
         let all = Edges::ALL;
-        let hit = |x, y| d.hit(OUTER, all, AREA, x, y);
+        let hit = |x, y| d.hit(OUTER, all, AREA, &[], x, y);
         // Buttons win over the top-left corner and the top zone.
         assert_eq!(hit(101, 101), Some(Part::Button(Button::Close)));
         assert_eq!(hit(110, 105), Some(Part::Button(Button::Close)));
@@ -434,7 +460,7 @@ mod tests {
         let d = Decoration::BORDER;
         let tile = Rect::new(0, 0, 500, 400);
         let zones = edges(false, false, true, true);
-        let hit = |x, y| d.hit(tile, zones, AREA, x, y);
+        let hit = |x, y| d.hit(tile, zones, AREA, &[], x, y);
         assert_eq!(
             hit(0, 200),
             Some(Part::Border),
@@ -472,16 +498,16 @@ mod tests {
     fn zones_are_clamped_to_the_output() {
         let d = Decoration::FULL;
         let outer = Rect::new(-200, 600, 400, 300);
-        assert_eq!(d.hit(outer, Edges::ALL, AREA, -195, 700), None);
+        assert_eq!(d.hit(outer, Edges::ALL, AREA, &[], -195, 700), None);
         assert_eq!(
-            d.hit(outer, Edges::ALL, AREA, 199, 700),
+            d.hit(outer, Edges::ALL, AREA, &[], 199, 700),
             Some(Part::Resize(edges(false, false, true, false)))
         );
-        assert_eq!(d.hit(outer, Edges::ALL, AREA, 0, 799), None);
+        assert_eq!(d.hit(outer, Edges::ALL, AREA, &[], 0, 799), None);
         // At the output's right edge.
         let outer = Rect::new(600, 100, 400, 300);
         assert_eq!(
-            d.hit(outer, Edges::ALL, AREA, 999, 200),
+            d.hit(outer, Edges::ALL, AREA, &[], 999, 200),
             Some(Part::Resize(edges(false, false, true, false)))
         );
     }
@@ -503,12 +529,12 @@ mod tests {
             let outer = Rect::new(10, 10, w, h);
             for x in 5..90 {
                 for y in 5..60 {
-                    let _ = d.hit(outer, Edges::ALL, AREA, x, y);
+                    let _ = d.hit(outer, Edges::ALL, AREA, &[], x, y);
                 }
             }
         }
         assert_eq!(
-            d.hit(Rect::new(0, 0, 3, 37), Edges::ALL, AREA, 1, 20),
+            d.hit(Rect::new(0, 0, 3, 37), Edges::ALL, AREA, &[], 1, 20),
             Some(Part::Button(Button::Close))
         );
     }
@@ -519,7 +545,10 @@ mod tests {
         // Bar inside the 1 px outline: x 101..499; 3 x 34 + 8 = 110 off both ends.
         assert_eq!(d.title_rect(OUTER), Some(Rect::new(211, 101, 178, BAR)));
         for x in [211, 300, 388] {
-            assert_eq!(d.hit(OUTER, Edges::NONE, AREA, x, 120), Some(Part::Bar));
+            assert_eq!(
+                d.hit(OUTER, Edges::NONE, AREA, &[], x, 120),
+                Some(Part::Bar)
+            );
         }
         // Narrow windows: the title shrinks to nothing, never negative; its centre is
         // always the bar's.
@@ -540,6 +569,66 @@ mod tests {
             Decoration::BORDER.title_rect(OUTER),
             None,
             "no bar, no title"
+        );
+    }
+
+    /// An app's row (design 89): the client starts at the bar's top, its things are its
+    /// own, the buttons' space never is, and the rest drags. Without the buttons (a tile)
+    /// the row stays.
+    #[test]
+    fn a_row_filled_by_its_app() {
+        let floating = Decoration {
+            row: true,
+            ..Decoration::FULL
+        };
+        let tile = Decoration {
+            row: true,
+            ..Decoration::BORDER
+        };
+        for d in [floating, tile] {
+            assert_eq!(d.inner(OUTER), Rect::new(101, 101, 398, 298));
+            assert_eq!(d.client_size((400, 300)), (398, 298));
+            assert_eq!(d.bar_rect(OUTER), Some(Rect::new(101, 101, 398, 34)));
+            assert_eq!(d.title_rect(OUTER), None, "the app says what is there");
+        }
+        assert_eq!(
+            floating.button_rect(OUTER, Button::Minimize),
+            Some(Rect::new(169, 101, 34, 34))
+        );
+        assert_eq!(tile.button_rect(OUTER, Button::Close), None);
+        // The app names things all over: also where the buttons are.
+        let items = [Rect::new(0, 0, 150, 34), Rect::new(365, 3, 28, 28)];
+        let hit = |d: Decoration, x, y| {
+            d.hit(
+                OUTER,
+                Edges::ALL,
+                AREA,
+                &items,
+                OUTER.x + 1 + x,
+                OUTER.y + 1 + y,
+            )
+        };
+        assert_eq!(hit(floating, 5, 17), Some(Part::Button(Button::Close)));
+        assert_eq!(hit(floating, 101, 17), Some(Part::Button(Button::Minimize)));
+        assert_eq!(hit(floating, 102, 17), None, "the app's");
+        assert_eq!(hit(floating, 149, 17), None);
+        assert_eq!(hit(floating, 150, 17), Some(Part::Bar));
+        assert_eq!(hit(tile, 5, 17), None, "no buttons in a tile");
+        // A thing wins over the resize zone along the top; beside it the zone is there.
+        assert_eq!(hit(floating, 370, 4), None);
+        assert_eq!(
+            hit(floating, 200, 4),
+            Some(Part::Resize(edges(false, true, false, false)))
+        );
+        // Below the bar everything is the client's, also a rectangle reaching out of it.
+        assert_eq!(hit(floating, 200, 34), None);
+        let tall = [Rect::new(200, 0, 10, 300)];
+        let x = OUTER.x + 1 + 205;
+        assert_eq!(floating.hit(OUTER, Edges::ALL, AREA, &tall, x, 250), None);
+        // With an ordinary bar an app's rectangles mean nothing.
+        assert_eq!(
+            Decoration::FULL.hit(OUTER, Edges::NONE, AREA, &items, 101 + 120, 118),
+            Some(Part::Bar)
         );
     }
 }

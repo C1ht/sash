@@ -703,6 +703,63 @@ fn fill_scale(
     Scale::from((axis(w, clip.size.w), axis(h, clip.size.h)))
 }
 
+/// The parts of `strips` below the bar `bar`.
+fn below(
+    strips: &[Rectangle<i32, Physical>],
+    bar: Rectangle<i32, Physical>,
+) -> Vec<Rectangle<i32, Physical>> {
+    let top = bar.loc.y + bar.size.h;
+    strips
+        .iter()
+        .filter_map(|s| {
+            let y = s.loc.y.max(top);
+            let h = s.loc.y + s.size.h - y;
+            (h > 0).then(|| Rectangle::new((s.loc.x, y).into(), (s.size.w, h).into()))
+        })
+        .collect()
+}
+
+/// The bar's tone behind the row of an app that fills its bar (decorations.rs,
+/// `row_tone`), drawn below its surfaces, which are scaled by `content` down the window.
+#[allow(clippy::too_many_arguments)]
+fn row_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    id: crate::layout::WindowId,
+    outer: Rect,
+    decoration: crate::layout::decor::Decoration,
+    frame: &crate::layout::gaps::Frame,
+    shape: Option<crate::layout::shape::Shape>,
+    look: &crate::decorations::Look,
+    content: f64,
+    fade: f32,
+    scale: f64,
+) -> Vec<OutputElement> {
+    // A row drawn a pixel or two stretched to its frame (`fill_scale`) is the bar's height.
+    let bar = f64::from(crate::layout::decor::BAR);
+    let height = if (content - 1.0).abs() * bar < 1.0 {
+        bar
+    } else {
+        (bar * content).ceil()
+    };
+    let strips: Vec<_> = crate::decorations::row_tone(outer, decoration, height as i32)
+        .into_iter()
+        .map(|r| frame.map(r))
+        .collect();
+    crate::decorations::backing_elements(
+        state,
+        renderer,
+        id,
+        outer,
+        &strips,
+        crate::decorations::ROW_KEY,
+        shape,
+        crate::decorations::bar_tone(state.theme(), look),
+        fade,
+        scale,
+    )
+}
+
 /// Closing windows (ghosts.rs), newest on top: each fades out (ease-in) and shrinks to
 /// 95% about its centre over 144 ms, its last frame and decorations drawn by the same
 /// code as a live window. Ghosts of another GL context are skipped.
@@ -813,6 +870,21 @@ fn ghost_elements(
                 CropRenderElement::from_element(masked, scale, clip).map(OutputElement::Tiled),
             );
         }
+        if ghost.decoration.row {
+            out.extend(row_elements(
+                state,
+                renderer,
+                ghost.id,
+                outer,
+                ghost.decoration,
+                &frame,
+                shape,
+                &ghost.look,
+                content_scale.y,
+                fade,
+                scale.x,
+            ));
+        }
     }
     out
 }
@@ -905,18 +977,12 @@ fn layer_elements_where(
         let edge = crate::glass_shadow::element(state, renderer, &surface, drawn, scale, alpha);
         // The window switcher's previews go above the shell's panel.
         if level == Level::Overlay {
-            out.extend(
-                crate::switcher::preview_elements(state, renderer, &surface, origin, scale)
-                    .into_iter()
-                    .map(OutputElement::Preview),
-            );
-            out.extend(
-                crate::workspace_switcher::preview_elements(
-                    state, renderer, &surface, origin, scale,
-                )
-                .into_iter()
-                .map(OutputElement::Preview),
-            );
+            out.extend(crate::switcher::preview_elements(
+                state, renderer, &surface, origin, scale,
+            ));
+            out.extend(crate::workspace_switcher::preview_elements(
+                state, renderer, &surface, origin, scale,
+            ));
         }
         // At rest on the output's pinned edges (a dock's far edge lands on the screen's).
         let at = if drawn == origin.to_f64() {
@@ -935,17 +1001,13 @@ fn layer_elements_where(
             );
         out.extend(surfaces.into_iter().map(OutputElement::Window));
         // The dock menu's window previews go under its surface (it leaves them clear).
-        out.extend(
-            crate::menu_previews::preview_elements(
-                state,
-                renderer,
-                &surface,
-                drawn.to_i32_round(),
-                scale,
-            )
-            .into_iter()
-            .map(OutputElement::Preview),
-        );
+        out.extend(crate::menu_previews::preview_elements(
+            state,
+            renderer,
+            &surface,
+            drawn.to_i32_round(),
+            scale,
+        ));
         // Above the blur, so no panel blurs its own shadow.
         out.extend(edge.map(OutputElement::Shader));
         out.extend(blur.map(OutputElement::Blur));
@@ -1213,6 +1275,10 @@ pub fn output_elements(
             Arrival::InPlace => locked_elements(state, renderer, scale),
         };
     }
+    if state.login_is_over() {
+        return farewell_elements(state, renderer, scale);
+    }
+    keep_farewell(state, renderer, scale);
     let mut out = arrival_elements(state, renderer, scale);
     out.extend(leaving_lock_elements(state, renderer, scale));
     out.extend(session_elements(state, renderer, scale, Shot::Live));
@@ -1270,6 +1336,71 @@ fn leaving_lock_elements(
     snap_elements(snap, &context, lifted_by(state, scale, lift), 1.0)
 }
 
+/// Keeps what the login screen shows and what it fades to (farewell.rs), as this frame
+/// finds them, once sash-greeter has drawn both.
+fn keep_farewell(state: &Sash, renderer: &mut GlesRenderer, scale: Scale<f64>) {
+    let Some(surfaces) = state.farewell_surfaces() else {
+        return;
+    };
+    let [screen, clock] =
+        surfaces.map(|(surface, origin)| snap_of(state, renderer, &surface, origin, scale));
+    let mut farewell = state.farewell.borrow_mut();
+    farewell.keep(state.windows.id, screen, clock);
+}
+
+/// The login is over: its last picture fading to the clock (farewell.rs), and nothing else,
+/// the cursor neither. Nothing at all if it cannot be drawn: what is there stays.
+fn farewell_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+) -> Vec<OutputElement> {
+    let context = smithay::backend::renderer::Renderer::context_id(renderer);
+    let mut farewell = state.farewell.borrow_mut();
+    let Some((screen, left, clock)) = farewell.at(state.motion.frame_time()) else {
+        return Vec::new();
+    };
+    if [screen, clock]
+        .iter()
+        .any(|snap| snap.context != context || snap.scale != scale.x)
+    {
+        return Vec::new();
+    }
+    let still = Point::default();
+    let mut out = Vec::new();
+    if left > 0.0 {
+        state.request_redraw();
+        out = snap_elements(screen, &context, still, left);
+    }
+    out.extend(snap_elements(clock, &context, still, 1.0));
+    out
+}
+
+/// A surface's picture (its subsurfaces' too), kept to be drawn again without it.
+fn snap_of(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    origin: Point<i32, smithay::utils::Logical>,
+    scale: Scale<f64>,
+) -> crate::ghosts::LauncherSnap {
+    let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(
+            renderer,
+            surface,
+            state.px(scale.x).point(origin),
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
+    crate::ghosts::LauncherSnap {
+        surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
+        scale: scale.x,
+        context: smithay::backend::renderer::Renderer::context_id(renderer),
+        edge: None,
+    }
+}
+
 /// The login screen's picture over the first desktop (arrival.rs): kept as this display's
 /// first frame finds it, then rising off the top as the lock screen does.
 fn arrival_elements(
@@ -1290,21 +1421,7 @@ fn arrival_elements(
         && !arrival.has(monitor)
         && let Some((surface, origin)) = state.arrival_surface(monitor)
     {
-        let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(
-                renderer,
-                &surface,
-                state.px(scale.x).point(origin),
-                scale,
-                1.0,
-                Kind::Unspecified,
-            );
-        let picture = crate::ghosts::LauncherSnap {
-            surfaces: crate::ghosts::Ghost::surfaces_of(&surfaces, scale),
-            scale: scale.x,
-            context: context.clone(),
-            edge: None,
-        };
+        let picture = snap_of(state, renderer, &surface, origin, scale);
         arrival.keep(monitor, picture, now);
     }
     let Some(risen) = arrival.risen(now, desktop_drawn) else {
@@ -1614,16 +1731,43 @@ fn session_elements(
         }
         // Where a slow client's buffer does not reach yet, the window's own surface tone
         // (below its surfaces, so under the dim and the outline; owner, 2026-12-20).
-        if !placed.uncovered.is_empty() {
+        // The row of an app that fills its bar has the bar's tone instead.
+        let uncovered = match (visible.decoration.bar_rect(placed.outer), placed.frame) {
+            (Some(bar), Some(frame)) if visible.decoration.row => {
+                below(&placed.uncovered, frame.map(bar))
+            }
+            _ => placed.uncovered.clone(),
+        };
+        if !uncovered.is_empty() {
             let look = state.decoration_look(visible.id, placed.shape.is_some());
             elements.extend(crate::decorations::backing_elements(
                 state,
                 renderer,
                 visible.id,
                 visible.rect,
-                &placed.uncovered,
+                &uncovered,
+                crate::decorations::BACKING_KEY,
                 placed.shape,
                 crate::decorations::backing_color(state.theme(), &look),
+                fade,
+                scale.x,
+            ));
+        }
+        if let Some(frame) = placed.frame.filter(|_| visible.decoration.row) {
+            let look = crate::decorations::Look {
+                focus: state.motion.focus(visible.id),
+                ..state.decoration_look(visible.id, placed.shape.is_some())
+            };
+            elements.extend(row_elements(
+                state,
+                renderer,
+                visible.id,
+                placed.outer,
+                visible.decoration,
+                &frame,
+                placed.shape,
+                &look,
+                placed.content_scale.y,
                 fade,
                 scale.x,
             ));

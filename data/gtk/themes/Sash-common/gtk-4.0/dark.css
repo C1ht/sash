@@ -28,10 +28,10 @@ headerbar > windowhandle > box {
   border-spacing: 0;
 }
 
-/* The title: Manrope, weight shows focus. */
+/* The title: DM Sans, weight shows focus. */
 headerbar .title, windowtitle .title {
   padding: 0 8px;
-  font-family: Manrope, sans-serif;
+  font-family: "DM Sans", sans-serif;
   font-size: 13px;
   font-weight: 500;
   color: @sash_ink;

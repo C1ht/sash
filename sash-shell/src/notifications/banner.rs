@@ -108,9 +108,9 @@ const BODY_LINES: usize = 3;
 const OPENED_LINES: usize = 8;
 
 /// The toast's text (DM Sans 13; the title 600, buttons 500).
-pub const BODY: TextStyle = TextStyle::new(13.0, 400).dm_sans();
-pub const TITLE: TextStyle = TextStyle::new(13.0, 600).dm_sans();
-const BUTTON_TEXT: TextStyle = TextStyle::new(13.0, 500).dm_sans();
+pub const BODY: TextStyle = TextStyle::new(13.0, 400);
+pub const TITLE: TextStyle = TextStyle::new(13.0, 600);
+const BUTTON_TEXT: TextStyle = TextStyle::new(13.0, 500);
 const BOLD: u16 = 600;
 
 /// A new song: the cover 47, the controls 34 square and 13 apart, previous and next 17,
@@ -252,6 +252,19 @@ pub fn relative_time(arrived: i64, now: i64) -> Option<String> {
     })
 }
 
+/// A toast's outline in its surface (logical), and its corners.
+type Shape = (Rect, f32);
+
+/// The edge under the card of a pile.
+fn sheet(card: Rect) -> Rect {
+    Rect::new(
+        card.x + PILE_IN,
+        card.bottom() + PILE_DROP - PILE_HEIGHT,
+        card.w - 2 * PILE_IN,
+        PILE_HEIGHT,
+    )
+}
+
 /// The frame under the content: the two shadows and the outer line outside the card,
 /// the glass (or the opaque chrome) inside, the inner line and the top highlight; an
 /// open More menu's own shadow and fill.
@@ -265,6 +278,8 @@ struct Frame {
     menu_fill: sash_ui::Color,
     /// An edge under the card (a pile).
     piled: bool,
+    /// The other toasts' shapes: this one's shadow leaves them clear.
+    others: Rc<RefCell<Vec<Shape>>>,
     /// What is outside the card's edge, the shadows kept while it stays.
     outer: OuterEdge,
     /// The lines inside it are the glass's; off, the solid look's own.
@@ -293,14 +308,13 @@ impl Painter for Frame {
         let card = place(self.card.get());
         let r = RADIUS * s;
         self.outer.draw(canvas, card, r, &self.edge);
+        // The toasts are surfaces side by side, one over the other: without this the
+        // shadow of one lies as a grey band on the glass of the next.
+        for (shape, radius) in self.others.borrow().iter() {
+            canvas.cut(place(*shape), radius * s);
+        }
         if self.piled {
-            let c = self.card.get();
-            let sheet = place(Rect::new(
-                c.x + PILE_IN,
-                c.bottom() + PILE_DROP - PILE_HEIGHT,
-                c.w - 2 * PILE_IN,
-                PILE_HEIGHT,
-            ));
+            let sheet = place(sheet(self.card.get()));
             let under = PILE_RADIUS * s;
             // Only where the card does not cover it (the card is glass).
             let fill = ShadowMask::sharp(sheet, under, None);
@@ -358,6 +372,7 @@ pub struct Banner {
     media: Option<crate::popover::QuickMedia>,
     card: Rc<Cell<Rect>>,
     menu: Rc<Cell<Option<Rect>>>,
+    others: Rc<RefCell<Vec<Shape>>>,
     card_node: Option<NodeId>,
     /// The time, and what takes its place while the pointer is on the card (Close, and
     /// Show all); an important one's are always there.
@@ -408,6 +423,7 @@ impl Banner {
             media: None,
             card: Rc::new(Cell::new(Rect::new(0, 0, 0, 0))),
             menu: Rc::new(Cell::new(None)),
+            others: Rc::default(),
             card_node: None,
             time_node: None,
             chips: Vec::new(),
@@ -452,6 +468,34 @@ impl Banner {
     pub fn card_height(&mut self) -> i32 {
         self.size();
         self.card.get().h + if self.pile > 0 { PILE_DEPTH } else { 0 }
+    }
+
+    /// Its shapes, from the top left of its card: the card, and a pile's edge under it.
+    pub fn shapes(&mut self) -> Vec<(Rect, f32)> {
+        self.size();
+        let card = Rect::sized(self.card.get().w, self.card.get().h);
+        let mut out = vec![(card, RADIUS)];
+        if self.pile > 0 {
+            out.push((sheet(card), PILE_RADIUS));
+        }
+        out
+    }
+
+    /// The other toasts on the screen (`shapes`, moved to where they are from this card's
+    /// top left): its shadow is not drawn there. True when that changed.
+    pub fn set_others(&mut self, others: Vec<(Rect, f32)>) -> bool {
+        let others: Vec<Shape> = others
+            .into_iter()
+            .map(|(r, radius)| {
+                let at = Rect::new(r.x + SHADOW.left, r.y + SHADOW.top, r.w, r.h);
+                (at, radius)
+            })
+            .collect();
+        if *self.others.borrow() == others {
+            return false;
+        }
+        *self.others.borrow_mut() = others;
+        true
     }
 
     /// How many more from the same app are piled under it (its count line, the edges).
@@ -545,6 +589,7 @@ impl Banner {
             menu: self.menu.clone(),
             menu_fill: color(theme.tokens.popover),
             piled: self.pile > 0,
+            others: self.others.clone(),
             outer: OuterEdge::default(),
             glass: self.glass,
             edge: if self.glass {

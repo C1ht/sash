@@ -435,6 +435,13 @@ fn calendar_started_for_real_reads_settings_and_its_apps_get_nothing() {
     first_party_app_for_real(crate::trust::Role::Calendar, "calendar");
 }
 
+/// The Terminal as a real process (owner, 2026-12-26): Files' small role, and what is
+/// started from it is an ordinary client.
+#[test]
+fn the_terminal_started_for_real_reads_settings_and_its_apps_get_nothing() {
+    first_party_app_for_real(crate::trust::Role::Terminal, "terminal");
+}
+
 fn first_party_app_for_real(role: crate::trust::Role, name: &str) {
     let dir = Scratch::new();
     let mut harness = process_harness();

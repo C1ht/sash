@@ -95,6 +95,7 @@ fn files_software_and_the_editor_may_not_set_the_wallpaper() {
         Role::TextEditor,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))
@@ -136,6 +137,7 @@ fn only_the_shell_files_and_gallery_see_the_protocol() {
         Role::TextEditor,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

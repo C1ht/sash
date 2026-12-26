@@ -1647,6 +1647,8 @@ fn a_new_track_shows_one_now_playing_toast() {
         pump(&mut rt, "the other note gone", |rt| {
             rt.app().banner_surfaces().len() == 1
         });
+        // On sash-wm's side too: the click goes where the toast is, not where it was.
+        banners_when(&mut rt, &server, "back in its place", |r| r == [rect]);
         feed.signals();
         // Pause: the second control.
         let (x, y) = toast_control(&rt, rect, "Pause");

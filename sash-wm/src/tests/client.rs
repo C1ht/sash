@@ -174,6 +174,8 @@ pub struct Events {
     pub capture: capture::CaptureEvents,
     /// sash_text_editor_v1 (the shell, Files and the Text Editor only).
     pub text_editor: shell::EditorEvents,
+    /// sash_window_bar_v1 (first-party apps only).
+    pub window_bar: shell::WindowBarEvents,
     /// sash_gallery_v1 (the shell, Files and Gallery only).
     pub gallery: shell::GalleryEvents,
     /// sash_files_v1 (the shell and Files only).
@@ -313,6 +315,14 @@ impl TestClient {
             wm_base.pong(serial);
         }
         let _ = self.conn.flush();
+    }
+
+    /// Binds sash_window_bar_v1 by a name that was not advertised to this client.
+    pub fn bind_guessed_window_bar(&mut self, name: u32) {
+        let qh = self.qh();
+        let registry = self.events.registry.clone().expect("wl_registry");
+        let _: crate::tests::sash_client::window_bar::sash_window_bar_v1::SashWindowBarV1 =
+            registry.bind(name, 1, &qh, ());
     }
 
     /// Binds global `name` as the stand-in privileged interface, whether or not it was
@@ -947,7 +957,7 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "sash_shell_v1" => {
                 tracing::trace!("{}", shell::MARKER);
-                events.shell.shell = Some(registry.bind(name, version.min(27), qh, ()))
+                events.shell.shell = Some(registry.bind(name, version.min(30), qh, ()))
             }
             "xdg_activation_v1" => events.activation.manager = Some(registry.bind(name, 1, qh, ())),
             "zwp_idle_inhibit_manager_v1" => {
@@ -959,8 +969,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             "sash_text_editor_v1" => {
                 events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
             }
+            "sash_window_bar_v1" => events.window_bar.object = Some(registry.bind(name, 2, qh, ())),
             "sash_gallery_v1" => events.gallery.object = Some(registry.bind(name, 1, qh, ())),
-            "sash_files_v1" => events.files.object = Some(registry.bind(name, 1, qh, ())),
+            "sash_files_v1" => events.files.object = Some(registry.bind(name, 2, qh, ())),
             "sash_software_v1" => events.software.object = Some(registry.bind(name, 1, qh, ())),
             "sash_system_monitor_v1" => {
                 events.monitor.object = Some(registry.bind(name, 1, qh, ()))

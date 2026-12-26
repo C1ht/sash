@@ -41,7 +41,7 @@ fn rewrite(list: &Path, change: impl FnOnce(&str) -> Option<String>) -> io::Resu
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    let text = std::fs::read_to_string(list)?;
+    let text = sash_ui::plain::read_text(list, MAX_FILE)?;
     let Some(new) = change(&text) else {
         return Err(io::ErrorKind::NotFound.into());
     };

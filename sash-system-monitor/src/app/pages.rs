@@ -14,9 +14,9 @@ use sash_ui::{
 };
 
 use super::{
-    Control, MonitorApp, Page,
+    Control, MonitorApp, Page, StartupNote,
     build::{BUTTON, RADIUS, hairline, insets, space},
-    chart::{Chart, Level, PartsBar, Series},
+    chart::{Chart, Level, PartsBar, Series, shares},
 };
 use crate::{format, model::Column, system::Vendor};
 
@@ -121,8 +121,10 @@ impl MonitorApp {
                 .spacing(10)
                 .align(Align::Center),
         );
-        self.ui
-            .add(head, Node::label(figure).text_style(TextStyle::DISPLAY));
+        self.ui.add(
+            head,
+            Node::label(figure).text_style(TextStyle::DISPLAY).steady(),
+        );
         self.ui
             .add(head, Node::label(note).level(TextLevel::Secondary));
         let chart = self.ui.add(
@@ -133,6 +135,7 @@ impl MonitorApp {
                 .align(Align::End)
                 .painter(Rc::new(Chart {
                     series,
+                    span: self.span,
                     width: 2.0,
                     grid: Some(self.theme.tokens.hairline),
                 })),
@@ -158,7 +161,7 @@ impl MonitorApp {
         );
         self.ui.add(
             foot,
-            Node::label("60 seconds ago").level(TextLevel::Tertiary),
+            Node::label(self.span.ago()).level(TextLevel::Tertiary),
         );
         self.ui.add(foot, Node::spacer());
         self.ui
@@ -189,8 +192,12 @@ impl MonitorApp {
             self.ui
                 .add(f, Node::label(*name).level(TextLevel::Secondary));
             let v = self.ui.add(f, Node::row().spacing(5).align(Align::End));
-            self.ui
-                .add(v, Node::label(value.clone()).text_style(TextStyle::TITLE));
+            self.ui.add(
+                v,
+                Node::label(value.clone())
+                    .text_style(TextStyle::TITLE)
+                    .steady(),
+            );
             if !unit.is_empty() {
                 self.ui
                     .add(v, Node::label(*unit).level(TextLevel::Secondary));
@@ -332,7 +339,7 @@ impl MonitorApp {
                 figure,
                 "in use".into(),
                 vec![Series {
-                    values: self.histories.cpu.values(),
+                    values: self.histories.cpu.values(self.span),
                     line: hue,
                     fill: hue.at(34),
                 }],
@@ -357,7 +364,7 @@ impl MonitorApp {
                     .histories
                     .cores
                     .get(i)
-                    .map(|h| h.values())
+                    .map(|h| h.values(self.span))
                     .unwrap_or_default();
                 let tile = self.ui.add(
                     line,
@@ -395,6 +402,7 @@ impl MonitorApp {
                                 line: hue,
                                 fill: hue.at(30),
                             }],
+                            span: self.span,
                             width: 1.5,
                             grid: None,
                         })),
@@ -457,7 +465,9 @@ impl MonitorApp {
             let head = self.ui.add(card, Node::row().spacing(10).align(Align::End));
             self.ui.add(
                 head,
-                Node::label(format::gigabytes(used)).text_style(TextStyle::DISPLAY),
+                Node::label(format::gigabytes(used))
+                    .text_style(TextStyle::DISPLAY)
+                    .steady(),
             );
             self.ui.add(
                 head,
@@ -500,7 +510,9 @@ impl MonitorApp {
                     .add(item, Node::label(name).level(TextLevel::Secondary));
                 self.ui.add(
                     item,
-                    Node::label(format::gigabytes(value)).text_style(TextStyle::HEADER),
+                    Node::label(format::gigabytes(value))
+                        .text_style(TextStyle::HEADER)
+                        .steady(),
                 );
             }
             self.ui.add(page, space(13));
@@ -512,7 +524,7 @@ impl MonitorApp {
                 used,
                 "in use".into(),
                 vec![Series {
-                    values: self.histories.memory.values(),
+                    values: self.histories.memory.values(self.span),
                     line: hue,
                     fill: hue.at(34),
                 }],
@@ -559,8 +571,13 @@ impl MonitorApp {
                     format::gigabytes(mem.swap_total as f64)
                 )
             };
-            self.ui
-                .add(swap, Node::label(text).level(TextLevel::Secondary));
+            self.ui.add(
+                swap,
+                Node::label(text)
+                    .level(TextLevel::Secondary)
+                    .steady()
+                    .text_end(),
+            );
         }
         if self.section(2) {
             let (avail, avail_unit) = format::bytes_split(mem.available as f64);
@@ -589,12 +606,6 @@ impl MonitorApp {
 
     // ---- Disks ---------------------------------------------------------------------
 
-    fn rate_scale(peak_values: &[f32], current: f64) -> (String, String) {
-        let _ = peak_values;
-        let _ = current;
-        (String::new(), String::new())
-    }
-
     fn disks_page(&mut self, page: NodeId) {
         let drives = self.snapshot.drives.clone();
         let n = drives.len();
@@ -615,24 +626,20 @@ impl MonitorApp {
                 format::rate(s.disk_read),
                 format::rate(s.disk_written)
             );
-            let peak = self
-                .histories
-                .disk_peak
-                .iter()
-                .copied()
-                .fold(1024.0 * 1024.0, f64::max);
+            let h = &self.histories;
+            let ([written, read], peak) = shares([&h.disk_written, &h.disk_read], self.span);
             self.history_card(
                 page,
                 figure,
                 note,
                 vec![
                     Series {
-                        values: self.histories.disk_written.values(),
+                        values: written,
                         line: hue,
                         fill: hue.at(34),
                     },
                     Series {
-                        values: self.histories.disk_read.values(),
+                        values: read,
                         line: hue.at(55),
                         fill: hue.at(14),
                     },
@@ -725,7 +732,9 @@ impl MonitorApp {
                         .add(c, Node::label(label).level(TextLevel::Secondary));
                     self.ui.add(
                         c,
-                        Node::label(format::rate(v)).text_style(TextStyle::HEADER),
+                        Node::label(format::rate(v))
+                            .text_style(TextStyle::HEADER)
+                            .steady(),
                     );
                 }
             }
@@ -734,7 +743,6 @@ impl MonitorApp {
         if self.section(2) {
             self.top_list(page, "Using the disks most", Column::Disk);
         }
-        let _ = Self::rate_scale;
     }
 
     // ---- Network -------------------------------------------------------------------
@@ -760,24 +768,20 @@ impl MonitorApp {
                 format::rate(s.net_in),
                 format::rate(s.net_out)
             );
-            let peak = self
-                .histories
-                .net_peak
-                .iter()
-                .copied()
-                .fold(1024.0 * 1024.0, f64::max);
+            let h = &self.histories;
+            let ([come, sent], peak) = shares([&h.net_in, &h.net_out], self.span);
             self.history_card(
                 page,
                 figure,
                 note,
                 vec![
                     Series {
-                        values: self.histories.net_in.values(),
+                        values: come,
                         line: hue,
                         fill: hue.at(34),
                     },
                     Series {
-                        values: self.histories.net_out.values(),
+                        values: sent,
                         line: hue.at(55),
                         fill: hue.at(14),
                     },
@@ -832,7 +836,9 @@ impl MonitorApp {
                     let c = self.ui.add(io, Node::column().spacing(2));
                     self.ui
                         .add(c, Node::label(label).level(TextLevel::Secondary));
-                    self.ui.add(c, Node::label(v).text_style(TextStyle::HEADER));
+                    let value = Node::label(v).text_style(TextStyle::HEADER);
+                    let changes = label != "Address";
+                    self.ui.add(c, if changes { value.steady() } else { value });
                 }
             }
             self.ui.add(page, space(21));
@@ -873,7 +879,7 @@ impl MonitorApp {
                 figure,
                 note,
                 vec![Series {
-                    values: self.histories.graphics.values(),
+                    values: self.histories.graphics.values(self.span),
                     line: hue,
                     fill: hue.at(34),
                 }],
@@ -957,6 +963,35 @@ impl MonitorApp {
 
     // ---- Startup apps --------------------------------------------------------------
 
+    /// What the last change did, over the list: Undo for an app just added, or why it
+    /// could not be.
+    fn startup_notice(&mut self, page: NodeId) {
+        let (text, undo) = match &self.startup_note {
+            None => return,
+            Some(StartupNote::Added(id)) => {
+                let Some(app) = self.startups.iter().find(|s| s.id == *id) else {
+                    return;
+                };
+                let name = &app.entry.name;
+                (Text::Client(name.suffixed(" opens when you log in")), true)
+            }
+            Some(StartupNote::Failed(why)) => (Text::from(*why), false),
+        };
+        let row = Node::row()
+            .width(Size::Flex(1))
+            .height(Size::Fixed(BUTTON))
+            .spacing(13)
+            .align(Align::Center);
+        let row = self.ui.add(page, row);
+        self.ui.add(row, Node::label(text));
+        if undo {
+            let button = Node::button("Undo").named("Undo adding the app");
+            let button = self.ui.add(row, button);
+            self.targets.push((button, Control::UndoAdd));
+        }
+        self.ui.add(page, space(13));
+    }
+
     fn startup_page(&mut self, page: NodeId) {
         self.title(
             page,
@@ -966,6 +1001,7 @@ impl MonitorApp {
         if !self.section(0) {
             return;
         }
+        self.startup_notice(page);
         let card = self.card(page, insets(8, 21, 5, 21));
         let head = self.ui.add(
             card,
@@ -981,7 +1017,16 @@ impl MonitorApp {
             head,
             Node::label("Opens at login").level(TextLevel::Secondary),
         );
-        if self.startups.is_empty() {
+        let query = self.startup_search.trim();
+        let shown: Vec<usize> = (0..self.startups.len())
+            .filter(|i| self.startups[*i].entry.name.contains_caseless(query))
+            .collect();
+        if shown.is_empty() {
+            let none = if self.startups.is_empty() {
+                "No apps open when you log in."
+            } else {
+                "No startup app matches."
+            };
             self.ui.add(card, hairline());
             let r = self.ui.add(
                 card,
@@ -989,17 +1034,16 @@ impl MonitorApp {
                     .height(Size::Fixed(STARTUP_ROW))
                     .align(Align::Center),
             );
-            self.ui.add(
-                r,
-                Node::label("No apps open when you log in.").level(TextLevel::Secondary),
-            );
+            self.ui
+                .add(r, Node::label(none).level(TextLevel::Secondary));
         }
         let editable = self.autostart.0.is_some();
-        let rows: Vec<(ClientText, Rc<dyn sash_ui::IconSource>, bool, bool)> = self
-            .startups
-            .iter()
-            .map(|s| {
+        let rows: Vec<_> = shown
+            .into_iter()
+            .map(|i| {
+                let s = &self.startups[i];
                 (
+                    i,
                     s.entry.name.clone(),
                     sash_ui::icon::entry_icon(&self.loader, &s.entry),
                     s.enabled,
@@ -1007,7 +1051,7 @@ impl MonitorApp {
                 )
             })
             .collect();
-        for (i, (name, icon, enabled, own)) in rows.into_iter().enumerate() {
+        for (i, name, icon, enabled, own) in rows {
             self.ui.add(card, hairline());
             let r = self.ui.add(
                 card,

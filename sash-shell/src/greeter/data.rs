@@ -130,7 +130,7 @@ pub fn sessions(dir: &Path, path_var: Option<&str>) -> Vec<Session> {
             if !meta.is_file() || meta.len() > 64 * 1024 {
                 return None;
             }
-            let bytes = std::fs::read(&path).ok()?;
+            let bytes = sash_ui::plain::read(&path, 64 * 1024).ok()?;
             session(&bytes, &id, &path, path_var)
         })
         .collect();
@@ -184,7 +184,8 @@ pub fn memory_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<P
 /// Reads the remembered choices (nothing if missing, too long or odd).
 pub fn read_memory(path: &Path) -> Memory {
     let mut text = String::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(MAX_MEMORY).read_to_string(&mut text));
+    let read =
+        sash_ui::plain::open(path).and_then(|f| f.take(MAX_MEMORY).read_to_string(&mut text));
     if read.is_err() {
         return Memory::default();
     }
@@ -202,7 +203,9 @@ pub fn read_memory(path: &Path) -> Memory {
 }
 
 /// Writes the remembered choices (a folder of mode 0700, a file of 0600, replaced
-/// atomically). Failing is fine: the greeter's home may be read-only.
+/// atomically). Failing is fine: the greeter's home may be read-only. Never synced to the
+/// disk: the login waits for this program to end, on a busy disk for seconds (seen in the
+/// test guest); a power cut right then loses a choice, no more.
 pub fn write_memory(path: &Path, memory: &Memory) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let line_ok = |v: &Option<String>| v.as_deref().is_none_or(|v| !v.contains(['\n', '\r']));
@@ -228,7 +231,6 @@ pub fn write_memory(path: &Path, memory: &Memory) -> std::io::Result<()> {
             text.push_str(&format!("session={s}\n"));
         }
         file.write_all(text.as_bytes())?;
-        file.sync_all()?;
     }
     std::fs::rename(&tmp, path)
 }
@@ -274,7 +276,7 @@ pub fn picture_bytes(path: &Path, root: &Path) -> Option<Vec<u8>> {
     if !plain || !path.is_absolute() || !path.starts_with(root) {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
+    let file = sash_ui::plain::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_PICTURE {
         return None;

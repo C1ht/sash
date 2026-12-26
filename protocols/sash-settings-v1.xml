@@ -44,6 +44,11 @@
     software.auto_update ("on" or "off"; default "off") says whether the shell starts
     Software's update of closed Flatpak apps once a day; Software may change it too.
 
+    session.keep_smooth ("on" or "off"; default "on") says whether apps are started in
+    groups of their own that are kept out of the last tenth of the memory, so that the
+    desktop stays smooth while they fill it. The shell applies it, and only when sash-wm
+    runs the session; only Settings may change it.
+
     Software may also set dock.pin and software.finished to an app id: nothing is
     stored, and sash-wm passes them to the shell only, which pins the installed app to
     the dock, or says that it is ready (its download ended after Software's window was

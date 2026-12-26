@@ -8,7 +8,7 @@
 //! its own surfaces only. Nothing is spawned: `fake_starts` records the starts.
 
 use smithay::backend::input::{ButtonState, KeyState};
-use wayland_client::Connection;
+use wayland_client::{Connection, Proxy};
 
 use super::{
     client::{TestClient, layer::LayerSpec},
@@ -69,6 +69,7 @@ fn start_new_starts_another_copy_up_to_the_cap() {
             App::SystemMonitor,
             App::Calculator,
             App::Calendar,
+            App::Terminal,
         ] {
             shell.shell().start_new(app);
             shell.shell().start_new(app);
@@ -82,6 +83,7 @@ fn start_new_starts_another_copy_up_to_the_cap() {
                 Role::SystemMonitor,
                 Role::Calculator,
                 Role::Calendar,
+                Role::Terminal,
             ] {
                 assert_eq!(count(h, role), 2, "{role:?}");
             }
@@ -168,6 +170,142 @@ fn a_folder_goes_to_the_copy_focused_last() {
             assert_eq!(h.keyboard_focus(), Some(1), "a's window stays forward");
             assert_eq!(h.server.state.files.waiting(), 0);
         });
+    });
+}
+
+/// Only a Files window on the workspace that shows takes a folder; with none there another
+/// copy is started for it, and one start takes what is opened meanwhile (owner, 2026-12-25).
+#[test]
+fn a_folder_opens_on_the_workspace_in_use() {
+    let mut harness = Harness::new();
+    harness.server.state.trust.fake_starts = true;
+    let shell = privileged(&mut harness, Role::Shell);
+    let first = privileged(&mut harness, Role::Files);
+    let second = privileged(&mut harness, Role::Files);
+    harness.server.state.trust.fake_start(Role::Files);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let object = shell.events.files.object.clone().expect("bound");
+        let mut a = client(first);
+        let _wa = a.map_window();
+        a.roundtrip();
+        server.on_server(|h| h.server.state.switch_workspace(1));
+        object.open("/tmp/one".into());
+        object.open("/tmp/two".into());
+        shell.roundtrip();
+        a.roundtrip();
+        assert!(
+            a.events.files.got.is_empty(),
+            "not the one a workspace away"
+        );
+        server.on_server(|h| {
+            assert_eq!(count(h, Role::Files), 2, "one more, for both");
+            assert_eq!(h.server.state.files.waiting(), 2);
+        });
+        let mut b = client(second);
+        b.roundtrip();
+        b.roundtrip();
+        assert_eq!(b.events.files.got, ["/tmp/one", "/tmp/two"]);
+        // Its window is not there yet: still the one that opens.
+        object.open("/tmp/three".into());
+        shell.roundtrip();
+        b.roundtrip();
+        assert_eq!(b.events.files.got.len(), 3);
+        server.on_server(|h| assert_eq!(count(h, Role::Files), 2));
+    });
+}
+
+/// Files' Properties, a dialog over its window, is never the window brought forward or the
+/// one a folder goes to: its window is, though Properties was used last.
+#[test]
+fn a_dialog_is_not_the_window_a_folder_goes_to() {
+    let mut harness = Harness::new();
+    let files = privileged(&mut harness, Role::Files);
+    harness.run_with_remote(move |server| {
+        let mut a = client(files);
+        let main = a.map_window();
+        let mut dialog = a.create_window_without_commit();
+        dialog.toplevel.set_parent(Some(&main.toplevel));
+        dialog.preferred = (200, 100);
+        dialog.surface.commit();
+        let id = dialog.toplevel.id();
+        a.dispatch_until("the dialog's configure", |e| e.configs.contains_key(&id));
+        a.ack_and_commit(&dialog);
+        server.on_server(|h| {
+            let state = &h.server.state;
+            let order = state.windows.layout.recent_first_all();
+            assert_eq!(order.len(), 2);
+            let id = |found: Option<(crate::layout::WindowId, _)>| found.map(|(id, _)| id);
+            let main = Some(order[1]);
+            assert_eq!(id(state.recent_window_of(|_| true)), main);
+            assert_eq!(id(state.recent_window_here(|_| true)), main);
+        });
+    });
+}
+
+/// A tab that leaves its window: over another Files window it goes there, anywhere else a
+/// copy is started for it, one for each; the shell cannot ask, nor can a bad path.
+#[test]
+fn a_tab_gets_a_window_of_its_own() {
+    let mut harness = Harness::new();
+    harness.server.state.trust.fake_starts = true;
+    let shell = privileged(&mut harness, Role::Shell);
+    let streams: Vec<_> = (0..4)
+        .map(|_| privileged(&mut harness, Role::Files))
+        .collect();
+    for _ in 0..2 {
+        harness.server.state.trust.fake_start(Role::Files);
+    }
+    harness.run_with_remote(move |server| {
+        let mut streams = streams.into_iter();
+        let mut a = client(streams.next().unwrap());
+        let _wa = a.map_window();
+        a.roundtrip();
+        let mut b = client(streams.next().unwrap());
+        let _wb = b.map_window();
+        b.roundtrip();
+        let over = |id: u64| {
+            server.on_server(move |h| {
+                let r = h.rect_of(id).expect("a window");
+                h.pointer_to(f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+            })
+        };
+        let from_a = a.events.files.object.clone().expect("bound");
+        // Over b's window: b takes it.
+        over(2);
+        from_a.open_window("/tmp/tab".into(), 1);
+        a.roundtrip();
+        b.roundtrip();
+        assert_eq!(b.events.files.got, ["/tmp/tab"]);
+        server.on_server(|h| assert_eq!(count(h, Role::Files), 2, "nothing started"));
+        // Over its own window, and from the menu wherever the pointer is.
+        over(1);
+        from_a.open_window("/tmp/own".into(), 1);
+        a.roundtrip();
+        over(2);
+        from_a.open_window("/tmp/menu".into(), 0);
+        from_a.open_window("relative".into(), 0);
+        a.roundtrip();
+        b.roundtrip();
+        assert_eq!(b.events.files.got.len(), 1);
+        assert!(a.events.files.got.is_empty());
+        server.on_server(|h| {
+            assert_eq!(count(h, Role::Files), 4, "one for each");
+            assert_eq!(h.server.state.files.waiting(), 2);
+        });
+        for want in ["/tmp/own", "/tmp/menu"] {
+            let mut c = client(streams.next().unwrap());
+            c.roundtrip();
+            c.roundtrip();
+            assert_eq!(c.events.files.got, [want]);
+        }
+        let mut shell = client(shell);
+        shell.roundtrip();
+        let object = shell.events.files.object.clone().expect("bound");
+        object.open_window("/tmp".into(), 0);
+        shell.roundtrip();
+        server.on_server(|h| assert_eq!(count(h, Role::Files), 4, "not the shell's"));
     });
 }
 

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "sash-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Terminal: a window for the user's shell (started by sash-wm)"
+
+[[bin]]
+name = "sash-terminal"
+path = "src/main.rs"
+
+[dependencies]
+sash-text = { path = "../sash-text" }
+sash-theme = { path = "../sash-theme" }
+sash-ui = { path = "../sash-ui" }
+# The screen, its history and the reading of escape codes (owner, 2026-12-26). Pinned: its
+# known faults are worked around in src/guard.rs, which was written against this version.
+# Its process handling and event loop are not used.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+libc = "0.2"
+nix = { version = "0.31", default-features = false, features = ["fs", "poll", "process", "resource", "signal", "term", "user"] }
+# How many cells a character takes, as the engine counts it (in its tree already).
+unicode-width = "0.2"
+
+[dev-dependencies]
+png = "0.18"
+proptest = "1"

@@ -23,7 +23,7 @@ use sash_gallery::{
     library::{self, Item},
     video::{self, Controls, Frame, Probes},
 };
-use sash_ui::{Canvas, Input, Key, Pointer, Rect, View};
+use sash_ui::{Canvas, Input, Key, Pointer, Rect, View, window_bar::Place};
 
 const SIZE: (i32, i32) = (1280, 800);
 
@@ -255,6 +255,33 @@ fn click(app: &mut GalleryApp, name: &str) {
     send(app, Input::Pointer(Pointer::Motion { x, y }));
     send(app, Input::Pointer(Pointer::Press { x, y }));
     send(app, Input::Pointer(Pointer::Release { x, y }));
+}
+
+fn from_menu(app: &mut GalleryApp, name: &str) {
+    click(app, "Menu");
+    click(app, name);
+}
+
+/// The bar as sash-wm gives it: its buttons at the left, or none in a tile.
+fn bar(app: &mut GalleryApp, buttons: Option<i32>, focused: bool) {
+    app.set_bar(Place { buttons, focused });
+}
+
+/// A golden of the whole window at `scale`.
+fn golden_at(app: &mut GalleryApp, size: (i32, i32), scale: f32, name: &str) {
+    app.set_scale(scale);
+    let w = (size.0 as f32 * scale).round() as u32;
+    let h = (size.1 as f32 * scale).round() as u32;
+    let _ = View::frame(&mut app.ui, Duration::from_secs(86_400));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let whole = Rect::new(0, 0, w as i32, h as i32);
+    let mut canvas = Canvas::new(&mut pixels, w, h, whole)
+        .expect("canvas")
+        .with_scale(scale);
+    canvas.clear();
+    app.ui.draw(&mut canvas);
+    golden(name, &pixels, w, h);
+    app.set_scale(1.0);
 }
 
 fn issues(app: &GalleryApp, what: &str) {
@@ -921,12 +948,10 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     use sash_ui::sidebar::SidebarMode;
     let s = Scratch::new("sidebar-toggle");
     let mut app = app(&s.0);
-    let toggle = app
-        .control("Hide sidebar")
-        .expect("the toggle, named for what it does");
-    assert_eq!(app.ui.is_on(toggle), Some(true), "pressed while shown");
+    // Beside the page its way out is in the menu; hidden, its button is in the bar.
+    assert!(app.control("Hide sidebar").is_none());
     assert!(app.control("Favourites").is_some());
-    click(&mut app, "Hide sidebar");
+    from_menu(&mut app, "Hide sidebar");
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
     assert!(app.sidebar.hidden_by_hand());
     let toggle = app.control("Show sidebar").expect("renamed");
@@ -952,7 +977,7 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     let mut app = self::app(&s.0);
     click(&mut app, "IMG_0412.jpg");
     assert_eq!(app.screen, Screen::Viewer);
-    assert!(app.control("Hide sidebar").is_none());
+    assert!(app.control("Show sidebar").is_none());
     send(&mut app, Input::Shortcut('b'));
     assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
 }
@@ -970,7 +995,7 @@ fn the_sidebar_collapses_when_narrow_and_returns() {
     assert!(app.control("Show sidebar").is_some());
     app.set_size((611, 400));
     assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
-    click(&mut app, "Hide sidebar");
+    from_menu(&mut app, "Hide sidebar");
     app.set_size((500, 400));
     app.set_size(SIZE);
     assert_eq!(
@@ -1268,5 +1293,314 @@ fn narrow_controls_keep_the_seek_bar() {
         let seek = app.control("Position").expect("the seek bar");
         assert!(app.ui.tree().get(seek).unwrap().rect().w >= 60, "{width}");
         assert!(app.control("Audio track 1 of 2").is_some(), "{width}");
+    }
+}
+
+/// The window's bar (design 89 and the new mockup 30): the library's, a picture's and the
+/// editor's, low windows to look at closely.
+#[test]
+fn goldens_of_the_bar() {
+    let s = Scratch::new("bar-goldens");
+    let size = (1000, 300);
+    let small = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let looks = [
+        ("front", Some(102), true),
+        ("behind", Some(102), false),
+        ("tile", Some(0), true),
+    ];
+    for theme in ["dark", "light"] {
+        let mut app = app(&s.0);
+        app.set_value_for_tests("appearance", theme);
+        app.set_size(size);
+        for (look, buttons, focused) in looks {
+            bar(&mut app, buttons, focused);
+            golden_at(&mut app, size, 1.0, &format!("bar-library-{look}-{theme}"));
+        }
+        bar(&mut app, Some(102), true);
+        click(&mut app, "Menu");
+        for scale in [1.0, 1.5, 2.0] {
+            let name = format!("bar-library-menu-{theme}-{scale}");
+            golden_at(&mut app, size, scale, &name);
+        }
+        send(&mut app, Input::Key(Key::Escape));
+        click(&mut app, "IMG_0412.jpg");
+        for (look, buttons, focused) in looks {
+            bar(&mut app, buttons, focused);
+            golden_at(&mut app, size, 1.0, &format!("bar-picture-{look}-{theme}"));
+        }
+        bar(&mut app, Some(102), true);
+        click(&mut app, "Edit");
+        golden_at(&mut app, size, 1.0, &format!("bar-edit-{theme}"));
+        click(&mut app, "Flip");
+        golden_at(&mut app, size, 1.0, &format!("bar-edit-changed-{theme}"));
+    }
+    let mut app = app(&s.0);
+    app.set_size(size);
+    bar(&mut app, Some(102), true);
+    click(&mut app, "Select");
+    click(&mut app, "IMG_0412.jpg");
+    golden_at(&mut app, size, 1.0, "bar-selecting-dark");
+    app.set_size(small);
+    golden_at(&mut app, small, 1.0, "bar-small-selecting-dark");
+    click(&mut app, "Done");
+    golden_at(&mut app, small, 1.0, "bar-small-library-dark");
+    click(&mut app, "Menu");
+    golden_at(&mut app, small, 1.0, "bar-small-menu-dark");
+    send(&mut app, Input::Key(Key::Escape));
+    click(&mut app, "IMG_0412.jpg");
+    golden_at(&mut app, small, 1.0, "bar-small-picture-dark");
+    click(&mut app, "Edit");
+    from_menu(&mut app, "Flip");
+    golden_at(&mut app, small, 1.0, "bar-small-edit-dark");
+}
+
+/// Its things keep clear of the compositor's buttons and leave 55 to drag, at every width;
+/// what does not fit is in the menu.
+#[test]
+fn the_bar_leaves_the_buttons_and_room_to_drag() {
+    let s = Scratch::new("bar-room");
+    let search = "Search by date, folder or file name";
+    let screens: [(&str, &[&str]); 5] = [
+        (
+            "library",
+            &[search, "Select", "Smaller thumbnails", "Larger thumbnails"],
+        ),
+        ("selecting", &[search, "Add 1 to Favourites", "Done"]),
+        (
+            "picture",
+            &[
+                "Back to the library",
+                "Favourite",
+                "Edit",
+                "Details",
+                "Show in Files",
+                "Set as wallpaper",
+            ],
+        ),
+        (
+            "video",
+            &[
+                "Back to the library",
+                "Favourite",
+                "Edit",
+                "Details",
+                "Show in Files",
+            ],
+        ),
+        (
+            "edit",
+            &["Cancel", "Reset", "Save a copy", "Rotate", "Flip"],
+        ),
+    ];
+    let mut app = app(&s.0);
+    for (screen, things) in screens {
+        app.set_size(SIZE);
+        match screen {
+            "selecting" => {
+                click(&mut app, "Select");
+                click(&mut app, "IMG_0412.jpg");
+            }
+            "picture" => {
+                click(&mut app, "Done");
+                click(&mut app, "IMG_0412.jpg");
+            }
+            "video" => app.open_path(&s.0.join("Videos/VID_0388.mp4")),
+            "edit" => {
+                app.open_path(&s.0.join("Pictures/Camera/IMG_0412.jpg"));
+                app.start_edit();
+            }
+            _ => {}
+        }
+        for buttons in [Some(102), Some(0)] {
+            for width in (233..=1500).step_by(13) {
+                app.set_size((width, 400));
+                bar(&mut app, buttons, true);
+                let at = format!("{screen} {width} {buttons:?}");
+                let mut items = app.bar_items().to_vec();
+                items.sort_by_key(|r| r.x);
+                assert!(!items.is_empty(), "{at}");
+                let mut x = buttons.unwrap();
+                let mut free = 0;
+                for r in items {
+                    assert!(r.x >= x && r.y >= 0 && r.bottom() <= 34, "{at}: {r:?}");
+                    free = free.max(r.x - x);
+                    x = r.right();
+                }
+                assert!(x <= width && free >= 55, "{at}: {free} free");
+                // Each thing is in the bar, on the page or behind the three dots.
+                let there: Vec<bool> = things.iter().map(|t| app.control(t).is_some()).collect();
+                click(&mut app, "Menu");
+                for (thing, there) in things.iter().zip(there) {
+                    assert!(there || app.control(thing).is_some(), "{at}: {thing}");
+                }
+                // A press beside the open menu closes it, also on the bar.
+                assert!(app.bar_items().iter().any(|r| r.w >= width - 102), "{at}");
+                send(&mut app, Input::Key(Key::Escape));
+            }
+        }
+        // As the app starts them: nothing of the compositor's bar is Gallery's.
+        bar(&mut app, None, true);
+        assert!(app.bar_items().is_empty());
+    }
+}
+
+/// The keyboard goes through the bar from left to right, then the page; the menu gives it
+/// back.
+#[test]
+fn the_bar_and_its_menu_by_keyboard() {
+    let s = Scratch::new("bar-keys");
+    let mut app = app(&s.0);
+    app.toggle_sidebar();
+    bar(&mut app, Some(102), true);
+    app.ui.set_focus(None);
+    for name in [
+        "Show sidebar",
+        "Search by date, folder or file name",
+        "Smaller thumbnails",
+        "Thumbnail size",
+        "Larger thumbnails",
+        "Select",
+        "Menu",
+    ] {
+        send(&mut app, Input::Key(Key::Tab));
+        let focused = app.ui.focused().expect("a control");
+        let is = if name == "Thumbnail size" {
+            app.zoom_slider()
+        } else {
+            app.control(name)
+        };
+        assert_eq!(Some(focused), is, "{name}");
+        assert!(app.ui.fully_shown(focused), "{name}");
+    }
+    send(&mut app, Input::Key(Key::Enter));
+    assert!(app.menu_open());
+    assert_eq!(app.ui.focused(), app.control("Smaller thumbnails"));
+    send(&mut app, Input::Key(Key::Down));
+    assert_eq!(app.ui.focused(), app.control("Larger thumbnails"));
+    send(&mut app, Input::Key(Key::Escape));
+    assert!(!app.menu_open());
+    assert_eq!(app.ui.focused(), app.control("Menu"));
+    let zoom = app.zoom();
+    from_menu(&mut app, "Larger thumbnails");
+    assert!(app.zoom() == zoom + 1 && !app.menu_open());
+    // A picture: what the details pane has at its foot is in the menu too.
+    click(&mut app, "IMG_0412.jpg");
+    from_menu(&mut app, "Show in Files");
+    assert_eq!(app.screen, Screen::Viewer);
+    app.start_edit();
+    from_menu(&mut app, "Rotate");
+    assert_eq!(app.edit().turns, 1);
+    assert_eq!(app.screen, Screen::Edit);
+}
+
+/// With no room for its field the search is a button; while it is used it has the bar.
+#[test]
+fn the_search_in_a_narrow_bar() {
+    let s = Scratch::new("bar-search");
+    let search = "Search by date, folder or file name";
+    let mut app = app(&s.0);
+    bar(&mut app, Some(0), true);
+    app.set_size((240, 400));
+    click(&mut app, search);
+    let field = app.control(search).expect("the field");
+    assert_eq!(app.ui.focused(), Some(field), "it opens to type in");
+    send(&mut app, Input::Text("phone".into()));
+    assert!(app.control("PXL_1.png").is_some() && app.control("IMG_0412.jpg").is_none());
+    for _ in 0..5 {
+        send(&mut app, Input::Key(Key::Backspace));
+    }
+    assert!(app.control("Close search").is_some(), "emptied, it stays");
+    send(&mut app, Input::Text("phone".into()));
+    send(&mut app, Input::Key(Key::Escape));
+    assert!(app.control("Close search").is_none());
+    assert!(
+        app.control("IMG_0412.jpg").is_some(),
+        "everything shows again"
+    );
+    // Wider, the field is there with what was typed.
+    click(&mut app, search);
+    send(&mut app, Input::Text("phone".into()));
+    app.set_size(SIZE);
+    let field = app.control(search).expect("the field");
+    assert_eq!(app.ui.field_text(field), Some("phone"));
+    assert!(app.control("Close search").is_none());
+    // Ctrl+F selects what is there, opens the field in a narrow bar, and does nothing in
+    // the viewer.
+    send(&mut app, Input::Shortcut('f'));
+    send(&mut app, Input::Text("2026".into()));
+    let field = app.control(search).expect("the field");
+    assert_eq!(app.ui.focused(), Some(field));
+    assert_eq!(app.ui.field_text(field), Some("2026"), "replaced");
+    let mut app = self::app(&s.0);
+    bar(&mut app, Some(0), true);
+    app.set_size((240, 400));
+    send(&mut app, Input::Shortcut('f'));
+    assert!(app.control("Close search").is_some());
+    assert_eq!(app.ui.focused(), app.control(search));
+    send(&mut app, Input::Shortcut('f'));
+    assert!(app.control("Close search").is_some(), "again: it stays");
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// A library of `n` small pictures over many days as a window of its own.
+fn many_pictures(s: &Scratch, n: usize, size: (i32, i32)) -> gliding::Window<GalleryApp> {
+    let mut app = GalleryApp::new(Places {
+        home: Some(s.0.clone()),
+        roots: library::watched(&s.0),
+        store: Some(s.0.join("state/sash/gallery")),
+    })
+    .with_icons(icons(&s.0))
+    .with_today(today())
+    .with_file_times(fixed_times);
+    let items = (0..n)
+        .map(|i| {
+            let path = s.0.join(format!("Pictures/Many/p{i}.png"));
+            if !path.exists() {
+                let c = (i * 37 % 200) as u8;
+                png(&path, 320, 240, [c, 90, 200 - c], [220, c, 60]);
+            }
+            let mut item = library::item(&path, 0, None).expect("a picture");
+            let day = 28 - (i / 12) as u8 % 28;
+            let month = 11 - (i / 12 / 28) as u8;
+            item.taken = Civil::new(2026, month, day, 12, 0, 0).unwrap();
+            item
+        })
+        .collect();
+    app.set_size(size);
+    app.set_items(items);
+    app.set_surface_for_tests(gliding::SURFACE);
+    gliding::Window::new(app, gliding::SURFACE, size)
+}
+
+/// Smooth scrolling (owner, 2026-12-26).
+#[test]
+fn the_library_glides() {
+    let s = Scratch::new("glide");
+    let make = || many_pictures(&s, 150, SIZE);
+    gliding::glides_as_it_jumps("gallery", make, (700.0, 400.0), 4);
+}
+
+/// Measurement only (--release --ignored --nocapture).
+#[test]
+#[ignore = "a measurement"]
+fn glide_speed() {
+    let s = Scratch::new("glide-speed");
+    for size in gliding::SIZES {
+        let mut w = many_pictures(&s, 600, size);
+        // Read from the disk first, as the app's threads do; at another scale, so the tiles
+        // still have to be scaled.
+        w.point((700.0, 400.0));
+        w.scale = 1.1;
+        for by in [55.0, -55.0] {
+            for _ in 0..80 {
+                w.wheel(by);
+                w.settle();
+                w.picture();
+            }
+        }
+        w.scale = 1.0;
+        gliding::measure("Gallery", &mut w, (700.0, 400.0));
     }
 }

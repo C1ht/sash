@@ -26,7 +26,6 @@
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
-use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use smithay::reexports::wayland_server::Client;
 
 use crate::{
@@ -123,7 +122,7 @@ impl Sash {
     }
 
     /// Starts `command` in the dialog role with `socket` inherited (its number in
-    /// SOCKET_VARIABLE), then closes sash-wm's copy. Separate so a test can start a
+    /// SOCKET_VARIABLE); sash-wm's copy closes once it runs. Separate so a test can start a
     /// stand-in program through the real path.
     pub(crate) fn spawn_file_chooser(
         &mut self,
@@ -131,15 +130,8 @@ impl Sash {
         socket: OwnedFd,
         x11_parent: u32,
     ) {
-        // The child's copy must survive exec; sash-wm's is closed right after the spawn
-        // (below), so no other child can inherit it.
-        if let Err(err) = fcntl(&socket, FcntlArg::F_SETFD(FdFlag::empty())) {
-            tracing::warn!(%err, "file dialog not started");
-            return;
-        }
         command.env(SOCKET_VARIABLE, socket.as_raw_fd().to_string());
-        let started = self.spawn_privileged(command, Role::FileChooser);
-        drop(socket);
+        let started = self.spawn_privileged_with(command, Role::FileChooser, vec![socket]);
         match started {
             Ok(pid) if x11_parent != 0 => self.file_chooser.parents.push((pid, x11_parent)),
             Ok(_) => {}

@@ -21,6 +21,7 @@ use sash_text::ClientText;
 use crate::{
     geometry::Rect,
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
+    scroll::Go,
     theme::{Overlay, TextLevel},
     tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle},
     ui::Ui,
@@ -89,9 +90,6 @@ pub const KEYCAP_RADIUS: f32 = 6.0;
 pub const KEYCAP_PADDING: i32 = 8;
 pub const CAPTURE_GAP: i32 = 5;
 pub const CAPTURE_PADDING: i32 = 10;
-/// The sub-page header: the back button and the gap to the titles.
-pub const BACK: i32 = 34;
-pub const BACK_GAP: i32 = 13;
 
 fn glyph(icons: &Icons, symbol: Symbol) -> Rc<dyn IconSource> {
     SymbolIcon::new(icons.clone(), symbol)
@@ -247,13 +245,17 @@ pub struct Menu<'a> {
     pub search: Option<&'a str>,
     /// The search box's placeholder and name.
     pub search_name: Text,
-    /// The first shown row (of the matches; the list scrolls by it).
+    /// The first shown row (of the matches; the list scrolls by it, gliding: the app
+    /// looks after `MENU_CHOICES` as for any list, `Ui::rows_stale`).
     pub first: usize,
     /// Rows shown at most before it scrolls.
     pub rows: usize,
     /// At least this wide (else the control's width).
     pub width: i32,
 }
+
+/// The scroll container of a long menu's choices (`Menu::first`).
+pub const MENU_CHOICES: &str = "menu.choices";
 
 /// What `add_menu` made: the menu, its rows (node, item index), the search box.
 pub struct MenuNodes {
@@ -302,6 +304,7 @@ pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Ic
         .collect();
     let first = menu.first.min(choices.len().saturating_sub(rows));
     let mut visible: Vec<usize> = choices.iter().copied().skip(first).take(rows).collect();
+    let track: i32 = visible.iter().map(|&i| menu.items[i].height()).sum();
     let scrolls = choices.len() > rows;
     visible.extend(leaving.iter().copied());
     let width = menu.width.max(anchor.w);
@@ -346,8 +349,38 @@ pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Ic
     );
     let mut out = Vec::new();
     let mut divided = false;
+    // The choices of a long menu scroll in a box of their own over the leaving rows.
+    let mut scroller = None;
+    if scrolls {
+        let scroll = ui.add(
+            list,
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(track))
+                .scrolls(MENU_CHOICES),
+        );
+        // Another search: other rows, shown at once.
+        let go = match ui.row_count(MENU_CHOICES) {
+            Some(n) if n == choices.len() => Go::Glide,
+            _ => Go::Jump,
+        };
+        let go = if ui.row_at_top(MENU_CHOICES) == Some(first) {
+            Go::Keep
+        } else {
+            go
+        };
+        let heights = choices.iter().map(|&i| menu.items[i].height());
+        let last = choices.len() - rows;
+        let (built, before) = ui.place_rows(MENU_CHOICES, heights, last, track, first, go);
+        if before > 0 {
+            ui.add(scroll, gap(1, before));
+        }
+        visible = choices[built].iter().chain(&leaving).copied().collect();
+        scroller = Some(scroll);
+    }
     for &i in &visible {
         let item = &menu.items[i];
+        let list = scroller.filter(|_| !item.leaves).unwrap_or(list);
         if item.leaves && !divided {
             divided = true;
             let line = ui.add(
@@ -413,12 +446,6 @@ pub fn add_menu(ui: &mut Ui, layer: NodeId, anchor: Rect, menu: Menu, icons: &Ic
     }
     if scrolls {
         // The scroll bar: a thumb as long as the shown part, where it is.
-        let track = choices
-            .iter()
-            .skip(first)
-            .take(rows)
-            .map(|&i| menu.items[i].height())
-            .sum::<i32>();
         let n = choices.len() as i32;
         let thumb = (track * rows as i32 / n).max(MENU_BAR * 4);
         let top = (track - thumb) * first as i32 / (n - rows as i32).max(1);
@@ -668,6 +695,16 @@ pub fn add_dialog(
     if let Some(m) = &message {
         card_node = card_node.description(m.clone());
     }
+    let layer = match ui.dialog_top() {
+        0 => layer,
+        top => ui.add(
+            layer,
+            Node::stack()
+                .padding(sides(top, 0, 0, 0))
+                .width(Size::Flex(1))
+                .height(Size::Flex(1)),
+        ),
+    };
     let scrim = ui.add(
         layer,
         Node::stack()
@@ -898,38 +935,21 @@ pub fn add_capture(
     field
 }
 
-/// A sub-page's header: a 34 back button (white 8%, chevron left) named "Back to
-/// <parent>", then the parent page's name (13 secondary) over the sub-page's title
-/// (21/600), 13 apart. Returns the back button.
-pub fn add_back_header(
+/// A sub-page's header: the parent page's name (13 secondary) over the sub-page's title
+/// (21/600). The way back is in the window's bar. Returns its row: what is added to it
+/// stands at the right of the titles.
+pub fn add_sub_header(
     ui: &mut Ui,
     parent: NodeId,
     from: &'static str,
     title: impl Into<Text>,
-    icons: &Icons,
 ) -> NodeId {
     let row = ui.add(
         parent,
         Node::row()
             .width(Size::Flex(1))
-            .spacing(BACK_GAP)
+            .spacing(CAPTURE_GAP)
             .align(Align::Center),
-    );
-    let back = ui.add(
-        row,
-        Node::stack()
-            .width(Size::Fixed(BACK))
-            .height(Size::Fixed(BACK))
-            .align(Align::Center)
-            .fill(Paint::Overlay(Overlay::Pressed))
-            .radius(CONTROL_RADIUS)
-            .pressable(format!("Back to {from}")),
-    );
-    ui.add(
-        back,
-        Node::icon(glyph(icons, Symbol::ChevronLeft))
-            .icon_size(GLYPH)
-            .level(TextLevel::Primary),
     );
     let titles = ui.add(row, Node::column().width(Size::Flex(1)));
     ui.add(titles, Node::label(from).level(TextLevel::Secondary));
@@ -939,7 +959,7 @@ pub fn add_back_header(
             .text_style(TextStyle::TITLE)
             .access_role(AccessRole::Heading(1)),
     );
-    back
+    row
 }
 
 /// The client text a menu row or a dropdown shows for an app's string.

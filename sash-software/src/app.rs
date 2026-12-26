@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Software's window (owner, 2026-12-22: the store designs 62, 64 and 65;
-//! docs/design.md "SOFTWARE"): a toolbar (the sidebar's toggle, back, forward, search),
-//! the sidebar and the page. Under Sash's own bar (option A). Started by sash-wm it
-//! reads the settings (the theme, the glass) and asks for blur.
+//! docs/design.md "SOFTWARE"): its things in the window's bar (back, forward, search;
+//! design 89), the sidebar and the page. Started by sash-wm it reads the settings (the
+//! theme, the glass) and asks for blur.
 //!
 //! This file holds the state, the jobs, where one is and what a press does; what the
-//! pages look like is in `parts` (buttons, rows, pictures on an app's colour), `browse`
+//! pages look like is in `bar` (the window's bar), `parts` (buttons, rows, pictures on an app's colour), `browse`
 //! (Discover, a category, New and updated, search, a maker), `details` (an app, its
 //! screenshots, reviews and what it can reach) and `manage` (Installed, Updates, the
 //! dialogs and menus).
@@ -18,6 +18,7 @@
 //! and the cache is deleted. Installs go to the user's installation; a job keeps
 //! running when the window closes (the process exits after it).
 
+mod bar;
 mod browse;
 mod details;
 mod manage;
@@ -41,6 +42,7 @@ use sash_ui::{
     sidebar::{Sidebar, SidebarMode},
     theme::Theme,
     tree::{Align, Insets, Node, NodeId, Paint, Size},
+    window_bar::{self, HEIGHT as BAR},
 };
 
 use crate::{
@@ -51,12 +53,11 @@ use crate::{
 use parts::{Composed, Raw};
 
 /// docs/design.md, "SOFTWARE" (logical px).
-pub const WINDOW: (u32, u32) = (1500, 1000);
-/// The toolbar's buttons and a search field of 144 (the menus' minimum width), the page
+pub const WINDOW: (u32, u32) = (1500, 978);
+/// The bar's buttons and a search field, the page
 /// scrolling below; every page lays out from there with the sidebar collapsed.
 pub const MIN_WINDOW: (u32, u32) = (425, 300);
 const WINDOW_RADIUS: u32 = 13;
-const TOOLBAR: i32 = 55;
 const SIDEBAR: i32 = 233;
 /// Under this window width the sidebar hides behind its button and lists have one
 /// column; under WIDE they have two, from there three.
@@ -118,6 +119,8 @@ enum Target {
     Go(Page),
     /// The search field.
     Search,
+    /// The magnifier where the search field has no room, and its end.
+    OpenSearch,
     /// A word of the list under the search field.
     Word(String),
     /// An app of that list.
@@ -167,6 +170,8 @@ enum Target {
 /// A menu under a button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Menu {
+    /// Behind the bar's three dots.
+    Bar,
     Sort,
     /// An installed app's "...".
     App(String),
@@ -285,6 +290,15 @@ pub struct SoftwareApp {
     /// The list under the search field shows.
     typing: bool,
     search_field: Option<NodeId>,
+    /// The bar has room for the search field all the time; if not, whether it is used.
+    search_docked: bool,
+    searching: bool,
+    /// Where the window's bar is, its place in the page, what is in it and what of that
+    /// is Software's; what did not fit.
+    bar: window_bar::Place,
+    built_bar: Option<window_bar::Built<Target>>,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Target>>,
     /// The rows of the open menu or of the list under the search field (Up and Down).
     rows: Vec<NodeId>,
     find_field: Option<NodeId>,
@@ -356,7 +370,6 @@ fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
 
 impl SoftwareApp {
     pub fn new(data_home: Option<PathBuf>) -> Self {
-        sash_ui::tree::use_dm_sans();
         let theme = Theme::dark();
         let ui = Ui::new(Node::stack().named("Software"), theme, Surface::Chrome);
         let mut app = Self {
@@ -394,6 +407,12 @@ impl SoftwareApp {
             query: String::new(),
             typing: false,
             search_field: None,
+            search_docked: true,
+            searching: false,
+            bar: window_bar::Place::default(),
+            built_bar: None,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
             rows: Vec::new(),
             find_field: None,
             jobs: Vec::new(),
@@ -442,7 +461,7 @@ impl SoftwareApp {
             app_id: "sash-software".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         self.blur = ctl.has_blur();
         self.apply_theme();
@@ -856,6 +875,7 @@ impl SoftwareApp {
         if page == self.page {
             return;
         }
+        self.searching = false;
         let visit = self.leave(page);
         self.back.push(visit);
         self.forward.clear();
@@ -1232,6 +1252,20 @@ impl SoftwareApp {
         self.rebuild();
     }
 
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is Software's (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
     // ---- Building ------------------------------------------------------------------
 
     fn target(&self, node: NodeId) -> Option<Target> {
@@ -1283,18 +1317,38 @@ impl SoftwareApp {
     }
 
     pub fn rebuild(&mut self) {
+        let focused = self.ui.focused().and_then(|f| self.target(f));
         self.ui.begin_batch();
-        self.rebuild_now();
+        let (main, anchor) = self.rebuild_now();
         self.ui.end_batch();
+        // What lies over the page, after the layout: the list under the search field and
+        // the bar's menu go under what is in the bar.
+        self.ui.begin_batch();
+        self.build_layers(main, anchor);
+        if let Some(t) = self.focus_after.take().or(focused) {
+            // What was in the bar may be behind the three dots now.
+            let in_bar = matches!(
+                t,
+                Target::Sidebar
+                    | Target::Back
+                    | Target::Forward
+                    | Target::Search
+                    | Target::OpenSearch
+            );
+            let menu = || self.node_of(&Target::Menu(Menu::Bar)).filter(|_| in_bar);
+            self.ui.refocus(self.node_of(&t).or_else(menu));
+        }
+        self.ui.end_batch();
+        self.settle_bar();
         if let Some(to) = self.scroll_to.take() {
             self.ui.set_scroll_offset(SCROLL, to);
         }
         self.ask_shots();
     }
 
-    fn rebuild_now(&mut self) {
-        let focused = self.ui.focused();
-        let focused_target = focused.and_then(|f| self.target(f));
+    /// The bar, the sidebar and the page. Comes back with the node that holds them and
+    /// where the open menu's button was.
+    fn rebuild_now(&mut self) -> (NodeId, Option<Rect>) {
         // The fields' selection and caret outlive the page built again.
         let edit = |ui: &Ui, field: Option<NodeId>| field.and_then(|f| ui.field_edit(f));
         let search_edit = edit(&self.ui, self.search_field);
@@ -1327,8 +1381,7 @@ impl SoftwareApp {
             .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
         let fill = |node: Node| node.width(Size::Flex(1)).height(Size::Flex(1));
         let main = self.ui.add(root, fill(Node::column()));
-        self.build_toolbar(main);
-        self.ui.add(main, parts::hairline());
+        self.build_bar(main);
         // The body, and the sidebar over it when a narrow window shows it there.
         let area = self.ui.add(main, fill(Node::stack()).align(Align::Start));
         let body = self.ui.add(area, fill(Node::row()));
@@ -1359,15 +1412,6 @@ impl SoftwareApp {
             self.build_sidebar(over);
             self.ui.add(over, parts::vline());
         }
-        if self.typing && self.over.is_none() {
-            let layer = self.ui.add(root, fill(Node::stack()).align(Align::Start));
-            self.build_suggestions(layer);
-        }
-        if let Some(over) = self.over.clone() {
-            self.ui.set_inert(main, true);
-            let layer = self.ui.add(root, fill(Node::stack()).align(Align::Start));
-            self.build_over(layer, over, anchor);
-        }
         for (field, edit) in [
             (self.search_field, search_edit),
             (self.find_field, find_edit),
@@ -1376,9 +1420,35 @@ impl SoftwareApp {
                 self.ui.set_field_edit(field, edit);
             }
         }
-        if let Some(t) = self.focus_after.take().or(focused_target) {
-            self.ui.refocus(self.node_of(&t));
+        (main, anchor)
+    }
+
+    fn build_layers(&mut self, main: NodeId, anchor: Option<Rect>) {
+        let root = self.ui.root();
+        let fill = Node::stack()
+            .width(Size::Flex(1))
+            .height(Size::Flex(1))
+            .align(Align::Start);
+        if self.typing && self.over.is_none() {
+            let layer = self.ui.add(root, fill.clone());
+            self.build_suggestions(layer);
         }
+        let Some(over) = self.over.clone() else {
+            return;
+        };
+        self.ui.set_inert(main, true);
+        // A dialog and its scrim leave the bar free: the window can still be moved.
+        let below = Node::stack()
+            .at(0, BAR)
+            .width(Size::Fixed(self.size.0))
+            .height(Size::Fixed((self.size.1 - BAR).max(1)))
+            .align(Align::Start);
+        let layer = self.ui.add(root, fill);
+        let layer = match over {
+            Over::Menu(_) | Over::Shots(_) => layer,
+            _ => self.ui.add(layer, below),
+        };
+        self.build_over(layer, over, anchor);
     }
 
     fn build_page(&mut self, content: NodeId) {
@@ -1489,6 +1559,9 @@ impl SoftwareApp {
         }
         // A choice in a menu closes it.
         if matches!(self.over, Some(Over::Menu(_))) {
+            if self.over == Some(Over::Menu(Menu::Bar)) {
+                self.focus_after = Some(Target::Menu(Menu::Bar));
+            }
             self.over = None;
         }
         match target {
@@ -1496,6 +1569,7 @@ impl SoftwareApp {
             Target::Back => return self.go_back(),
             Target::Forward => return self.go_forward(),
             Target::Go(page) => self.go(page),
+            Target::OpenSearch => return self.open_search(),
             Target::Search => {
                 let query = self.search.clone();
                 self.search_for(&query);
@@ -1645,6 +1719,8 @@ impl SoftwareApp {
                     } else if self.sidebar.close_over() {
                         self.focus_after = Some(Target::Sidebar);
                         self.rebuild();
+                    } else if self.searching {
+                        self.open_search();
                     }
                 }
                 _ => {}
@@ -1659,7 +1735,13 @@ impl SoftwareApp {
             let focused = self.ui.focused().and_then(|f| self.target(f));
             let kept = matches!(
                 focused,
-                Some(Target::Search | Target::Word(_) | Target::Suggestion(_))
+                Some(
+                    Target::Search
+                        | Target::Word(_)
+                        | Target::Suggestion(_)
+                        // Pressed: let go, it ends the search and the list with it.
+                        | Target::OpenSearch
+                )
             );
             if away || !kept {
                 self.typing = false;
@@ -1707,6 +1789,12 @@ impl SoftwareApp {
                 true
             }
             Input::Shortcut('f') => {
+                if self.sidebar.close_over() {
+                    self.rebuild();
+                }
+                if self.search_field.is_none() {
+                    self.open_search();
+                }
                 self.ui.set_focus(self.search_field);
                 if let Some(f) = self.search_field {
                     self.ui.select_all_field(f);
@@ -1732,8 +1820,12 @@ impl SoftwareApp {
             Input::Pointer(Pointer::Press { x, y })
                 if self.sidebar.mode() == SidebarMode::Over
                     && self.over.is_none()
-                    && *x >= f64::from(SIDEBAR + 1)
-                    && *y >= f64::from(TOOLBAR + 1) =>
+                    && if *y >= f64::from(BAR) {
+                        *x >= f64::from(SIDEBAR + 1)
+                    } else {
+                        // On the bar, where nothing is.
+                        self.ui.hit(*x, *y).is_none()
+                    } =>
             {
                 self.sidebar.close_over();
                 self.focus_after = Some(Target::Sidebar);
@@ -1807,6 +1899,7 @@ impl SoftwareApp {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 
@@ -1871,6 +1964,11 @@ impl App for SoftwareApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { surface } if Some(surface) == self.surface => {
                 // A job keeps running; the process ends after it (CLAUDE.md,

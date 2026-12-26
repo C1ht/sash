@@ -62,8 +62,7 @@ fn tick() -> Duration {
 
 fn draw(app: &mut SettingsApp) -> Vec<u8> {
     let (w, h) = WINDOW;
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     app.ui.advance(tick());
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =

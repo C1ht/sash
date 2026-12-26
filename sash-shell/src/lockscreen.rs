@@ -173,18 +173,18 @@ pub(crate) const OUT: Duration = Duration::from_millis(144);
 const IN: Duration = Duration::from_millis(233);
 const RISE: i32 = 13;
 
-const DATE: TextStyle = TextStyle::new(21.0, 600).dm_sans();
-const TIME: TextStyle = TextStyle::new(144.0, 600).dm_sans().tracking(-2.0);
-const STATUS: TextStyle = TextStyle::new(13.0, 600).dm_sans();
-const CARD_APP: TextStyle = TextStyle::new(13.0, 600).dm_sans();
-const CARD_LINE: TextStyle = TextStyle::new(13.0, 400).dm_sans();
-const INITIAL: TextStyle = TextStyle::new(22.0, 600).dm_sans();
-const HINT: TextStyle = TextStyle::new(13.0, 400).dm_sans();
-const MEDIA_TITLE: TextStyle = TextStyle::new(17.0, 600).dm_sans();
+const DATE: TextStyle = TextStyle::new(21.0, 600);
+const TIME: TextStyle = TextStyle::new(144.0, 600).tracking(-2.0);
+const STATUS: TextStyle = TextStyle::new(13.0, 600);
+const CARD_APP: TextStyle = TextStyle::new(13.0, 600);
+const CARD_LINE: TextStyle = TextStyle::new(13.0, 400);
+const INITIAL: TextStyle = TextStyle::new(22.0, 600);
+const HINT: TextStyle = TextStyle::new(13.0, 400);
+const MEDIA_TITLE: TextStyle = TextStyle::new(17.0, 600);
 // The calendar and the world clock (PROPOSAL, docs/design.md "LOCK SCREEN").
-const CAL_DAY: TextStyle = TextStyle::new(55.0, 600).dm_sans();
-const CAL_FIGURE: TextStyle = TextStyle::new(12.0, 400).dm_sans();
-const CLOCK_TIME: TextStyle = TextStyle::new(28.0, 600).dm_sans();
+const CAL_DAY: TextStyle = TextStyle::new(55.0, 600);
+const CAL_FIGURE: TextStyle = TextStyle::new(12.0, 400);
+const CLOCK_TIME: TextStyle = TextStyle::new(28.0, 600);
 /// The day column of a 2 x 1 or 3 x 1 calendar; the month's rows; today's ring.
 const CAL_DAY_WIDTH: i32 = 110;
 const CAL_ROW: i32 = 16;
@@ -968,10 +968,15 @@ impl LockScreen {
         self.show_busy();
     }
 
-    /// While a check runs the field and Unlock are unavailable.
+    /// While a check runs the field and Unlock are unavailable, and nothing else gets the
+    /// focus from them (its ring showed around a neighbour, and Enter would have pressed it).
     fn show_busy(&mut self) {
         let busy = matches!(self.shown.message, Some(Message::Checking));
-        for id in [self.parts.field, self.parts.go].into_iter().flatten() {
+        let checked = [self.parts.field, self.parts.go];
+        if busy && checked.contains(&self.ui.focused()) {
+            self.ui.set_focus(None);
+        }
+        for id in checked.into_iter().flatten() {
             self.ui.set_disabled(id, busy);
         }
         if !busy && self.mode == Mode::Active {
@@ -2348,6 +2353,7 @@ impl LockScreen {
                 self.ui.add(
                     row,
                     Node::label(clock_time(self.elapsed.min(length)))
+                        .steady()
                         .text_style(CARD_LINE)
                         .level(fixed(tokens::LOCK_HINT)),
                 ),

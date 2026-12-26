@@ -16,7 +16,7 @@ use std::{
 };
 
 use sash_calculator::{
-    app::{CalcApp, Choice, Effect, MIN_WINDOW, MenuKind, Mode, Pad, RatesState},
+    app::{CalcApp, Choice, Control, Effect, MIN_WINDOW, MenuKind, Mode, Pad, RatesState},
     eval::{Angle, Func, Op},
     history::History,
     units::Kind,
@@ -25,6 +25,7 @@ use sash_ui::{
     Canvas, Input, Pointer, Rect, View,
     app::{App, Ctl, Event},
     input::Key,
+    window_bar::Place,
 };
 
 /// 2026-12-15 13:00 UTC, in UTC.
@@ -83,7 +84,7 @@ fn app_in(dir: &Path, calls: Arc<AtomicUsize>, online: bool) -> (CalcApp, Ctl) {
         .with_wall(NOW, 0);
     let mut ctl = Ctl::detached();
     app.start(&mut ctl);
-    app.set_size((377, 518));
+    app.set_size((377, 497));
     (app, ctl)
 }
 
@@ -237,7 +238,7 @@ fn goldens() {
     let dir = Scratch::new("goldens-sci");
     let (mut a, mut ctl) = app(&dir.0);
     a.set_mode(Mode::Scientific);
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     a.press(Pad::Func(Func::Sin));
     typed(&mut a, &mut ctl, "30");
     key(&mut a, &mut ctl, Key::Enter);
@@ -254,7 +255,7 @@ fn goldens() {
     let (mut a, mut ctl) = app(&dir.0);
     fill_history(&mut a);
     a.toggle_pane();
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     typed(&mut a, &mut ctl, "12+30");
     let (p, w, h) = render(&mut a, 1.0);
     golden("calculator-history-dark-x1", &p, w, h);
@@ -404,13 +405,37 @@ fn enter_presses_a_focused_control() {
     assert!(a.pane, "Enter pressed History");
     assert_eq!(a.expression(), "1 + 1", "not worked out");
     // The window grows for the pane (the runtime does it; detached here).
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     let seven = a.control("7").unwrap();
     a.ui.set_focus(Some(seven));
     key(&mut a, &mut ctl, Key::Enter);
     assert_eq!(a.result(), "2", "Enter on a key is =");
     key(&mut a, &mut ctl, Key::Space);
     assert_eq!(a.expression(), "7", "Space presses the focused key");
+}
+
+/// After a mouse click on a control Enter works the sum out; reached with Tab, Enter
+/// presses it.
+#[test]
+fn enter_after_a_click_is_equals() {
+    let dir = Scratch::new("enter-click");
+    let (mut a, mut ctl) = app(&dir.0);
+    typed(&mut a, &mut ctl, "1+1");
+    click(&mut a, &mut ctl, "History");
+    assert!(a.pane, "the click opened History");
+    a.set_size((610, 497));
+    key(&mut a, &mut ctl, Key::Enter);
+    assert!(a.pane, "Enter did not press History again");
+    assert_eq!(a.result(), "2");
+    for _ in 0..40 {
+        key(&mut a, &mut ctl, Key::Tab);
+        if a.ui.focused() == a.control("History") {
+            break;
+        }
+    }
+    assert_eq!(a.ui.focused(), a.control("History"), "Tab reached History");
+    key(&mut a, &mut ctl, Key::Enter);
+    assert!(!a.pane, "Enter pressed it");
 }
 
 /// Arrow keys move between the keys like a grid; Tab reaches every control.
@@ -461,7 +486,7 @@ fn history_is_kept_and_used() {
     let (mut a, mut ctl) = app(&dir.0);
     assert_eq!(a.history.entries.len(), 2, "kept across sessions");
     a.toggle_pane();
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     // The newest first; a click puts its exact result into the sum.
     click(&mut a, &mut ctl, "45 ÷ 7 = 6.428571429");
     typed(&mut a, &mut ctl, "*7=");
@@ -586,17 +611,17 @@ fn the_window_grows_with_its_mode() {
     let (mut a, mut ctl) = app(&dir.0);
     a.effects.clear();
     a.set_mode(Mode::Scientific);
-    assert_eq!(a.effects, [Effect::Resize((610, 518))]);
+    assert_eq!(a.effects, [Effect::Resize((610, 497))]);
     a.effects.clear();
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     a.toggle_pane();
-    assert_eq!(a.effects, [Effect::Resize((843, 518))]);
+    assert_eq!(a.effects, [Effect::Resize((843, 497))]);
     a.effects.clear();
     a.set_mode(Mode::Convert);
-    assert_eq!(a.effects, [Effect::Resize((377, 518))]);
+    assert_eq!(a.effects, [Effect::Resize((377, 497))]);
     // The mode menu: a click opens it, a row chooses.
-    a.set_size((377, 518));
-    click(&mut a, &mut ctl, "Mode: Convert");
+    a.set_size((377, 497));
+    click(&mut a, &mut ctl, "Mode");
     assert!(a.menu.is_some(), "the menu opened");
     let surface = a.menu.as_ref().unwrap().surface;
     let (w, h) = a.menu.as_mut().unwrap().ui.natural_size();
@@ -649,7 +674,7 @@ fn scientific_keys() {
     let dir = Scratch::new("sci");
     let (mut a, mut ctl) = app(&dir.0);
     a.set_mode(Mode::Scientific);
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     click(&mut a, &mut ctl, "Second functions");
     assert!(a.second);
     assert!(a.control("Inverse sine").is_some());
@@ -682,7 +707,7 @@ fn page_keys_scroll_history() {
     }
     a.rebuild();
     a.toggle_pane();
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     assert_eq!(a.history_top(), 0);
     key(&mut a, &mut ctl, Key::PageDown);
     key(&mut a, &mut ctl, Key::PageDown);
@@ -699,10 +724,10 @@ fn page_keys_scroll_history() {
     }
     assert!(a.control("1+1 = 0").is_some());
     // Too narrow for both (a tile): History alone, the keypad hidden.
-    a.set_size((377, 518));
+    a.set_size((377, 497));
     assert!(a.pane_alone());
     assert!(a.control("7").is_none() && a.control("History").is_some());
-    a.set_size((610, 518));
+    a.set_size((610, 497));
     assert!(!a.pane_alone() && a.control("7").is_some());
     // Closed, the keys do nothing.
     a.toggle_pane();
@@ -771,7 +796,7 @@ fn large_and_cramped_windows_draw() {
             if pane != a.pane {
                 a.toggle_pane();
             }
-            for size in [(1280, 1400), (377, 518)] {
+            for size in [(1280, 1400), (377, 497)] {
                 a.set_size(size);
                 let (p, w, h) = render(&mut a, 1.0);
                 if let Some(dir) = std::env::var_os("SASH_CALCULATOR_SIZES") {
@@ -785,6 +810,75 @@ fn large_and_cramped_windows_draw() {
             }
         }
     }
+}
+
+/// The bar as sash-wm gives it: its buttons at the left (none in a tile). The mode and
+/// History are the Calculator's there, the rest is sash-wm's to drag; the History pane
+/// goes up to the window's top beside it.
+#[test]
+fn the_things_in_the_bar() {
+    let _one = GOLDENS.lock().unwrap();
+    let dir = Scratch::new("bar");
+    let place = |buttons, focused| Place {
+        buttons: Some(buttons),
+        focused,
+    };
+    let (mut a, mut ctl) = app(&dir.0);
+    fill_history(&mut a);
+    a.set_bar(place(102, true));
+    let rect = |a: &CalcApp, name: &str| {
+        let n = a.control(name).unwrap_or_else(|| panic!("{name}"));
+        a.ui.tree().get(n).unwrap().rect()
+    };
+    let (mode, history) = (rect(&a, "Mode"), rect(&a, "History"));
+    assert_eq!(a.bar_items(), [mode, history]);
+    assert!((mode.x - (377 - mode.right())).abs() <= 1, "{mode:?}");
+    assert_eq!(history, Rect::new(344, 3, 28, 28));
+    let picture = |a: &mut CalcApp, name: &str, scale: f32| {
+        let (p, w, h) = render(a, scale);
+        golden(&format!("calculator-bar-{name}"), &p, w, h);
+    };
+    picture(&mut a, "dark-x1", 1.0);
+    picture(&mut a, "dark-x1.5", 1.5);
+    a.set_scale(1.0);
+    // With the pane the bar ends where the pane starts.
+    a.toggle_pane();
+    a.set_size((610, 497));
+    assert_eq!(rect(&a, "Mode").x, mode.x - 1, "centred beside the pane");
+    assert_eq!(rect(&a, "History").right(), 371);
+    assert!(
+        rect(&a, "Clear history").y < 34,
+        "the pane's head is beside it"
+    );
+    picture(&mut a, "history-dark-x1", 1.0);
+    a.set_bar(place(102, false));
+    a.set_value_for_tests("appearance", "light");
+    picture(&mut a, "history-behind-light-x1", 1.0);
+    a.set_value_for_tests("appearance", "dark");
+    // A tile has no buttons; too narrow for the pane beside it, the pane is alone.
+    a.set_bar(place(0, true));
+    a.set_size((377, 497));
+    assert!(a.pane_alone());
+    assert_eq!(rect(&a, "Clear history").y, 34 + 10);
+    picture(&mut a, "tile-dark-x1", 1.0);
+    a.toggle_pane();
+    // The narrowest window has room for both; a smaller tile has the modes and History
+    // behind the three dots.
+    a.set_bar(place(102, true));
+    a.set_mode(Mode::Scientific);
+    a.set_size((MIN_WINDOW.0 as i32, 497));
+    assert!(a.control("Mode").is_some() && a.control("History").is_some());
+    a.set_size((270, 497));
+    assert!(a.control("Mode").is_none() && a.control("History").is_none());
+    click(&mut a, &mut ctl, "Menu");
+    let menu = a.menu.as_ref().expect("the menu");
+    let what: Vec<Choice> = menu.rows.iter().map(|r| r.1.clone()).collect();
+    let mode = |m| Choice::Do(Control::Mode(m));
+    let modes = Mode::ALL.map(mode);
+    assert_eq!(what[..3], modes);
+    assert_eq!(what[3], Choice::Do(Control::History));
+    a.choose(what[0].clone(), MenuKind::Bar);
+    assert_eq!(a.mode, Mode::Basic);
 }
 
 /// Draws the window at `w` x `h` (scale 1).
@@ -831,7 +925,7 @@ fn every_mode_fits_any_window_size() {
         (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32),
         (240, 240),
         (377, 300),
-        (377, 518),
+        (377, 497),
         (640, 300),
         (2560, 400),
         (900, 360),
@@ -870,4 +964,27 @@ fn small_window_goldens() {
             h as u32,
         );
     }
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// Smooth scrolling (owner, 2026-12-26): the history.
+#[test]
+fn the_history_glides() {
+    let _one = GOLDENS.lock().unwrap();
+    let dir = Scratch::new("glide");
+    let make = || {
+        let (mut a, _) = app(&dir.0);
+        for i in 0..60u8 {
+            let ago = 60 * (60 - i64::from(i)) + if i < 40 { DAY } else { 0 };
+            a.history.add(NOW - ago, "1+1", f64::from(i));
+        }
+        a.rebuild();
+        a.toggle_pane();
+        a.set_size((610, 497));
+        let surface = a.surface().expect("open");
+        gliding::Window::new(a, surface, (610, 497))
+    };
+    gliding::glides_as_it_jumps("calculator", make, (500.0, 300.0), 2);
 }

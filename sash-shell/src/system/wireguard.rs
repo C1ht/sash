@@ -461,7 +461,7 @@ pub fn read(path: &Path) -> Result<WireGuard, Bad> {
     if meta.len() > MAX_BYTES {
         return Err(Bad::TooLarge);
     }
-    let file = std::fs::File::open(path).map_err(|_| Bad::Unreadable)?;
+    let file = sash_ui::plain::open_itself(path).map_err(|_| Bad::Unreadable)?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)

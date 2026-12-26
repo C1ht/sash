@@ -352,7 +352,7 @@ impl Shell {
     }
 
     /// Where an app's windows, and its place on the dock, can go.
-    fn move_to(&self, k: usize, item: &Item, windows: &[&Win]) -> Submenu {
+    pub(super) fn move_to(&self, k: usize, item: &Item, windows: &[&Win]) -> Submenu {
         let ids: Vec<String> = windows.iter().map(|w| w.identifier.clone()).collect();
         let mut workspaces = Vec::new();
         let mut displays = Vec::new();
@@ -403,7 +403,8 @@ impl Shell {
         vec![workspaces, displays, dock]
     }
 
-    /// The first installed terminal: one kept in the dock, else one used lately.
+    /// The terminal: one kept in the dock, else one used lately, else Sash's own, else the
+    /// first installed.
     fn terminal(&self) -> Option<usize> {
         let is = |i: &usize| {
             self.apps.entries.get(*i).is_some_and(|e| {
@@ -416,6 +417,7 @@ impl Shell {
                 let recent = self.recents.iter().filter_map(|r| self.apps.by_id(&r.id));
                 recent.into_iter().find(is)
             })
+            .or(self.apps.terminal)
             .or_else(|| (0..self.apps.entries.len()).find(is))
     }
 

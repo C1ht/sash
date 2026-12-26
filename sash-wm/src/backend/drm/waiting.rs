@@ -2,8 +2,10 @@
 
 //! Starting while another session is in front: the login screen, which stays until our
 //! first frame (handover.rs). Everything that needs no DRM master is done meanwhile (the
-//! GPU, the outputs, the shell and its wallpaper); the input devices, the test commits and
-//! the first frame come after the activation, in this order. What to do when, apart from the hardware:
+//! GPU, the outputs, the shell and its wallpaper); the test commits and the first frame come
+//! right after the activation, and the input devices, which hold everything up for a fifth
+//! of a second, once the login screen's picture has risen (startup.rs; owner, 2026-12-25: it
+//! stood still meanwhile). What to do when, apart from the hardware:
 //!
 //! - READY is said once, when the shell has drawn, at the latest READY_WAIT after the
 //!   event loop runs (sash-dm goes on by itself 3 s after the start);
@@ -11,6 +13,8 @@
 //!   (systemd sends the session's new state first, then resumes its devices), so the
 //!   display is taken once we are: asked every ASK, for at most MASTER_WAIT, else sash-wm
 //!   ends with an error;
+//! - no key does anything before the input devices are open, not even the VT switch: if the
+//!   display is not ours INPUT_WAIT after the activation, they are opened without it;
 //! - a pause meanwhile, or the display lost while it is being taken, and it waits again,
 //!   for as long as it takes, with no timer running.
 
@@ -22,6 +26,8 @@ use super::startup::Picture;
 pub const READY_WAIT: Duration = Duration::from_secs(1);
 /// How often DRM master is asked for once the session is active (PROPOSAL).
 pub const ASK: Duration = Duration::from_millis(4);
+/// How long the input devices wait for the display, in front (PROPOSAL).
+pub const INPUT_WAIT: Duration = Duration::from_millis(233);
 /// The longest it is asked for (PROPOSAL).
 pub const MASTER_WAIT: Duration = Duration::from_secs(3);
 
@@ -79,12 +85,12 @@ impl Turn {
         self.active_since = None;
     }
 
-    /// After every session event. In front, the input devices come first, before the
-    /// display is even asked for: the terminal's own keyboard is off, so until then no
-    /// key does anything. The login screen's picture stays that much longer.
-    pub fn input(&mut self) -> Input {
+    /// After every session event, and whenever the display was asked for. (Once it is
+    /// taken this is over: startup.rs has them opened.)
+    pub fn input(&mut self, now: Duration) -> Input {
+        let waited = self.active_since.is_some_and(|s| now >= s + INPUT_WAIT);
         let (now, step) = match (self.active_since.is_some(), self.input) {
-            (true, Devices::Closed) => (Devices::Open, Input::Open),
+            (true, Devices::Closed) if waited => (Devices::Open, Input::Open),
             (true, Devices::Suspended) => (Devices::Open, Input::Resume),
             (false, Devices::Open) => (Devices::Suspended, Input::Suspend),
             _ => return Input::Nothing,
@@ -140,21 +146,40 @@ mod tests {
     }
 
     #[test]
-    fn the_input_devices_follow_the_session_from_its_first_moment() {
+    fn the_input_devices_wait_for_the_display_but_not_for_long() {
         let mut turn = Turn::default();
-        assert_eq!(turn.input(), Input::Nothing, "not behind the login screen");
+        let nothing = Input::Nothing;
+        assert_eq!(
+            turn.input(at(9_000)),
+            nothing,
+            "not behind the login screen"
+        );
         turn.activated(at(0));
-        // Before the display is ours.
-        assert_eq!(turn.next(at(0), || false), Next::AskAgain);
-        assert_eq!(turn.input(), Input::Open);
-        assert_eq!(turn.input(), Input::Nothing, "once");
+        assert_eq!(turn.input(at(0)), nothing, "the display comes first");
+        // It does not come.
+        assert_eq!(turn.next(at(232), || false), Next::AskAgain);
+        assert_eq!(turn.input(at(232)), nothing);
+        assert_eq!(turn.input(at(233)), Input::Open);
+        assert_eq!(turn.input(at(234)), nothing, "once");
         for _ in 0..2 {
             turn.paused();
-            assert_eq!(turn.input(), Input::Suspend);
-            assert_eq!(turn.input(), Input::Nothing);
-            turn.activated(at(10));
-            assert_eq!(turn.input(), Input::Resume);
+            assert_eq!(turn.input(at(240)), Input::Suspend);
+            assert_eq!(turn.input(at(241)), nothing);
+            turn.activated(at(250));
+            assert_eq!(
+                turn.input(at(250)),
+                Input::Resume,
+                "at once: they are quick"
+            );
         }
+        // Away before they were open: the wait starts anew.
+        let mut turn = Turn::default();
+        turn.activated(at(0));
+        turn.paused();
+        assert_eq!(turn.input(at(500)), nothing);
+        turn.activated(at(600));
+        assert_eq!(turn.input(at(700)), nothing);
+        assert_eq!(turn.input(at(833)), Input::Open);
     }
 
     #[test]

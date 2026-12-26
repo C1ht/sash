@@ -52,6 +52,7 @@ impl Server {
             .insert_source(
                 Generic::new(requests, Interest::READ, Mode::Level),
                 |_, _, server: &mut Server| {
+                    let _timed = crate::stall::time(crate::stall::Part::Clients);
                     server.display.dispatch_clients(&mut server.state)?;
                     Ok(PostAction::Continue)
                 },

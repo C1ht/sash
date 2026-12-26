@@ -745,7 +745,7 @@ impl SettingsApp {
             .window
             .unwrap_or((0, WINDOW.1 as i32))
             .1;
-        let room = window - REST_HIGH;
+        let room = window - BAR - REST_HIGH;
         let high = (room - LIST_WANTS).clamp(LEAST_HIGH, HIGH);
         (high, room - high >= LIST_LEAST * LIST_ROW)
     }
@@ -777,14 +777,7 @@ impl SettingsApp {
     }
 
     fn map_header(&mut self, column: NodeId, w: i32) {
-        self.sub_header(column, Target::Sub(None), "Disk Map");
-        let Some(row) = self
-            .targets
-            .last()
-            .and_then(|(back, _)| self.ui.tree().get(*back)?.parent())
-        else {
-            return;
-        };
+        let row = self.sub_header(column, Target::Sub(None), "Disk Map");
         let map = &self.own.storage.map;
         if map.disk.is_none() {
             return;

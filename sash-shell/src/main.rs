@@ -50,7 +50,7 @@ fn read_places() -> sash_shell::shell::Places {
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     // A panic is written by its place only: a formatted message can quote client text
     // (a title, a file name), and stderr goes to the session's log.
     std::panic::set_hook(Box::new(|info| {
@@ -66,6 +66,13 @@ fn main() {
             .unwrap_or("(message left out)");
         eprintln!("sash-shell: panic in thread {name} at {file}:{line}: {message}");
     }));
+    // Started by the shell itself, to hold the apps' memory limit (system/reserve.rs).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == sash_shell::system::reserve::ARGUMENT)
+    {
+        return sash_shell::system::reserve::run(&sash_ui::scope::Systemd::system());
+    }
     // Screen readers (owner, 2026-12-20, "Accessibility"): exposed surfaces go on the
     // accessibility bus once a screen reader turns it on; only here, never in tests.
     sash_ui::a11y::enable();
@@ -192,6 +199,15 @@ fn main() {
                     }) as Box<dyn Fn()>
                 }),
         )
+        // "Keep the desktop smooth" (owner, 2026-12-23): the user's systemd, only here,
+        // never in tests, and only when sash-wm runs the session (nested, the apps' groups
+        // are another desktop's).
+        .with_reserve(
+            std::env::var_os("SASH_OWN_SESSION")
+                .is_some_and(|v| v == "1")
+                .then(sash_ui::scope::Systemd::system)
+                .and_then(sash_shell::system::reserve::Reserve::system),
+        )
         // Screenshots go to the user's Pictures, Screenshots (only here: tests pass
         // their own folder or none).
         .with_screenshots(sash_shell::screenshot::user_folder())
@@ -240,6 +256,7 @@ fn main() {
         eprintln!("sash-shell: {err}");
         std::process::exit(1);
     }
+    std::process::ExitCode::SUCCESS
 }
 
 /// Where Calendar keeps the user's calendars, for the clock panel (read only).

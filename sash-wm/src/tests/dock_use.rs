@@ -15,7 +15,10 @@ use sash_shell::{
 };
 use sash_ui::app::Runtime;
 use smithay::{
-    backend::input::{Axis, ButtonState},
+    backend::{
+        input::{Axis, ButtonState},
+        renderer::utils::with_renderer_surface_state,
+    },
     desktop::PopupManager,
     input::pointer::AxisFrame,
 };
@@ -59,12 +62,14 @@ fn focused(server: &Remote) -> Option<u64> {
 
 /// The layer surface with the keyboard.
 fn keyboard_layer(server: &Remote) -> Option<String> {
-    ask(server, |h| {
-        let state = &h.server.state;
-        let focus = state.seat.get_keyboard()?.current_focus()?;
-        let i = state.layers.by_surface(&focus)?;
-        Some(state.layers.entries[i].namespace.clone())
-    })
+    ask(server, layer_with_keys)
+}
+
+fn layer_with_keys(h: &mut Harness) -> Option<String> {
+    let state = &h.server.state;
+    let focus = state.seat.get_keyboard()?.current_focus()?;
+    let i = state.layers.by_surface(&focus)?;
+    Some(state.layers.entries[i].namespace.clone())
 }
 
 fn apps(exec: &str) -> Apps {
@@ -145,6 +150,13 @@ fn until<R: std::fmt::Debug + Send + 'static>(
     }
 }
 
+/// Waits until the layer surface with the keyboard is `want` (None: a window has it). The
+/// shell takes the dock as having it when it asks; a key goes there only from here on.
+fn keyboard_on(rt: &mut Runtime<Shell>, server: &Remote, want: Option<&'static str>) {
+    let pass = |got: &Option<String>| got.as_deref() == want;
+    until(rt, server, "the keyboard", layer_with_keys, pass);
+}
+
 fn layout_focus(h: &mut Harness) -> Option<u64> {
     h.server.state.windows.focused().map(|w| w.0)
 }
@@ -164,6 +176,7 @@ fn the_keyboard_goes_from_a_dock_menu_straight_to_a_window() {
         pump(&mut rt, "the dock's keyboard", |rt| {
             rt.app().dock_with_keys().is_some()
         });
+        keyboard_on(&mut rt, &server, Some("dock"));
         settle(&mut rt);
         tap(&server, MENU);
         menu_rows(&mut rt);
@@ -198,9 +211,8 @@ fn mod_t_gives_the_dock_the_keyboard_and_escape_gives_it_back() {
             pump(rt, "the dock's keyboard", |rt| {
                 rt.app().dock_with_keys().is_some() == on
             });
+            keyboard_on(rt, &server, on.then_some("dock"));
             settle(rt);
-            let want = on.then(|| "dock".to_owned());
-            assert_eq!(keyboard_layer(&server), want);
         };
         assert_eq!(keyboard_layer(&server), None);
         press(&mut rt, true);
@@ -721,6 +733,12 @@ fn places(h: &mut Harness) -> (Rect, Vec<(String, Rect)>) {
             let smithay::desktop::PopupKind::Xdg(xdg) = popup else {
                 continue;
             };
+            // Until its first picture it is not shown, nor placed.
+            if !with_renderer_surface_state(xdg.wl_surface(), |s| s.buffer().is_some())
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let size = xdg.with_pending_state(|s| s.geometry.size);
             let rect = Rect::new(e.rect.x + at.x, e.rect.y + at.y, size.w, size.h);
             open.push(("menu".to_owned(), rect));
@@ -811,23 +829,32 @@ fn one_panel_or_menu_at_a_time_8_from_the_dock_on_every_side() {
             let to_the_dock = |rt: &mut Runtime<Shell>| {
                 server.on_server(|h| h.chord(&[ALT, T]));
                 until(rt, &server, "closed", places, |(_, open)| open.is_empty());
+                keyboard_on(rt, &server, Some("dock"));
                 settle(rt);
                 assert!(rt.app().dock_with_keys().is_some(), "{side}");
-                assert_eq!(keyboard_layer(&server).as_deref(), Some("dock"), "{side}");
                 server.on_server(|h| h.chord(&[ALT, T]));
                 pump(rt, "given back", |rt| rt.app().dock_with_keys().is_none());
+                keyboard_on(rt, &server, None);
                 settle(rt);
-                assert_eq!(keyboard_layer(&server), None, "{side}");
             };
             // Quick settings, then the clock panel in its place, lit in turn.
             go(&mut rt, &dock::Spot::Status, BTN_LEFT);
-            gap(only(&mut rt, &server, "popover"));
+            let quick = only(&mut rt, &server, "popover");
+            gap(quick);
             assert!(shows_open(&rt, &dock::Spot::Status), "{side}");
             assert!(!shows_open(&rt, &dock::Spot::Clock));
             go(&mut rt, &dock::Spot::Clock, BTN_LEFT);
             pump(&mut rt, "the clock panel", |rt| {
                 shows_open(rt, &dock::Spot::Clock)
             });
+            // Both are "popover": sash-wm may still show the first one.
+            until(
+                &mut rt,
+                &server,
+                "the clock panel",
+                places,
+                |(_, open)| matches!(&open[..], [(_, r)] if *r != quick.1),
+            );
             gap(only(&mut rt, &server, "popover"));
             assert!(!shows_open(&rt, &dock::Spot::Status), "{side}");
             // The same thing again closes it.
@@ -864,6 +891,7 @@ fn one_panel_or_menu_at_a_time_8_from_the_dock_on_every_side() {
             pump(&mut rt, "the dock's keys", |rt| {
                 rt.app().dock_with_keys().is_some()
             });
+            keyboard_on(&mut rt, &server, Some("dock"));
             tap(&server, MENU);
             only(&mut rt, &server, "menu");
             to_the_dock(&mut rt);

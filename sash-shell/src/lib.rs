@@ -30,6 +30,8 @@ pub mod notifications;
 pub mod osd;
 pub mod pam;
 pub mod pins;
+#[cfg(test)]
+mod pipes;
 pub mod polkit;
 pub mod popover;
 pub mod portal;

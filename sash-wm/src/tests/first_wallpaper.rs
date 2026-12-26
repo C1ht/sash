@@ -8,14 +8,18 @@
 use std::{
     cell::Cell,
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::Path,
     rc::Rc,
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
     time::{Duration, Instant},
 };
 
 use sash_shell::{
     apps::Apps,
-    shell::{FIRST_WALLPAPER_TIMER, Shell},
+    shell::{FIRST_WALLPAPER_TIMER, LoadWallpaper, Shell},
 };
 use sash_ui::app::Runtime;
 
@@ -73,6 +77,7 @@ fn shell() -> Shell {
 fn with_shell(
     mut harness: Harness,
     wallpaper: String,
+    load: Option<LoadWallpaper>,
     login: bool,
     f: impl FnOnce(Runtime<Shell>, Remote) + Send + 'static,
 ) {
@@ -83,6 +88,9 @@ fn with_shell(
     let stream = state.privileged_connection_for_tests();
     harness.run_with_remote(move |server| {
         let mut shell = shell();
+        if let Some(load) = load {
+            shell = shell.with_wallpaper_loader(load);
+        }
         if login {
             shell = shell.with_login(Box::new(|| {}));
         }
@@ -110,76 +118,92 @@ fn write(dir: &Scratch, name: &str, bytes: &[u8]) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A picture that is not there yet: reading the pipe waits until the test writes it.
-fn pipe(dir: &Scratch) -> (PathBuf, String) {
-    let path = dir.file("slow.png");
-    nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
-    let text = path.to_string_lossy().into_owned();
-    (path, text)
+/// A picture whose loading waits until the test drops the sender.
+fn slow(dir: &Scratch) -> (Sender<()>, LoadWallpaper, String) {
+    let (go, wait) = channel();
+    let wait = Mutex::new(wait);
+    let load = move |path: &Path, size| {
+        let _ = wait.lock().unwrap().recv();
+        sash_ui::wallpaper::load(path, size)
+    };
+    let path = write(dir, "slow.png", &png((4, 2), 0x40));
+    (go, Arc::new(load), path)
 }
 
 #[test]
 fn at_login_the_first_wallpaper_is_the_chosen_picture() {
     let dir = Scratch::new();
-    let (fifo, path) = pipe(&dir);
-    with_shell(Harness::new(), path, true, move |mut rt, server| {
-        assert!(
-            rt.app().wallpaper_decoding(),
-            "started while connecting, before any surface has a size"
-        );
-        pump(&mut rt, "the dock", |rt| rt.size(1).is_some());
-        assert!(rt.app().wallpaper_waiting());
-        std::fs::write(&fifo, png((4, 2), 0x40)).unwrap();
-        pump(&mut rt, "the wallpaper", |rt| {
-            let shown = !shown_on(&server).is_empty();
+    let (go, load, path) = slow(&dir);
+    with_shell(
+        Harness::new(),
+        path,
+        Some(load),
+        true,
+        move |mut rt, server| {
             assert!(
-                !shown || rt.app().wallpaper_loaded(),
-                "never without the picture"
+                rt.app().wallpaper_decoding(),
+                "started while connecting, before any surface has a size"
             );
-            shown
-        });
-        assert_eq!(first_pixel(&mut rt, WALLPAPER), [0x40, 0x40, 0x40, 255]);
-        assert_eq!(
-            rt.timers_pending(FIRST_WALLPAPER_TIMER),
-            1,
-            "before the bound"
-        );
-        assert_eq!(
-            ask(&server, |h| h.server.state.shell_picture()),
-            Picture::Drawn,
-            "the first frame may go"
-        );
-    });
+            pump(&mut rt, "the dock", |rt| rt.size(1).is_some());
+            assert!(rt.app().wallpaper_waiting());
+            drop(go);
+            pump(&mut rt, "the wallpaper", |rt| {
+                let shown = !shown_on(&server).is_empty();
+                assert!(
+                    !shown || rt.app().wallpaper_loaded(),
+                    "never without the picture"
+                );
+                shown
+            });
+            assert_eq!(first_pixel(&mut rt, WALLPAPER), [0x40, 0x40, 0x40, 255]);
+            assert_eq!(
+                rt.timers_pending(FIRST_WALLPAPER_TIMER),
+                1,
+                "before the bound"
+            );
+            assert_eq!(
+                ask(&server, |h| h.server.state.shell_picture()),
+                Picture::Drawn,
+                "the first frame may go"
+            );
+        },
+    );
 }
 
-/// A picture that takes too long (a pipe nothing is written to yet): the stand-in after
+/// A picture that takes too long: the stand-in after
 /// the bound, and the picture when it comes.
 #[test]
 fn the_wait_is_bounded() {
     let dir = Scratch::new();
-    let (fifo, path) = pipe(&dir);
-    with_shell(Harness::new(), path, true, move |mut rt, server| {
-        let start = Instant::now();
-        pump(&mut rt, "the dock", |rt| rt.size(1).is_some());
-        assert!(rt.app().wallpaper_waiting());
-        assert_eq!(
-            ask(&server, |h| h.server.state.shell_picture()),
-            Picture::Nothing
-        );
-        pump(&mut rt, "the stand-in", |_| !shown_on(&server).is_empty());
-        assert!(start.elapsed() >= Duration::from_millis(300));
-        assert_eq!(rt.timers_pending(FIRST_WALLPAPER_TIMER), 0);
-        assert!(rt.app().wallpaper_decoding() && !rt.app().wallpaper_loaded());
-        std::fs::write(&fifo, png((4, 2), 0x40)).unwrap();
-        pump(&mut rt, "the picture", |rt| rt.app().wallpaper_loaded());
-    });
+    let (go, load, path) = slow(&dir);
+    with_shell(
+        Harness::new(),
+        path,
+        Some(load),
+        true,
+        move |mut rt, server| {
+            let start = Instant::now();
+            pump(&mut rt, "the dock", |rt| rt.size(1).is_some());
+            assert!(rt.app().wallpaper_waiting());
+            assert_eq!(
+                ask(&server, |h| h.server.state.shell_picture()),
+                Picture::Nothing
+            );
+            pump(&mut rt, "the stand-in", |_| !shown_on(&server).is_empty());
+            assert!(start.elapsed() >= Duration::from_millis(300));
+            assert_eq!(rt.timers_pending(FIRST_WALLPAPER_TIMER), 0);
+            assert!(rt.app().wallpaper_decoding() && !rt.app().wallpaper_loaded());
+            drop(go);
+            pump(&mut rt, "the picture", |rt| rt.app().wallpaper_loaded());
+        },
+    );
 }
 
 #[test]
 fn a_broken_picture_ends_the_wait_at_once() {
     let dir = Scratch::new();
     let path = write(&dir, "broken.png", b"not a picture");
-    with_shell(Harness::new(), path, true, |mut rt, server| {
+    with_shell(Harness::new(), path, None, true, |mut rt, server| {
         pump(&mut rt, "the stand-in", |_| !shown_on(&server).is_empty());
         assert_eq!(
             rt.timers_pending(FIRST_WALLPAPER_TIMER),
@@ -194,19 +218,25 @@ fn a_broken_picture_ends_the_wait_at_once() {
 /// is made at once. The picture is still decoded from the first moment.
 #[test]
 fn nothing_waits_without_a_picture_or_after_a_restart() {
-    with_shell(Harness::new(), String::new(), true, |rt, _| {
+    with_shell(Harness::new(), String::new(), None, true, |rt, _| {
         assert!(!rt.app().wallpaper_waiting());
         assert_eq!(rt.timers_pending(FIRST_WALLPAPER_TIMER), 0);
     });
     let dir = Scratch::new();
-    let (fifo, path) = pipe(&dir);
-    with_shell(Harness::new(), path, false, move |mut rt, server| {
-        assert!(!rt.app().wallpaper_waiting() && rt.app().wallpaper_decoding());
-        pump(&mut rt, "the stand-in", |_| !shown_on(&server).is_empty());
-        assert!(rt.app().wallpaper_decoding());
-        std::fs::write(&fifo, png((4, 2), 0x40)).unwrap();
-        pump(&mut rt, "the picture", |rt| rt.app().wallpaper_loaded());
-    });
+    let (go, load, path) = slow(&dir);
+    with_shell(
+        Harness::new(),
+        path,
+        Some(load),
+        false,
+        move |mut rt, server| {
+            assert!(!rt.app().wallpaper_waiting() && rt.app().wallpaper_decoding());
+            pump(&mut rt, "the stand-in", |_| !shown_on(&server).is_empty());
+            assert!(rt.app().wallpaper_decoding());
+            drop(go);
+            pump(&mut rt, "the picture", |rt| rt.app().wallpaper_loaded());
+        },
+    );
 }
 
 /// Every monitor's wallpaper waits, and the picture is decoded for the main one's size
@@ -218,7 +248,7 @@ fn every_monitors_wallpaper_waits() {
     let mut harness = Harness::new_with_outputs(&[("A", (800, 600), 1.0), ("B", (1200, 900), 1.5)]);
     let windows = &mut harness.server.state.windows;
     assert!(windows.set_primary_name(Some("B".into())));
-    with_shell(harness, path, true, |mut rt, server| {
+    with_shell(harness, path, None, true, |mut rt, server| {
         pump(&mut rt, "the wallpapers", |rt| {
             let shown = shown_on(&server);
             assert!(shown.is_empty() || rt.app().wallpaper_loaded());

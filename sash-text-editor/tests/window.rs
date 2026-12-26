@@ -121,7 +121,7 @@ fn focused() -> WindowLook {
         maximized: false,
         fullscreen: false,
         focused: true,
-        own_bar: false,
+        bar_buttons: None,
     }
 }
 
@@ -181,6 +181,7 @@ fn markdown_goldens() {
                 d.set_caret(sash_text_editor::buffer::Pos::new(2, 10), false);
                 d.set_caret(sash_text_editor::buffer::Pos::new(2, 18), true);
             });
+            app.look_for_tests(1, bar(Some(102), true));
             let (w, h, px) = app.render_for_tests(1);
             let theme = if light { "light" } else { "dark" };
             golden(&format!("editor-markdown-{theme}-{tag}"), &px, w, h);
@@ -215,6 +216,7 @@ fn the_unsaved_question_golden() {
     });
     app.ask_unsaved_for_tests(1);
     assert!(app.asking_for_tests(1));
+    app.look_for_tests(1, bar(Some(102), true));
     let (w, h, px) = app.render_for_tests(1);
     golden("editor-unsaved-dark-x1", &px, w, h);
 }
@@ -432,63 +434,144 @@ fn the_wheel_goes_where_the_pointer_is() {
     assert_eq!(app.scroll_for_tests(1), (0.0, 69.0));
 }
 
-/// Many tabs: names are cut, then the row scrolls (the wheel over it, its arrows) and
-/// Ctrl+Tab brings the next tab into view, as a browser's tab strip.
+/// Tabs that do not fit are in the menu, first; Ctrl+Tab brings the next one into the bar.
 #[test]
-fn many_tabs_scroll_like_a_browser() {
-    use sash_ui::input::{Key, Pointer};
+fn many_tabs_are_in_the_bar_and_the_menu() {
+    use sash_ui::input::Key;
     let scratch = Scratch::new("many");
-    let mut app = window(
-        &scratch,
-        "a-long-file-name-for-the-first-tab.md",
-        "x\n",
-        1.0,
-        false,
-    );
+    let mut app = window(&scratch, "the-first-of-many.md", "x\n", 1.0, false);
     for k in 0..12 {
         app.tab_for_tests(1, None, &format!("tab {k}\n"));
     }
     assert_eq!(app.tabs_for_tests(1).len(), 13);
+    app.look_for_tests(1, bar(Some(102), true));
     let (w, h, px) = app.render_for_tests(1);
     golden("editor-many-tabs-dark-x1", &px, w, h);
     assert_eq!(app.issues_for_tests(1), 0);
-    // The last tab is shown and drawn; the first is scrolled away.
+    // The last tab is shown and in the bar; the first is in the menu.
     assert!(app.tab_rect_for_tests(1, 12).is_some());
     assert!(app.tab_rect_for_tests(1, 0).is_none());
-    // Ctrl+Tab goes round to the first and brings it into view.
-    app.ctrl_key_for_tests(1, Key::Tab, false);
-    app.render_for_tests(1);
-    assert!(app.tabs_for_tests(1)[0].2);
-    assert!(app.tab_rect_for_tests(1, 0).is_some());
+    press(&mut app, "Menu");
+    assert!(app.tab_rect_for_tests(1, 0).is_some(), "in the menu");
+    let (w, h, px) = app.render_for_tests(1);
+    golden("editor-many-tabs-menu-dark-x1", &px, w, h);
+    check_reach(app.ui_for_tests(1), "the menu");
+    let first = app.tab_rect_for_tests(1, 0).unwrap();
+    click(&mut app, first);
+    assert!(app.tabs_for_tests(1)[0].2, "shown from the menu");
+    assert!(app.text_focused_for_tests(1));
+    assert!(app.tab_rect_for_tests(1, 0).unwrap().1 < 34, "in the bar");
     assert!(app.tab_rect_for_tests(1, 12).is_none());
-    // The wheel over the tabs moves them a tab a notch; the text does not scroll.
-    let (x0, _, _, _) = app.tab_rect_for_tests(1, 1).unwrap();
-    for _ in 0..3 {
-        app.wheel_for_tests(1, 400.0, 23.0, 55.0);
+    // Ctrl+Tab goes back round to the last and brings it into the bar.
+    app.ctrl_key_for_tests(1, Key::Tab, true);
+    assert!(app.tab_rect_for_tests(1, 12).unwrap().1 < 34);
+    // The wheel over the bar moves the tabs, one a notch, and not the text under it; the
+    // shown tab stays shown.
+    for _ in 0..13 {
+        app.wheel_for_tests(1, 400.0, 17.0, -55.0);
     }
-    app.render_for_tests(1);
+    assert!(app.tab_rect_for_tests(1, 0).is_some());
+    app.wheel_for_tests(1, 400.0, 17.0, 55.0);
     assert!(app.tab_rect_for_tests(1, 0).is_none());
-    assert!(app.tab_rect_for_tests(1, 2).is_none());
-    let (x3, _, _, _) = app.tab_rect_for_tests(1, 3).unwrap();
-    assert!(x3 <= x0 + 1, "tab 4 where tab 2 was: {x3} {x0}");
+    assert!(app.tab_rect_for_tests(1, 1).is_some());
+    assert!(app.tabs_for_tests(1)[12].2);
     assert_eq!(app.scroll_for_tests(1), (0.0, 0.0));
-    // The shown tab stays shown while the row scrolls.
-    assert!(app.tabs_for_tests(1)[0].2);
-    // The arrow at the start moves back a tab.
-    let p = |x: f64, y: f64| {
-        (
-            Pointer::Motion { x, y },
-            Pointer::Press { x, y },
-            Pointer::Release { x, y },
-        )
-    };
-    // The arrow is first in the row (the window buttons are on Sash's bar).
-    let (m, pr, rl) = p(23.0, 23.0);
-    for e in [m, pr, rl] {
-        app.pointer_for_tests(1, e);
+}
+
+fn click(app: &mut EditorApp, (x, y, w, h): (i32, i32, i32, i32)) {
+    use sash_ui::input::Pointer;
+    let (x, y) = (f64::from(x + w / 2), f64::from(y + h / 2));
+    app.pointer_for_tests(1, Pointer::Motion { x, y });
+    app.pointer_for_tests(1, Pointer::Press { x, y });
+    app.pointer_for_tests(1, Pointer::Release { x, y });
+}
+
+/// The bar as sash-wm gives it: its buttons at the left, or none in a tile.
+fn bar(buttons: Option<i32>, focused: bool) -> WindowLook {
+    WindowLook {
+        bar_buttons: buttons,
+        focused,
+        ..Default::default()
     }
-    app.render_for_tests(1);
-    assert!(app.tab_rect_for_tests(1, 2).is_some(), "back a tab");
+}
+
+/// The tabs, New tab, Find, the sidebar's toggle and the menu are the editor's in the bar;
+/// the rest is sash-wm's to drag. While the menu is open the whole bar is the editor's, and
+/// a press beside it only closes it.
+#[test]
+fn the_things_in_the_bar() {
+    let scratch = Scratch::new("bar");
+    for (scale, light, name) in [
+        (1.0, false, "dark-x1"),
+        (1.5, false, "dark-x1_5"),
+        (1.0, true, "light-x1"),
+    ] {
+        let mut app = design_window(&scratch, scale, light);
+        app.with_doc_for_tests(1, |d| d.type_text("x"));
+        app.look_for_tests(1, bar(Some(102), true));
+        let (w, h, px) = app.render_for_tests(1);
+        golden(&format!("editor-bar-{name}"), &px, w, h);
+    }
+    let mut app = design_window(&scratch, 1.0, false);
+    app.look_for_tests(1, bar(Some(102), true));
+    app.with_doc_for_tests(1, |d| d.type_text("x"));
+    let items = app.bar_items_for_tests(1).to_vec();
+    let mut end = 113;
+    let mut free = 0;
+    for r in items.iter().filter(|r| r.w != 22) {
+        assert_eq!((r.y, r.h), (3, 28));
+        free = free.max(r.x - end);
+        end = end.max(r.right());
+    }
+    assert!(items[0].x == 113 && free >= 55, "{items:?}");
+    assert_eq!(end, SIZE.0 - 5);
+    press(&mut app, "Menu");
+    let whole = sash_ui::Rect::new(0, 0, SIZE.0, 34);
+    assert_eq!(app.bar_items_for_tests(1), [whole]);
+    let (w, h, px) = app.render_for_tests(1);
+    golden("editor-bar-menu-dark-x1", &px, w, h);
+    let text = app.text_for_tests(1);
+    click(&mut app, (400, 400, 10, 10));
+    assert_eq!(app.bar_items_for_tests(1), items);
+    assert!(app.text_focused_for_tests(1) && app.text_for_tests(1) == text);
+    // Behind another window, and in a tile.
+    app.look_for_tests(1, bar(Some(102), false));
+    let (w, h, px) = app.render_for_tests(1);
+    golden("editor-bar-behind-dark-x1", &px, w, h);
+    app.look_for_tests(1, bar(Some(0), true));
+    assert_eq!(app.bar_items_for_tests(1)[0].x, 5);
+}
+
+/// Each way of closing in the window asks about text that is not saved: a tab's cross,
+/// Ctrl+W, and Close tab and Close window in the menu. (The window's own closing, from the
+/// bar, its menu or a key, is one event: `close_window_for_tests`, and the test in sash-wm.)
+#[test]
+fn every_way_of_closing_asks() {
+    let scratch = Scratch::new("ways");
+    let mut app = design_window(&scratch, 1.0, false);
+    app.look_for_tests(1, bar(Some(102), true));
+    app.with_doc_for_tests(1, |d| d.type_text("x"));
+    let asked = |app: &mut EditorApp, how: &str| {
+        assert!(app.asking_for_tests(1), "{how}");
+        app.answer_for_tests(1, "Cancel");
+        assert_eq!(app.tabs_for_tests(1).len(), 3, "{how}");
+        assert!(app.modified_for_tests(1), "{how}");
+    };
+    let cross = app.tab_close_rect_for_tests(1, 0).expect("the cross");
+    click(&mut app, cross);
+    asked(&mut app, "the tab's cross");
+    app.input_for_tests(1, sash_ui::Input::Shortcut('w'));
+    asked(&mut app, "Ctrl+W");
+    for row in ["Close tab", "Close window"] {
+        press(&mut app, "Menu");
+        press(&mut app, row);
+        asked(&mut app, row);
+    }
+    // From another tab too: the one that is not saved is shown for the question.
+    app.show_tab_for_tests(1, 1);
+    app.close_window_for_tests(1);
+    assert!(app.tabs_for_tests(1)[0].2);
+    asked(&mut app, "the window");
 }
 
 /// The pointer over a tab shows a close button in it; a press closes that tab and the
@@ -499,7 +582,11 @@ fn a_hovered_tab_shows_its_close_button() {
     let scratch = Scratch::new("hover");
     let mut app = design_window(&scratch, 1.0, false);
     app.render_for_tests(1);
-    assert_eq!(app.tab_close_rect_for_tests(1), None);
+    assert!(
+        app.tab_close_rect_for_tests(1, 0).is_some(),
+        "the shown tab's"
+    );
+    assert_eq!(app.tab_close_rect_for_tests(1, 1), None);
     let before = app.tab_rect_for_tests(1, 1).unwrap();
     let (x, y, w, h) = before;
     app.pointer_for_tests(
@@ -516,7 +603,7 @@ fn a_hovered_tab_shows_its_close_button() {
         Some(before),
         "the tab keeps its place"
     );
-    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1).expect("a close button");
+    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1, 1).expect("a close button");
     assert!(cx > x && cx + cw <= x + w, "inside the tab");
     // On the button, then a press: sash.toml closes, shell.md stays shown.
     let (bx, by) = (f64::from(cx + cw / 2), f64::from(cy + ch / 2));
@@ -531,7 +618,7 @@ fn a_hovered_tab_shows_its_close_button() {
     // Away from the tabs: no button.
     app.pointer_for_tests(1, Pointer::Motion { x: 600.0, y: 300.0 });
     app.render_for_tests(1);
-    assert_eq!(app.tab_close_rect_for_tests(1), None);
+    assert_eq!(app.tab_close_rect_for_tests(1, 1), None);
     // A tab with changes asks first, shown for the question.
     app.show_tab_for_tests(1, 1);
     app.with_doc_for_tests(1, |d| d.type_text("x"));
@@ -546,7 +633,7 @@ fn a_hovered_tab_shows_its_close_button() {
         },
     );
     app.render_for_tests(1);
-    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1).unwrap();
+    let (cx, cy, cw, ch) = app.tab_close_rect_for_tests(1, 1).unwrap();
     let (bx, by) = (f64::from(cx + cw / 2), f64::from(cy + ch / 2));
     app.pointer_for_tests(1, Pointer::Motion { x: bx, y: by });
     app.render_for_tests(1);
@@ -717,6 +804,7 @@ fn the_window_fits_any_size() {
         app.show_tab_for_tests(1, 0);
         app.sidebar_for_tests(1, true);
         if (w, h) == (640, 400) || (w, h) == (900, 300) {
+            app.look_for_tests(1, bar(Some(102), true));
             let (pw, ph, p) = app.render_for_tests(1);
             golden(&format!("editor-small-{w}x{h}-dark-x1"), &p, pw, ph);
         }
@@ -904,4 +992,81 @@ fn the_minimum_size_with_the_sidebar_collapsed() {
     app.input_for_tests(1, sash_ui::Input::Shortcut('o'));
     assert!(app.asking_for_tests(1));
     check_reach(app.ui_for_tests(1), "open");
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+fn long_file(scratch: &Scratch, size: (i32, i32), scale: f32) -> gliding::Window<EditorApp> {
+    let text: String = (0..20_000)
+        .map(|i| {
+            format!(
+                "    let line_{i} = \"text {}\".len() + {i}; // a note\n",
+                i % 97
+            )
+        })
+        .collect();
+    let path = scratch.0.join("long.rs");
+    std::fs::write(&path, &text).unwrap();
+    let mut app = EditorApp::new(Vec::new(), Some(scratch.0.clone()));
+    app.window_for_tests(gliding::SURFACE, Some(path), &text, size, scale);
+    app.look_for_tests(gliding::SURFACE, focused());
+    let mut w = gliding::Window::new(app, gliding::SURFACE, size);
+    let px = |v: i32| (v as f32 * scale).round() as u32;
+    (w.size, w.scale) = ((px(size.0), px(size.1)), scale);
+    w
+}
+
+/// Smooth scrolling (owner, 2026-12-26): the text, with lines cut at both edges on the
+/// way.
+#[test]
+fn the_text_glides() {
+    let scratch = Scratch::new("glide");
+    for scale in [1.0, 1.5, 2.0] {
+        gliding::glides_as_it_jumps(
+            &format!("editor-{scale}"),
+            || long_file(&scratch, SIZE, scale),
+            (500.0, 300.0),
+            4,
+        );
+    }
+}
+
+/// A click while the text glides puts the cursor in the line drawn under the pointer.
+#[test]
+fn a_click_while_the_text_glides_hits_what_is_seen() {
+    let scratch = Scratch::new("glide-click");
+    let _on = gliding::Smooth::on();
+    let mut w = long_file(&scratch, SIZE, 1.0);
+    w.point((500.0, 300.0));
+    for _ in 0..20 {
+        w.wheel(55.0);
+    }
+    w.frame(gliding::ms(12));
+    let target = w.app.scroll_for_tests(gliding::SURFACE).1;
+    w.input(sash_ui::Input::Pointer(sash_ui::Pointer::Press {
+        x: 500.0,
+        y: 300.0,
+    }));
+    w.input(sash_ui::Input::Pointer(sash_ui::Pointer::Release {
+        x: 500.0,
+        y: 300.0,
+    }));
+    let stopped = w.app.scroll_for_tests(gliding::SURFACE).1;
+    assert!(
+        stopped < target,
+        "it stopped where it was: {stopped} {target}"
+    );
+    assert!(!w.moving());
+}
+
+/// Measurement only (--release --ignored --nocapture).
+#[test]
+#[ignore = "a measurement"]
+fn glide_speed() {
+    let scratch = Scratch::new("glide-speed");
+    for size in gliding::SIZES {
+        let mut w = long_file(&scratch, size, 1.0);
+        gliding::measure("Text Editor", &mut w, (500.0, 300.0));
+    }
 }

@@ -18,9 +18,11 @@ use sash_calendar::{
     store::Draft,
 };
 use sash_theme::CalendarColor;
-use sash_ui::{Canvas, Input, Key, Modifiers, NodeId, Pointer, Rect, Text, icon::IconLoader};
+use sash_ui::{
+    Canvas, Input, Key, Modifiers, NodeId, Pointer, Rect, Text, icon::IconLoader, window_bar::Place,
+};
 
-const SIZE: (i32, i32) = (1500, 1000);
+const SIZE: (i32, i32) = (1500, 978);
 
 fn day(month: u32, day: u32) -> Date {
     Date::new(2026, month, day).unwrap()
@@ -306,6 +308,18 @@ fn click(a: &mut CalendarApp, name: &str) {
     up(a, x, y);
 }
 
+/// A row of the menu behind the three dots.
+fn from_menu(a: &mut CalendarApp, name: &str) {
+    click(a, "Menu");
+    click(a, name);
+}
+
+/// The bar as sash-wm gives it: its buttons at the left, or none in a tile.
+fn bar(a: &mut CalendarApp, buttons: Option<i32>, focused: bool) {
+    a.set_bar(Place { buttons, focused });
+    a.ui.set_focus(None);
+}
+
 fn focus(a: &mut CalendarApp, name: &str) {
     let n = node(a, name);
     a.ui.set_focus(Some(n));
@@ -327,7 +341,9 @@ fn goldens_of_the_pages() {
     for theme in ["dark", "light"] {
         let mut a = week();
         a.set_value_for_tests("appearance", theme);
+        bar(&mut a, Some(102), true);
         golden(&mut a, SIZE, &format!("week-{theme}"));
+        a.set_bar(Place::default());
         for (view, name) in [
             (View::Day, "day"),
             (View::Month, "month"),
@@ -338,7 +354,7 @@ fn goldens_of_the_pages() {
             a.show(view, day(11, 7));
             golden(&mut a, SIZE, &format!("{name}-{theme}"));
         }
-        focus(&mut a, "Search");
+        click(&mut a, "Search");
         type_text(&mut a, "gym");
         a.ui.set_focus(None);
         golden(&mut a, SIZE, &format!("search-{theme}"));
@@ -403,6 +419,10 @@ fn goldens_of_the_cards() {
     let mut a = week();
     focus(&mut a, "Gym, Tuesday 3 November, 17:00 to 18:00, Personal");
     key(&mut a, Key::Delete);
+    a.set_bar(Place {
+        buttons: Some(102),
+        focused: true,
+    });
     golden(&mut a, SIZE, "which");
 }
 
@@ -420,12 +440,144 @@ fn goldens_of_narrow_windows() {
     let small = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
     let mut a = week();
     a.set_size(small);
+    bar(&mut a, Some(102), true);
     golden(&mut a, small, "small-week");
+    let mut a = week();
+    a.set_size(small);
     send(&mut a, Input::Shortcut('n'));
     golden(&mut a, small, "small-new-event");
     let mut a = empty();
     a.set_size(small);
     golden(&mut a, small, "small-first-start");
+}
+
+#[test]
+fn goldens_of_the_bar() {
+    // A window low enough to look at closely.
+    let size = (720, 300);
+    for theme in ["dark", "light"] {
+        for (name, buttons, focused) in [
+            ("front", Some(102), true),
+            ("behind", Some(102), false),
+            ("tile", Some(0), true),
+        ] {
+            let mut a = week();
+            a.set_value_for_tests("appearance", theme);
+            a.set_size(size);
+            bar(&mut a, buttons, focused);
+            golden(&mut a, size, &format!("bar-{name}-{theme}"));
+        }
+        let mut a = week();
+        a.set_value_for_tests("appearance", theme);
+        a.set_size(size);
+        bar(&mut a, Some(102), true);
+        click(&mut a, "Menu");
+        for scale in [1.0, 1.5, 2.0] {
+            a.set_scale(scale);
+            let (pixels, w, h) = render(&mut a, size, scale);
+            compare(&format!("bar-menu-{theme}-{scale}"), &pixels, w, h);
+        }
+        a.set_scale(1.0);
+        key(&mut a, Key::Escape);
+        from_menu(&mut a, "Search");
+        type_text(&mut a, "gym");
+        golden(&mut a, size, &format!("bar-search-{theme}"));
+    }
+    // With room for the search field; and with the sidebar out of the way.
+    let wide = (987, 300);
+    let mut a = week();
+    a.set_size(wide);
+    bar(&mut a, Some(102), true);
+    golden(&mut a, wide, "bar-wide-dark");
+    send(&mut a, Input::Shortcut('b'));
+    golden(&mut a, wide, "bar-no-sidebar-dark");
+    let small = (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32);
+    let mut a = week();
+    a.set_size(small);
+    bar(&mut a, Some(102), true);
+    click(&mut a, "View");
+    golden(&mut a, small, "bar-small-views");
+}
+
+/// Its things keep clear of the compositor's buttons and leave room to drag, at every
+/// width, and what does not fit is in the menu.
+#[test]
+fn the_bar_leaves_the_buttons_and_room_to_drag() {
+    for buttons in [Some(102), Some(0)] {
+        for width in (233..=1500).step_by(7) {
+            let mut a = week();
+            a.set_size((width, 400));
+            bar(&mut a, buttons, true);
+            let mut items = a.bar_items().to_vec();
+            items.sort_by_key(|r| r.x);
+            assert!(!items.is_empty());
+            let mut x = buttons.unwrap();
+            let mut free = 0;
+            for r in items {
+                assert!(r.x >= x && r.y >= 0 && r.bottom() <= 34, "{width}: {r:?}");
+                free = free.max(r.x - x);
+                x = r.right();
+            }
+            assert!(x <= width && free >= 55, "{width}: {free} free");
+            click(&mut a, "Menu");
+            assert!(a.control("New event").is_some(), "{width}");
+            // Everything under the open menu is Calendar's: a press closes it.
+            assert!(a.bar_items().iter().any(|r| r.w >= width - 102));
+        }
+    }
+}
+
+#[test]
+fn the_menu_behind_the_three_dots() {
+    let mut a = week();
+    bar(&mut a, Some(102), true);
+    focus(&mut a, "Menu");
+    key(&mut a, Key::Enter);
+    assert!(a.is_covered());
+    // The keyboard is on its first row; Escape gives it back.
+    key(&mut a, Key::Escape);
+    assert!(!a.is_covered());
+    assert_eq!(a.ui.focused(), a.control("Menu"));
+    from_menu(&mut a, "Your calendars");
+    assert!(a.view() == View::Calendars && !a.is_covered());
+    from_menu(&mut a, "New event");
+    assert!(a.control("More options").is_some());
+    key(&mut a, Key::Escape);
+    // The views as one button.
+    a.set_size((420, 300));
+    a.show(View::Week, day(11, 7));
+    click(&mut a, "View");
+    click(&mut a, "Month");
+    assert!(a.view() == View::Month && !a.is_covered());
+    // The search is in the menu here; its button closes it.
+    from_menu(&mut a, "Search");
+    assert!(a.view() == View::Search);
+    click(&mut a, "Close search");
+    assert!(a.view() == View::Month);
+}
+
+/// The search field in the bar: typing shows what is found, emptied it goes back.
+#[test]
+fn the_search_field_in_the_bar() {
+    let mut a = week();
+    bar(&mut a, Some(102), true);
+    a.show(View::Month, day(11, 7));
+    click(&mut a, "Search");
+    assert!(a.view() == View::Month, "only a press in the field");
+    type_text(&mut a, "gym");
+    assert!(a.view() == View::Search);
+    assert!(a.control("Close search").is_none());
+    for _ in 0..3 {
+        key(&mut a, Key::Backspace);
+    }
+    assert!(a.view() == View::Month);
+    assert_eq!(a.ui.focused(), a.control("Search"), "the keyboard stays");
+    // The sidebar's button is in the bar only while it is not beside the page.
+    assert!(a.control("Show sidebar").is_none());
+    send(&mut a, Input::Shortcut('b'));
+    click(&mut a, "Show sidebar");
+    from_menu(&mut a, "Hide sidebar");
+    assert!(a.control("Show sidebar").is_some());
 }
 
 /// At every size every page lays out without issues, every control has a name, and Tab
@@ -841,9 +993,11 @@ fn the_sidebar_hides_and_shows() {
     down(&mut a, 600.0, 400.0);
     up(&mut a, 600.0, 400.0);
     assert!(!shown(&a) && !a.is_covered());
+    assert_eq!(a.ui.focused(), a.control("Show sidebar"), "on its button");
     click(&mut a, "Show sidebar");
     key(&mut a, Key::Escape);
     assert!(!shown(&a));
+    assert_eq!(a.ui.focused(), a.control("Show sidebar"));
     a.set_size(SIZE);
     assert!(shown(&a));
 }
@@ -1181,4 +1335,21 @@ fn a_day_asked_for_is_shown() {
     a.set_value_for_tests("calendar.day", "tomorrow");
     a.set_value_for_tests("calendar.day", "2026-02-30");
     assert_eq!(a.shown_for_tests(), (View::Day, day(12, 24)));
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// Smooth scrolling (owner, 2026-12-26): a day's hours.
+#[test]
+fn the_hours_glide() {
+    let make = || {
+        let mut a = week();
+        a.set_surface_for_tests(gliding::SURFACE);
+        a.set_size((1100, 500));
+        a.show(View::Day, day(11, 6));
+        a.ui.set_scroll_offset("calendar.hours", 0);
+        gliding::Window::new(a, gliding::SURFACE, (1100, 500))
+    };
+    gliding::glides_as_it_jumps("calendar", make, (500.0, 350.0), 3);
 }

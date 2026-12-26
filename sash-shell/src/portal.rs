@@ -13,10 +13,13 @@
 //!   exists, as in Sash) and `accent-color` ((ddd), sRGB 0 to 1, the accent of the
 //!   current mode). For GTK (owner, 2026-12-17; docs/gtk-theme-investigation.md):
 //!   `org.gnome.desktop.interface` `gtk-theme` (Sash's GTK theme for the appearance
-//!   and accent, `sash_theme::gtk_theme_name`) and `font-name` (Manrope at the
+//!   and accent, `sash_theme::gtk_theme_name`) and `font-name` (DM Sans at the
 //!   interface font size, `sash_theme::gtk_font_name`), and
-//!   `org.gnome.desktop.wm.preferences` `button-layout` (`close,maximize:`: Sash's
-//!   buttons on the left). Nothing else is answered: an unknown namespace or key is the
+//!   `org.gnome.desktop.wm.preferences` `button-layout` (`close,maximize,minimize:`: Sash's
+//!   buttons on the left). `icon-theme` (owner, 2026-12-25; [`icons`]): the icon theme
+//!   chosen in Settings; with none chosen, Sash's window buttons over GTK's default
+//!   icons, but only where the next backend (gtk: the user's own GNOME setting) says
+//!   that default. Nothing else is answered: an unknown namespace or key is the
 //!   portal's NotFound error, and xdg-desktop-portal then asks the next backend (gtk)
 //!   for it, key by key (its Read falls through; its ReadAll merges per key, this
 //!   backend winning).
@@ -62,7 +65,12 @@ pub const GNOME_WM: &str = "org.gnome.desktop.wm.preferences";
 const GTK_THEME: &str = "gtk-theme";
 const FONT_NAME: &str = "font-name";
 const BUTTON_LAYOUT: &str = "button-layout";
-/// Every key answered, by namespace.
+const ICONS: &str = "icon-theme";
+/// The Settings backend after Sash's (sash-portals.conf): what a user chose outside
+/// Sash (GNOME's settings) comes from it.
+const NEXT_BACKEND: &str = "org.freedesktop.impl.portal.desktop.gtk";
+/// Every key answered from Sash's settings alone, by namespace (`icon-theme` also needs
+/// the next backend: [`icons`]).
 const KEYS: [(&str, &str); 5] = [
     (APPEARANCE, COLOR_SCHEME),
     (APPEARANCE, ACCENT_COLOR),
@@ -74,7 +82,7 @@ const KEYS: [(&str, &str); 5] = [
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the portal answers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub dark: bool,
     /// sRGB, each 0 to 1.
@@ -83,6 +91,11 @@ pub struct Appearance {
     pub gtk_theme: &'static str,
     /// The interface font size (the setting font.size), in px.
     pub font_px: u32,
+    /// The icon theme chosen in Settings (the setting icon_theme); empty: none chosen,
+    /// or not installed any more.
+    pub icons: String,
+    /// Whether Sash's own icon theme is installed.
+    pub own_icons: bool,
 }
 
 impl Default for Appearance {
@@ -102,7 +115,7 @@ impl Appearance {
             sash_theme::Mode::Light
         };
         let accent = sash_theme::Accent::from_key(accent).unwrap_or_default();
-        // As the shell reads it (sash-wm validates the value; the family is Manrope,
+        // As the shell reads it (sash-wm validates the value; the family is DM Sans,
         // Sash's interface font: there is no family setting).
         let font_px = font_size
             .parse::<u32>()
@@ -112,7 +125,24 @@ impl Appearance {
             accent: rgb(accent.color(mode).rgb),
             gtk_theme: sash_theme::gtk_theme_name(mode, accent),
             font_px,
+            icons: String::new(),
+            own_icons: false,
         }
+    }
+
+    /// With the icon theme the setting "icon_theme" names (empty: none chosen), as far
+    /// as it is installed under `roots`: a GTK 4 app told of a theme that is not there
+    /// falls back to nothing and shows no theme icon at all (tools/gtk-theme/icon-cases.sh).
+    pub fn with_icons(mut self, icons: &str, roots: &[std::path::PathBuf]) -> Self {
+        let installed = |name: &str| {
+            sash_ui::icon::index::is_theme_name(name)
+                && roots
+                    .iter()
+                    .any(|root| root.join(name).join("index.theme").is_file())
+        };
+        self.icons = if installed(icons) { icons } else { "" }.to_owned();
+        self.own_icons = installed(sash_theme::ICON_THEME);
+        self
     }
 
     fn color_scheme(&self) -> u32 {
@@ -191,6 +221,58 @@ fn rgb(hex: u32) -> (f64, f64, f64) {
     (c(16), c(8), c(0))
 }
 
+/// The `icon-theme` to answer (owner, 2026-12-25), from the theme `chosen` in Settings
+/// and what the `next` backend says. A chosen theme is answered as it is: no icon of it
+/// is lost (nor are its window buttons replaced). With none chosen, Sash's theme, which
+/// adds only the window buttons to GTK's default one, stands in for exactly that
+/// default, where it is installed (`own`). Anything else (a theme chosen outside Sash,
+/// or no answer) is left to the next backend: None.
+fn icons<'a>(chosen: &'a str, own: bool, next: Option<&str>) -> Option<&'a str> {
+    match next {
+        _ if !chosen.is_empty() => Some(chosen),
+        Some("" | sash_theme::GTK_DEFAULT_ICONS) if own => Some(sash_theme::ICON_THEME),
+        _ => None,
+    }
+}
+
+/// What the next backend answers for `icon-theme`. It is never started for this (the
+/// portal has started it before it asks Sash), and there is none without a bus.
+async fn next_icons(connection: &zbus::Connection) -> Option<String> {
+    if !connection.is_bus() {
+        return None;
+    }
+    let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(connection)
+        .destination(NEXT_BACKEND)
+        .ok()?
+        .path(PATH)
+        .ok()?
+        .interface(INTERFACE)
+        .ok()?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .ok()?;
+    let value: OwnedValue = proxy
+        .call_with_flags(
+            "Read",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(GNOME_INTERFACE, ICONS),
+        )
+        .await
+        .ok()??;
+    String::try_from(value).ok()
+}
+
+/// The answer for `icon-theme` now, or None for the next backend's own.
+async fn icons_value(now: &Appearance, connection: &zbus::Connection) -> Option<OwnedValue> {
+    let next = match now.icons.as_str() {
+        "" if now.own_icons => next_icons(connection).await,
+        _ => None,
+    };
+    let name = icons(&now.icons, now.own_icons, next.as_deref())?;
+    OwnedValue::try_from(Value::from(name)).ok()
+}
+
 /// Whether `pattern` (from ReadAll: empty matches all, a trailing "*" is a prefix)
 /// matches `namespace`.
 fn matches(pattern: &str, namespace: &str) -> bool {
@@ -215,13 +297,33 @@ struct Interface(Arc<Mutex<Appearance>>);
 #[zbus::interface(name = "org.freedesktop.impl.portal.Settings")]
 impl Interface {
     #[zbus(name = "ReadAll")]
-    fn read_all(&self, namespaces: Vec<String>) -> HashMap<String, HashMap<String, OwnedValue>> {
-        self.0.lock().unwrap().all(&namespaces)
+    async fn read_all(
+        &self,
+        namespaces: Vec<String>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> HashMap<String, HashMap<String, OwnedValue>> {
+        let now = self.0.lock().unwrap().clone();
+        let mut all = now.all(&namespaces);
+        if let Some(interface) = all.get_mut(GNOME_INTERFACE)
+            && let Some(value) = icons_value(&now, connection).await
+        {
+            interface.insert(ICONS.to_owned(), value);
+        }
+        all
     }
 
     #[zbus(name = "Read")]
-    fn read(&self, namespace: &str, key: &str) -> Result<OwnedValue, PortalError> {
-        let value = self.0.lock().unwrap().value(namespace, key);
+    async fn read(
+        &self,
+        namespace: &str,
+        key: &str,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<OwnedValue, PortalError> {
+        let now = self.0.lock().unwrap().clone();
+        let value = match (namespace, key) {
+            (GNOME_INTERFACE, ICONS) => icons_value(&now, connection).await,
+            _ => now.value(namespace, key),
+        };
         // The error text names no app data: only the fixed words.
         value.ok_or_else(|| PortalError::NotFound("Requested setting not found".into()))
     }
@@ -279,6 +381,8 @@ enum Outgoing {
     CastEnded(String),
     /// A namespace, a key and its new value.
     Setting(&'static str, &'static str, OwnedValue),
+    /// The icon theme chosen now (empty: none), and whether Sash's own is installed.
+    Icons(String, bool),
     Lockdown(Vec<(&'static str, bool)>),
 }
 
@@ -416,10 +520,13 @@ impl Portal {
     /// The appearance now: kept for the next calls, and SettingChanged for each key
     /// that changed.
     pub fn set(&self, now: Appearance) {
-        let before = std::mem::replace(&mut *self.shared.lock().unwrap(), now);
+        let before = std::mem::replace(&mut *self.shared.lock().unwrap(), now.clone());
         let Some(tx) = &self.outgoing else {
             return;
         };
+        if (&before.icons, before.own_icons) != (&now.icons, now.own_icons) {
+            let _ = tx.send(Outgoing::Icons(now.icons.clone(), now.own_icons));
+        }
         for (ns, key) in KEYS {
             if before.value(ns, key) != now.value(ns, key)
                 && let Some(v) = now.value(ns, key)
@@ -488,19 +595,33 @@ fn claim(connection: &zbus::blocking::Connection) -> Status {
     }
 }
 
+/// SettingChanged for one key.
+fn changed(connection: &zbus::blocking::Connection, ns: &str, key: &str, value: OwnedValue) {
+    let _ = connection.emit_signal(
+        None::<zbus::names::BusName<'_>>,
+        PATH,
+        INTERFACE,
+        "SettingChanged",
+        &(ns, key, Value::from(value)),
+    );
+}
+
 /// Sends the changes the UI thread hands over until the shell drops its end.
 fn send_all(connection: &zbus::blocking::Connection, rx: Receiver<Outgoing>) {
     for message in rx {
         match message {
             Outgoing::CastEnded(path) => crate::screencast::emit_closed(connection, &path),
-            Outgoing::Setting(ns, key, value) => {
-                let _ = connection.emit_signal(
-                    None::<zbus::names::BusName<'_>>,
-                    PATH,
-                    INTERFACE,
-                    "SettingChanged",
-                    &(ns, key, Value::from(value)),
-                );
+            Outgoing::Setting(ns, key, value) => changed(connection, ns, key, value),
+            Outgoing::Icons(chosen, own) => {
+                // With none chosen any more, a theme chosen outside Sash shows again:
+                // running apps hear its name from here, new ones from its backend.
+                let next = zbus::block_on(next_icons(connection.inner()));
+                let name = icons(&chosen, own, next.as_deref()).or(next.as_deref());
+                if let Some(value) =
+                    name.and_then(|name| OwnedValue::try_from(Value::from(name)).ok())
+                {
+                    changed(connection, GNOME_INTERFACE, ICONS, value);
+                }
             }
             Outgoing::Lockdown(changed) => {
                 let values: HashMap<&str, Value<'_>> =
@@ -616,7 +737,6 @@ mod tests {
         // Unknown keys and namespaces: the portal's NotFound.
         for (ns, key) in [
             (APPEARANCE, "contrast"),
-            ("org.gnome.desktop.interface", "icon-theme"),
             ("org.gnome.desktop.wm.preferences", "theme"),
             ("org.kde.kdeglobals", "gtk-theme"),
         ] {
@@ -689,7 +809,7 @@ mod tests {
                 "org.freedesktop.appearance color-scheme 1",
                 "org.freedesktop.appearance accent-color ",
                 "org.gnome.desktop.interface gtk-theme Sash-dark",
-                "org.gnome.desktop.interface font-name Manrope 11.25",
+                "org.gnome.desktop.interface font-name DM Sans 11.25",
             ]
         );
     }
@@ -716,11 +836,11 @@ mod tests {
             assert_eq!(read_theme, theme, "{appearance} {accent}");
             assert_eq!(
                 string(read(&client, GNOME_INTERFACE, "font-name")),
-                "Manrope 10.5"
+                "DM Sans 10.5"
             );
             assert_eq!(
                 string(read(&client, GNOME_WM, "button-layout")),
-                "close,maximize:"
+                "close,maximize,minimize:"
             );
             // What GTK 3 asks (org.gnome.*) and GTK 4 (and the appearance).
             for patterns in [&["org.gnome.*"][..], &["org.gnome.*", APPEARANCE]] {
@@ -754,6 +874,145 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_icon_theme_never_replaces_a_choice() {
+        // Chosen in Settings: that theme, whatever GNOME's setting says.
+        for next in [None, Some("Adwaita"), Some("Other")] {
+            assert_eq!(icons("Papirus", true, next), Some("Papirus"));
+        }
+        // None chosen: Sash's over GTK's default, and only over that.
+        assert_eq!(icons("", true, Some("Adwaita")), Some("Sash"));
+        assert_eq!(icons("", true, Some("")), Some("Sash"));
+        assert_eq!(icons("", true, Some("Papirus")), None);
+        assert_eq!(icons("", true, Some("hicolor")), None);
+        assert_eq!(icons("", true, None), None);
+        // Sash's not installed: never named.
+        assert_eq!(icons("", false, Some("Adwaita")), None);
+    }
+
+    /// A folder of installed icon themes (only their index.theme).
+    struct Icons(std::path::PathBuf);
+
+    impl Icons {
+        fn new(themes: &[&str]) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("sash-portal-icons-{}-{n}", std::process::id()));
+            for theme in themes {
+                std::fs::create_dir_all(dir.join(theme)).unwrap();
+                std::fs::write(dir.join(theme).join("index.theme"), "[Icon Theme]\n").unwrap();
+            }
+            Self(dir)
+        }
+
+        fn chosen(&self, name: &str) -> Appearance {
+            Appearance::from_settings("dark", "teal", "13")
+                .with_icons(name, std::slice::from_ref(&self.0))
+        }
+    }
+
+    impl Drop for Icons {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An app is never told of a theme that is not there: GTK 4 would show no icon.
+    #[test]
+    fn only_installed_icon_themes_are_named() {
+        let some = Icons::new(&["Picked", "Sash"]);
+        let picked = some.chosen("Picked");
+        assert_eq!((picked.icons.as_str(), picked.own_icons), ("Picked", true));
+        for name in ["", "Removed", "../Picked", "."] {
+            assert_eq!(some.chosen(name).icons, "", "{name}");
+        }
+        assert!(!Icons::new(&["Picked"]).chosen("").own_icons);
+    }
+
+    /// The icon theme over a private bus with a gtk backend beside Sash's (owner,
+    /// 2026-12-25): read as apps' portal reads it, and told live.
+    #[test]
+    fn the_icon_theme_follows_the_setting() {
+        let Some(bus) = crate::test_bus::PrivateBus::start() else {
+            return;
+        };
+        let portal = Portal::serve(bus.builder(), true);
+        assert_eq!(portal.status(), Status::Serving);
+        let client = bus.connect();
+        let read_icons = || -> Option<String> {
+            client
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some(INTERFACE),
+                    "Read",
+                    &(GNOME_INTERFACE, ICONS),
+                )
+                .ok()
+                .map(|m| String::try_from(m.body().deserialize::<OwnedValue>().unwrap()).unwrap())
+        };
+        let all_icons = || -> Option<String> {
+            let m = client
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some(INTERFACE),
+                    "ReadAll",
+                    &(vec!["org.gnome.*"],),
+                )
+                .unwrap();
+            let mut all: HashMap<String, HashMap<String, OwnedValue>> =
+                m.body().deserialize().unwrap();
+            let v = all.get_mut(GNOME_INTERFACE).unwrap().remove(ICONS)?;
+            Some(String::try_from(v).unwrap())
+        };
+        let gtk = |icons: &'static str| {
+            bus.builder()
+                .name(NEXT_BACKEND)
+                .unwrap()
+                .serve_at(PATH, GtkStandIn(icons))
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+        let proxy = zbus::blocking::Proxy::new(&client, NAME, PATH, INTERFACE).unwrap();
+        let mut changes = proxy.receive_signal("SettingChanged").unwrap();
+        let mut told = || {
+            let message = changes.next().expect("a signal");
+            let (ns, key, value): (String, String, OwnedValue) =
+                message.body().deserialize().unwrap();
+            assert_eq!((ns.as_str(), key.as_str()), (GNOME_INTERFACE, ICONS));
+            String::try_from(value).unwrap()
+        };
+        let themes = Icons::new(&["Picked", "Sash"]);
+        for (outside, with_none_chosen, back) in [
+            ("Adwaita", Some("Sash"), "Sash"),
+            ("Outside", None, "Outside"),
+        ] {
+            let _gtk = gtk(outside);
+            let none = with_none_chosen.map(str::to_owned);
+            portal.set(themes.chosen("Picked"));
+            assert_eq!(told(), "Picked");
+            assert_eq!(read_icons().as_deref(), Some("Picked"));
+            assert_eq!(all_icons().as_deref(), Some("Picked"));
+            portal.set(themes.chosen(""));
+            assert_eq!(told(), back);
+            assert_eq!((read_icons(), all_icons()), (none.clone(), none));
+        }
+        // No other backend: silent, as before (the app's own default stands).
+        let dbus = zbus::blocking::fdo::DBusProxy::new(&client).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while dbus
+            .name_has_owner(NEXT_BACKEND.try_into().unwrap())
+            .unwrap()
+        {
+            assert!(std::time::Instant::now() < deadline, "the stand-in is gone");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((read_icons(), all_icons()), (None, None));
     }
 
     fn lockdown_get(c: &zbus::blocking::Connection, name: &str) -> zbus::Result<bool> {
@@ -999,7 +1258,7 @@ mod tests {
             .builder()
             .name("org.freedesktop.impl.portal.desktop.gtk")
             .unwrap()
-            .serve_at(PATH, GtkStandIn)
+            .serve_at(PATH, GtkStandIn("StandIn"))
             .unwrap()
             .build()
             .unwrap();
@@ -1108,8 +1367,12 @@ mod tests {
             String::try_from(v).unwrap()
         };
         assert_eq!(portal_read(GNOME_INTERFACE, "gtk-theme"), "Sash-dark");
-        assert_eq!(portal_read(GNOME_INTERFACE, "font-name"), "Manrope 9.75");
-        assert_eq!(portal_read(GNOME_WM, "button-layout"), "close,maximize:");
+        assert_eq!(portal_read(GNOME_INTERFACE, "font-name"), "DM Sans 9.75");
+        assert_eq!(
+            portal_read(GNOME_WM, "button-layout"),
+            "close,maximize,minimize:"
+        );
+        // None chosen in Settings, but the user has one outside Sash: it stays.
         assert_eq!(portal_read(GNOME_INTERFACE, "icon-theme"), "StandIn");
         let all: HashMap<String, HashMap<String, OwnedValue>> = client
             .call_method(
@@ -1127,12 +1390,18 @@ mod tests {
             |ns: &str, key: &str| String::try_from(all[ns][key].try_clone().unwrap()).unwrap();
         assert_eq!(get(GNOME_INTERFACE, "gtk-theme"), "Sash-dark");
         assert_eq!(get(GNOME_INTERFACE, "icon-theme"), "StandIn");
-        assert_eq!(get(GNOME_WM, "button-layout"), "close,maximize:");
+        assert_eq!(get(GNOME_WM, "button-layout"), "close,maximize,minimize:");
+        // Chosen in Settings: Sash's answer wins.
+        let themes = Icons::new(&["Picked", "Sash"]);
+        backend.set(themes.chosen(""));
+        assert_eq!(portal_read(GNOME_INTERFACE, "icon-theme"), "StandIn");
+        backend.set(themes.chosen("Picked"));
+        assert_eq!(portal_read(GNOME_INTERFACE, "icon-theme"), "Picked");
         drop(stop);
     }
 
-    /// The gtk backend as a user's dconf would answer it (the real portal test).
-    struct GtkStandIn;
+    /// The gtk backend as a user's dconf would answer it, with their icon theme.
+    struct GtkStandIn(&'static str);
 
     #[zbus::interface(name = "org.freedesktop.impl.portal.Settings")]
     impl GtkStandIn {
@@ -1144,7 +1413,7 @@ mod tests {
             let s = |v: &str| OwnedValue::try_from(Value::from(v)).unwrap();
             let interface = HashMap::from([
                 ("gtk-theme".to_owned(), s("Adwaita")),
-                ("icon-theme".to_owned(), s("StandIn")),
+                ("icon-theme".to_owned(), s(self.0)),
                 ("font-name".to_owned(), s("Cantarell 11")),
             ]);
             let wm = HashMap::from([("button-layout".to_owned(), s("appmenu:close"))]);

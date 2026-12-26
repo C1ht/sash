@@ -374,3 +374,35 @@ fn previews_before_the_panels_first_buffer_are_kept() {
         let _ = panel;
     });
 }
+
+/// One of Sash's own apps fills its bar: the list says the whole window's size, the bar's
+/// row with it (it was once left out of the picture).
+#[test]
+fn an_app_that_fills_its_bar_is_listed_whole() {
+    let mut harness = Harness::new();
+    let stream = shell_client(&mut harness);
+    let own = super::window_bar::app(&mut harness);
+    harness.run_with_remote(move |server| {
+        let mut shell = client(stream);
+        let mut app = client(own);
+        let (w, _row) = super::window_bar::filled(&mut app);
+        app.roundtrip();
+        app.ack_and_commit(&w);
+        shell.roundtrip();
+        let (tx, rx) = std::sync::mpsc::channel();
+        server.on_server(move |h| {
+            h.key(ALT, KeyState::Pressed);
+            h.chord(&[TAB]);
+            h.server.state.switcher_reveal_now();
+            let size = h.server.state.windows.by_id(crate::layout::WindowId(1));
+            tx.send(size.expect("the window").window.geometry().size)
+                .unwrap();
+        });
+        let size = rx.recv().unwrap();
+        shell.dispatch_until("the switcher shows", |e| !e.shell.switcher_shown.is_empty());
+        let (list, _) = shell.events.shell.switcher_shown[0].clone();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].1, list[0].2), (size.w, size.h), "with its bar");
+        server.on_server(|h| h.key(ALT, KeyState::Released));
+    });
+}

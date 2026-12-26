@@ -457,6 +457,7 @@ fn ax_role(role: AccessRole) -> AxRole {
         AccessRole::Menu => AxRole::Menu,
         AccessRole::MenuItem => AxRole::MenuItem,
         AccessRole::MenuItemRadio => AxRole::MenuItemRadio,
+        AccessRole::Tab => AxRole::Tab,
         AccessRole::Dialog => AxRole::Dialog,
         AccessRole::SearchField => AxRole::SearchInput,
     }

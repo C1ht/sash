@@ -135,6 +135,8 @@ pub struct Sash {
     pub ghosts: std::cell::RefCell<crate::ghosts::Ghosts>,
     /// The login screen's picture over the first desktop (arrival.rs).
     pub arrival: crate::arrival::Cell,
+    /// The login screen's last fade, in greeter mode (farewell.rs).
+    pub farewell: crate::farewell::Cell,
     /// The background blur kept between frames (blur.rs).
     pub blur: std::cell::RefCell<crate::blur::Cache>,
     /// The outer edge and shadows under the shell's glass (glass_shadow.rs).
@@ -253,6 +255,7 @@ impl Sash {
         let window_list = crate::window_list::WindowList::new(&display_handle);
         crate::settings::SettingsState::advertise(&display_handle);
         crate::blur::advertise(&display_handle);
+        crate::window_bar::advertise(&display_handle);
         crate::text_editor::advertise(&display_handle);
         crate::gallery::advertise(&display_handle);
         crate::files::advertise(&display_handle);
@@ -307,6 +310,7 @@ impl Sash {
             motion: Default::default(),
             ghosts: Default::default(),
             arrival: Default::default(),
+            farewell: Default::default(),
             blur: Default::default(),
             glass_shadows: Default::default(),
             accent: sash_theme::Accent::default(),

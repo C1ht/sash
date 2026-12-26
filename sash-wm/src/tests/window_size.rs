@@ -33,7 +33,7 @@ impl Grower {
             app_id: "grower".into(),
             size: (377, 518),
             min_size: (377, 518),
-            own_bar: false,
+            fills_bar: false,
         }));
         self.waker = Some(ctl.waker());
     }

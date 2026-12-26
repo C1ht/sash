@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Server-side decorations (M11b): the xdg-decoration protocol (every client that
-//! negotiates is answered server_side, except a first-party app that asks to draw its
-//! own top row: the Text Editor, owner 2026-12-14), the pointer on the bar, buttons and
-//! resize zones, and what is drawn for them. The geometry is in `layout::decor`.
+//! negotiates is answered server_side), the pointer on the bar, buttons and resize zones,
+//! and what is drawn for them (a first-party app may fill the bar: window_bar.rs). The geometry is in `layout::decor`.
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -25,7 +24,7 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, backend::ClientId, delegate_dispatch,
         },
     },
-    utils::{Logical, Physical, Point, Rectangle, Scale, Serial, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Serial, Size, Transform},
     wayland::shell::xdg::{
         ToplevelSurface,
         decoration::{XdgDecorationHandler, XdgDecorationManagerGlobalData, XdgDecorationState},
@@ -37,13 +36,15 @@ use sash_theme::{Color, Overlay, Theme};
 use crate::{
     layout::{
         Edges, Rect, WindowId,
-        decor::{BUTTONS, Button, Decoration, GLYPH, HOVER_RADIUS, HOVER_SQUARE, Part},
+        decor::{BAR, BUTTONS, Button, Decoration, GLYPH, HOVER_RADIUS, HOVER_SQUARE, Part},
         gaps::Frame,
         shape::Shape,
     },
     render::OutputElement,
-    seat::BTN_LEFT,
+    seat::{BTN_LEFT, BTN_RIGHT},
     state::Sash,
+    window_bar::BUTTONS_WIDTH,
+    window_menu::{DOUBLE_CLICK, DOUBLE_CLICK_SLOP},
     windows::DragKind,
 };
 
@@ -68,6 +69,10 @@ pub struct Look {
     /// over the blur, not the bar tone (docs/design.md, "PANELS": Settings), at this
     /// transparency (the setting).
     pub glass: Option<sash_theme::Transparency>,
+    /// The bar's own colour, from the app that fills it (sash_window_bar_v1, set_tone).
+    pub tone: Option<Color>,
+    /// No bar in this tile: the app's row is content, dimmed like the rest (set_content).
+    pub content: bool,
 }
 
 impl Look {
@@ -141,18 +146,26 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     };
     let focus = look.focus_amount();
     if look.dim && focus < 1.0 {
-        let inner = decoration.inner(outer);
+        let mut inner = decoration.inner(outer);
+        // The dim is never over the bar, also when that is the app's row.
+        if decoration.row && !(look.content && !decoration.bar) {
+            let top = BAR.min(inner.h);
+            inner = Rect::new(inner.x, inner.y + top, inner.w, inner.h - top);
+        }
         if inner.w > 0 && inner.h > 0 {
             out.push(fill(inner, mix(theme.dim, theme.dim.at(0), focus)));
         }
     }
-    if let Some(bar) = decoration.bar_rect(outer) {
-        let band = Rect::new(outer.x, outer.y, outer.w, bar.bottom() - outer.y);
-        let tone = match look.glass {
-            Some(t) => t.tint(theme.glass),
-            None => mix(theme.bar(false), theme.bar(true), focus),
+    if let Some(bar) = decoration.bar_rect(outer).filter(|_| decoration.bar) {
+        // Of a bar its app fills only the buttons' part lies over the app's surface; the
+        // rest is behind it (`row_tone`).
+        let right = if decoration.row {
+            (bar.x + BUTTONS_WIDTH).min(outer.right())
+        } else {
+            outer.right()
         };
-        out.push(fill(band, tone));
+        let band = Rect::new(outer.x, outer.y, right - outer.x, bar.bottom() - outer.y);
+        out.push(fill(band, bar_tone(theme, &look)));
         for button in BUTTONS {
             let Some(area) = decoration.button_rect(outer, button) else {
                 continue;
@@ -161,7 +174,9 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
             if hovered && area.w >= HOVER_SQUARE && area.h >= HOVER_SQUARE {
                 let color = match button {
                     Button::Close => theme.close_hover,
-                    Button::Maximize | Button::Minimize => theme.overlay(Overlay::Strong),
+                    Button::Maximize | Button::Minimize => {
+                        ink_theme(theme, &look).overlay(Overlay::Strong)
+                    }
                 };
                 out.push(Piece::Square(area, color));
             }
@@ -172,10 +187,11 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
                     Button::Maximize => Glyph::Maximize,
                     Button::Minimize => Glyph::Minimize,
                 };
+                let inks = ink_theme(theme, &look);
                 let ink = if hovered {
-                    theme.hovered_glyph()
+                    inks.hovered_glyph()
                 } else {
-                    mix(theme.bar_ink(false), theme.bar_ink(true), focus)
+                    mix(inks.bar_ink(false), inks.bar_ink(true), focus)
                 };
                 out.push(Piece::Glyph(glyph, area, ink));
             }
@@ -187,10 +203,7 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     // the window (in the bar the pixel is the same either way).
     let opaque = |focused: bool| sash_theme::over(theme.outline(focused), theme.bar(focused));
     let outline = mix(opaque(false), opaque(true), focus);
-    let under = match look.glass {
-        Some(t) => t.tint(theme.glass),
-        None => mix(theme.bar(false), theme.bar(true), focus),
-    };
+    let under = bar_tone(theme, &look);
     if edges != Edges::NONE && look.rounded {
         out.push(Piece::Band(edges, under));
         out.push(Piece::Ring(edges, outline));
@@ -229,6 +242,56 @@ pub fn pieces(theme: &Theme, outer: Rect, decoration: Decoration, look: Look) ->
     out
 }
 
+/// The bar's tone: how focused the window is drawn, or the glass tint of a glass window.
+pub fn bar_tone(theme: &Theme, look: &Look) -> Color {
+    if let Some(tone) = look.tone {
+        return tone;
+    }
+    match look.glass {
+        Some(t) => t.tint(theme.glass),
+        None => mix(theme.bar(false), theme.bar(true), look.focus_amount()),
+    }
+}
+
+/// The theme whose glyphs are read on the bar: this one, or on a tone of the app's own the
+/// dark one's light glyphs or the light one's dark ones, whichever stand out more.
+pub fn ink_theme<'a>(theme: &'a Theme, look: &Look) -> &'a Theme {
+    let Some(tone) = look.tone else {
+        return theme;
+    };
+    let seen = |t: &Theme| sash_theme::contrast(t.text, tone.at(100));
+    if seen(&Theme::DARK) >= seen(&Theme::LIGHT) {
+        &Theme::DARK
+    } else {
+        &Theme::LIGHT
+    }
+}
+
+/// Where the bar's tone goes behind the surface of an app that fills its bar: the row
+/// without the buttons' part (that lies over the surface, `pieces`), so no pixel gets the
+/// glass tint twice. `height` is how high the row is drawn (more than the bar while the
+/// window grows from a smaller picture: motion).
+pub fn row_tone(outer: Rect, decoration: Decoration, height: i32) -> Vec<Rect> {
+    let Some(bar) = decoration.bar_rect(outer).filter(|_| decoration.row) else {
+        return Vec::new();
+    };
+    // Up to the window's edges: the outline is drawn over it.
+    let bottom = (bar.y + height.max(BAR)).min(outer.bottom());
+    let left = if decoration.bar {
+        (bar.x + BUTTONS_WIDTH).min(outer.right())
+    } else {
+        outer.x
+    };
+    let below = bar.bottom().min(bottom);
+    [
+        Rect::new(left, outer.y, outer.right() - left, bottom - outer.y),
+        Rect::new(outer.x, below, left - outer.x, bottom - below),
+    ]
+    .into_iter()
+    .filter(|r| r.w > 0 && r.h > 0)
+    .collect()
+}
+
 /// The outline's width in physical pixels, at every scale (Scale S1).
 pub const OUTLINE_PX: f32 = 1.0;
 
@@ -257,7 +320,9 @@ pub fn outer_pixel(strip: Rectangle<i32, Physical>, side: Outer) -> Rectangle<i3
 /// The fill cache key of the bar-tone part of an outline strip (beside the strip's own).
 const UNDER_KEY: usize = 1 << 20;
 /// The cache keys of the backing strips (`backing_elements`), beside the pieces' own.
-const BACKING_KEY: usize = 1 << 21;
+pub const BACKING_KEY: usize = 1 << 21;
+/// The same of the tone behind an app's row (`row_tone`).
+pub const ROW_KEY: usize = 1 << 22;
 
 /// What fills the part of a window's client area its buffer does not reach yet (a slow
 /// client still at an old size during a resize, owner 2026-12-20): the window's own
@@ -274,7 +339,7 @@ pub fn backing_color(theme: &Theme, look: &Look) -> Color {
 /// its buffer leaves uncovered), filled with `color` through its rounded `shape` (so
 /// they stay inside the mask), at the window's opacity `fade`. Drawn below the client's
 /// surfaces, so under the dim and the outline; kept from frame to frame like the
-/// pieces so damage tracking sees unchanged strips as unchanged. `area` is the client
+/// pieces (from `first_key` on) so damage tracking sees unchanged strips as unchanged. `area` is the client
 /// area (logical) the strips lie in.
 #[allow(clippy::too_many_arguments)]
 pub fn backing_elements(
@@ -283,6 +348,7 @@ pub fn backing_elements(
     id: WindowId,
     area: Rect,
     strips: &[Rectangle<i32, Physical>],
+    first_key: usize,
     shape: Option<Shape>,
     color: Color,
     fade: f32,
@@ -292,7 +358,7 @@ pub fn backing_elements(
     let decorations = &state.decorations;
     let mut out = Vec::with_capacity(strips.len());
     for (i, strip) in strips.iter().enumerate() {
-        let index = BACKING_KEY + i;
+        let index = first_key + i;
         match (shape, &programs) {
             (Some(shape), Some(programs)) => {
                 let mut rgba = color.rgba_f32();
@@ -330,6 +396,104 @@ pub fn backing_elements(
         }
     }
     out
+}
+
+/// Window `id`'s own part of the bar its app fills, in a small picture of the window (the
+/// switchers, the dock's menu) that draws the app's surface, `size`, at `frame`, cut to `crop`
+/// (physical pixels) and rounded by `shape`: the buttons' glyphs, which go over the
+/// surface, and the bar's tone, which goes behind it. Nothing for any other window. The
+/// buttons are never lit and there is no dim: it is a picture.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_elements(
+    state: &Sash,
+    renderer: &mut GlesRenderer,
+    id: WindowId,
+    size: Size<i32, Logical>,
+    frame: Rectangle<i32, Physical>,
+    crop: Rectangle<i32, Physical>,
+    shape: &Shape,
+    scale: f64,
+) -> (Vec<OutputElement>, Option<OutputElement>) {
+    let decoration = state.windows.decoration_of(id);
+    let (w, h) = decoration.outer_size((size.w, size.h));
+    let outer = Rect::new(0, 0, w, h);
+    let inner = decoration.inner(outer);
+    if !decoration.row || inner.w <= 0 || inner.h <= 0 {
+        return (Vec::new(), None);
+    }
+    let theme = state.theme();
+    let look = Look {
+        hover: None,
+        dim: false,
+        focus: None,
+        ..state.decoration_look(id, true)
+    };
+    let (kx, ky) = (
+        f64::from(frame.size.w) / f64::from(inner.w),
+        f64::from(frame.size.h) / f64::from(inner.h),
+    );
+    let place = |r: Rect| {
+        let edge = |v: i32, k: f64| (f64::from(v) * k).round() as i32;
+        let (x0, x1) = (edge(r.x - inner.x, kx), edge(r.right() - inner.x, kx));
+        let (y0, y1) = (edge(r.y - inner.y, ky), edge(r.bottom() - inner.y, ky));
+        Rectangle::<i32, Physical>::new(
+            (frame.loc.x + x0, frame.loc.y + y0).into(),
+            (x1 - x0, y1 - y0).into(),
+        )
+    };
+    let glyph_scale = kx.min(ky);
+    let size = crate::glyphs::size_px(glyph_scale);
+    let mut above = Vec::new();
+    for piece in pieces(theme, outer, decoration, look) {
+        let Piece::Glyph(glyph, area, ink) = piece else {
+            continue;
+        };
+        let at = centred_px(place(area), size);
+        if size < LEAST_GLYPH || !crop.contains_rect(at) {
+            continue;
+        }
+        let buffer = state.decorations.glyph(glyph, glyph_scale, ink);
+        above.extend(
+            crate::render::Exact::new(renderer, &buffer, at, 1.0).map(OutputElement::Exact),
+        );
+    }
+    let bar = decoration
+        .bar_rect(outer)
+        .and_then(|bar| place(bar).intersection(crop));
+    let (Some(bar), Some(programs)) = (bar, crate::rounded::programs(renderer)) else {
+        return (above, None);
+    };
+    let low = |v: i32| (f64::from(v) / scale).floor() as i32;
+    let high = |v: i32| (f64::from(v) / scale).ceil() as i32;
+    let (x, y) = (low(bar.loc.x), low(bar.loc.y));
+    let area = Rect::new(
+        x,
+        y,
+        high(bar.loc.x + bar.size.w) - x,
+        high(bar.loc.y + bar.size.h) - y,
+    );
+    let rgba = bar_tone(theme, &look).rgba_f32();
+    let paint = crate::rounded::Paint::Fill;
+    let key = ShaderKey::new(area, bar, paint, rgba, shape, scale);
+    let mut cache = state.decorations.previews.borrow_mut();
+    if cache.len() >= PREVIEW_TONES {
+        cache.clear();
+    }
+    let element = match cache.remove(&id) {
+        Some((element, was)) if was == key => element,
+        cached => crate::rounded::shape_element(
+            &programs.shape,
+            cached.map(|(e, _)| e),
+            area,
+            bar,
+            shape,
+            scale,
+            paint,
+            rgba,
+        ),
+    };
+    cache.insert(id, (element.clone(), key));
+    (above, Some(OutputElement::Shader(element)))
 }
 
 /// How wide the border band (`BORDER` logical px) is in physical pixels at `scale`,
@@ -408,6 +572,13 @@ type Shaders = HashMap<(WindowId, usize), (PixelShaderElement, ShaderKey)>;
 type GlyphBuffers = HashMap<(Glyph, u64, Color), MemoryRenderBuffer>;
 const GLYPH_BUFFERS: usize = 64;
 
+/// The tones kept for small pictures of windows (more than are ever shown at once).
+const PREVIEW_TONES: usize = 64;
+
+/// The smallest glyph worth drawing in a small picture (physical pixels): below it the
+/// three buttons are only specks.
+const LEAST_GLYPH: i32 = 4;
+
 /// The pointer on decorations, and the buffers drawn for them (kept from frame to
 /// frame so damage tracking sees unchanged decorations as unchanged).
 pub struct Decorations {
@@ -415,9 +586,13 @@ pub struct Decorations {
     pub hover: Option<(WindowId, Part)>,
     /// A button pressed and not released yet: it acts on release over it.
     pressed: Option<(WindowId, Button, u32)>,
+    /// The last left press on a bar: a second one there is a double click.
+    bar_press: Option<(WindowId, std::time::Instant, Point<f64, Logical>)>,
     fills: RefCell<HashMap<(WindowId, usize), Fill>>,
     /// The ring and clipped fills of rounded windows (rounded.rs).
     shaders: RefCell<Shaders>,
+    /// The bar's tone behind the row of an app in a small picture of its window.
+    previews: RefCell<HashMap<WindowId, (PixelShaderElement, ShaderKey)>>,
     glyphs: RefCell<GlyphBuffers>,
 }
 
@@ -426,8 +601,10 @@ impl Decorations {
         Self {
             hover: None,
             pressed: None,
+            bar_press: None,
             fills: RefCell::new(HashMap::new()),
             shaders: RefCell::new(HashMap::new()),
+            previews: RefCell::new(HashMap::new()),
             glyphs: RefCell::new(HashMap::new()),
         }
     }
@@ -474,6 +651,7 @@ impl Sash {
             Some((window, Part::Button(button))) if window == id => Some(button),
             _ => None,
         };
+        let row = self.windows.by_id(id).and_then(|m| m.row.as_ref());
         Look {
             focused: self.windows.focused() == Some(id),
             hover,
@@ -488,6 +666,8 @@ impl Sash {
                     .and_then(|m| crate::xwayland::surface_of(&m.window))
                     .is_some_and(|s| crate::blur::region_of(&s).is_some()))
             .then_some(self.settings.values.transparency),
+            tone: row.and_then(|r| r.tone),
+            content: row.is_some_and(|r| r.content),
         }
     }
 }
@@ -740,8 +920,28 @@ impl Sash {
     ) {
         record_context!(self, format!("decoration press {part:?}"));
         self.focus_window(window);
+        let last = self.decorations.bar_press.take();
+        if button == BTN_RIGHT && self.on_bar(window, part, location) {
+            self.dismiss_popups(window);
+            self.window_menu_at_pointer(window, location);
+        }
         if button != BTN_LEFT {
             return;
+        }
+        if part == Part::Bar {
+            let now = std::time::Instant::now();
+            let again = last.is_some_and(|(w, at, place)| {
+                w == window
+                    && now.duration_since(at) <= DOUBLE_CLICK
+                    && (place.x - location.x).abs() <= DOUBLE_CLICK_SLOP
+                    && (place.y - location.y).abs() <= DOUBLE_CLICK_SLOP
+            });
+            if again {
+                self.dismiss_popups(window);
+                self.toggle_maximized(window);
+                return;
+            }
+            self.decorations.bar_press = Some((window, now, location));
         }
         let kind = match part {
             Part::Button(b) => {
@@ -762,6 +962,24 @@ impl Sash {
             location,
         };
         self.start_pointer_drag(window, kind, start, serial);
+    }
+
+    /// Whether `part` at `location` is of the bar: it, its buttons, and the resize zone
+    /// along its top.
+    fn on_bar(&self, window: WindowId, part: Part, location: Point<f64, Logical>) -> bool {
+        match part {
+            Part::Bar | Part::Button(_) => true,
+            Part::Border => false,
+            Part::Resize(_) => self.localize(location).is_some_and(|at| {
+                self.visible_windows()
+                    .into_iter()
+                    .find(|v| v.id == window)
+                    .and_then(|v| v.decoration.bar_rect(v.outer))
+                    .is_some_and(|b| {
+                        b.contains(at.local.x.floor() as i32, at.local.y.floor() as i32)
+                    })
+            }),
+        }
     }
 
     /// A release: a button armed by its press acts if the pointer is still over it.
@@ -790,13 +1008,7 @@ impl Sash {
             }
             Button::Minimize => self.minimize_window(window),
             // Toggles the top-zone snap (maximize).
-            Button::Maximize => {
-                let layout = &mut self.windows.layout;
-                let on = !layout.is_maximized(window);
-                if layout.set_maximized(window, on) {
-                    self.arrange();
-                }
-            }
+            Button::Maximize => self.toggle_maximized(window),
         }
     }
 
@@ -805,21 +1017,12 @@ impl Sash {
         self.windows.by_surface(toplevel.wl_surface()).map(|m| m.id)
     }
 
-    /// The client negotiated xdg-decoration (or destroyed its decoration object);
-    /// `integrated`: a first-party app draws its own top row.
-    pub(crate) fn set_server_side(
-        &mut self,
-        toplevel: &ToplevelSurface,
-        server_side: bool,
-        integrated: bool,
-    ) {
+    /// The client negotiated xdg-decoration, or destroyed its decoration object.
+    pub(crate) fn set_server_side(&mut self, toplevel: &ToplevelSurface, server_side: bool) {
         let Some(id) = self.windows.by_surface(toplevel.wl_surface()).map(|m| m.id) else {
             return;
         };
-        let integrated = server_side && integrated;
-        if integrated {
-            tracing::debug!(window = id.0, "decorations negotiated: its own top row");
-        } else if server_side {
+        if server_side {
             tracing::debug!(window = id.0, "decorations negotiated: server_side");
         } else {
             tracing::debug!(
@@ -827,10 +1030,9 @@ impl Sash {
                 "decoration object destroyed: client-side again"
             );
         }
-        self.windows.set_server_side(id, server_side, integrated);
+        self.windows.set_server_side(id, server_side);
         if let Some(layout) = self.windows.layout_of_mut(id) {
             layout.set_server_side(id, server_side);
-            layout.set_integrated(id, integrated);
         }
         if toplevel.is_initial_configure_sent() {
             self.windows.reply_due(id);
@@ -842,23 +1044,13 @@ impl Sash {
 impl XdgDecorationHandler for Sash {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         record!(self, "decoration_mode", "window" => self.window_of(&toplevel), "requested" => "none");
-        self.set_server_side(&toplevel, true, false);
+        self.set_server_side(&toplevel, true);
     }
 
     /// Every request is answered server_side, also one for client_side (logged and
-    /// recorded), except client_side from a first-party app (a role sash-wm gave when
-    /// it started it): that app draws its own top row and sash-wm the rest of the frame
-    /// (owner, 2026-12-14).
+    /// recorded).
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
-        let first_party = {
-            use smithay::reexports::wayland_server::Resource;
-            toplevel
-                .wl_surface()
-                .client()
-                .is_some_and(|c| crate::trust::first_party(&c))
-        };
-        let integrated = mode == DecorationMode::ClientSide && first_party;
-        if mode == DecorationMode::ClientSide && !first_party {
+        if mode == DecorationMode::ClientSide {
             let window = self
                 .windows
                 .by_surface(toplevel.wl_surface())
@@ -874,12 +1066,12 @@ impl XdgDecorationHandler for Sash {
             "window" => self.window_of(&toplevel),
             "requested" => format!("{mode:?}"),
         );
-        self.set_server_side(&toplevel, true, integrated);
+        self.set_server_side(&toplevel, true);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         record!(self, "decoration_mode", "window" => self.window_of(&toplevel), "requested" => "unset");
-        self.set_server_side(&toplevel, true, false);
+        self.set_server_side(&toplevel, true);
     }
 }
 
@@ -905,7 +1097,7 @@ impl Dispatch<ZxdgToplevelDecorationV1, ToplevelSurface> for Sash {
         );
         if destroy {
             data.with_pending_state(|pending| pending.decoration_mode = None);
-            state.set_server_side(data, false, false);
+            state.set_server_side(data, false);
         }
     }
 

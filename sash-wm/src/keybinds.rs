@@ -49,8 +49,8 @@ pub enum MediaKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Starts a terminal from the fixed program list, unprivileged (the approved
-    /// recovery terminal, proposal A: every build, always available).
+    /// Opens a Terminal, or another terminal when Sash's own is missing or does not start
+    /// (terminal.rs; the approved recovery terminal: every build, always available).
     SpawnTerminal,
     CloseFocused,
     /// Locks the session: sash_shell_v1.lock to the shell (owner, 2026-12-14). Global.
@@ -112,6 +112,10 @@ pub enum Action {
     /// gives it back (owner, 2026-12-23; `Sash::focus_dock`). Not global, but the shell's
     /// launcher, panels and menus give way to it (`Sash::exclusive_gives_way`).
     FocusDock,
+    /// The focused window's menu (minimize, maximize, keep on top, move to workspace,
+    /// close; owner, 2026-12-25; window_menu.rs): what a right click on its bar opens. Not
+    /// global.
+    WindowMenu,
     /// Starts the System monitor, or brings its window forward (owner, 2026-12-15).
     /// Global: it works whatever holds the keyboard (an app that froze) and touches no
     /// window.
@@ -479,6 +483,12 @@ pub const TABLE: &[Binding] = &[
         "Give the dock the keyboard (arrows move, Enter opens, Menu opens the menu, Escape or this again gives it back)",
     ),
     key(
+        Mod,
+        Keysym::w,
+        Action::WindowMenu,
+        "The focused window's menu: minimize, maximize, keep on top, move to workspace, close",
+    ),
+    key(
         ModShift,
         Keysym::f,
         Action::FloatAll,
@@ -651,7 +661,7 @@ pub const TABLE: &[Binding] = &[
         Mod,
         Keysym::Return,
         Action::SpawnTerminal,
-        "Start a terminal (recovery: also when the shell is not running)",
+        "Open a Terminal; another terminal when it cannot start (also when the shell is not running)",
     ),
     key(
         ModShift,
@@ -1075,13 +1085,24 @@ fn settings_table() -> String {
 /// Mouse actions on the decorations (M11b), each with its existing keybinds (a test
 /// checks they are rows of the table).
 #[cfg(test)]
-const DECORATION_MOUSE: [(&str, &str, &[&str]); 5] = [
+const DECORATION_MOUSE: [(&str, &str, &[&str]); 8] = [
     ("click on the close button", "Close the window", &["mod+C"]),
     (
         "click on the maximize button",
         "Maximize; on a maximized window, restore",
         &["mod+Up", "mod+Down"],
     ),
+    (
+        "click on the minimize button",
+        "Minimize; the dock restores it",
+        &["mod+M"],
+    ),
+    (
+        "double click on the bar",
+        "Maximize; on a maximized window, restore",
+        &["mod+Up", "mod+Down"],
+    ),
+    ("right click on the bar", "The window's menu", &["mod+W"]),
     (
         "left drag on the bar",
         "Move the window, with snap zones for a floating window (as mod+left drag)",

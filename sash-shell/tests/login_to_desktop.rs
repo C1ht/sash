@@ -127,7 +127,9 @@ fn login(dir: &Path, uid: u32, px: (u32, u32), scale: f32) -> [Vec<u8>; 2] {
     g.frame(surface, now + Duration::from_secs(2), &mut ctl);
     let password = paint(px, scale, |c| g.draw(surface, c));
     g.leave_for_tests(&mut ctl);
-    g.frame(surface, ctl.now() + Duration::from_secs(1), &mut ctl);
+    let surface = g.last_surface().expect("it stays");
+    ctl.set_scale_for_tests(surface, f64::from(scale));
+    g.event(Event::Configured { surface, size }, &mut ctl);
     [password, paint(px, scale, |c| g.draw(surface, c))]
 }
 
@@ -267,18 +269,17 @@ fn cost() {
     );
     g.frame(surface, now + Duration::from_secs(2), &mut ctl);
     paint(PX, 1.0, |c| g.draw(surface, c));
-    let t = Instant::now();
-    g.leave_for_tests(&mut ctl);
-    println!("login screen: the two pictures {:?}", t.elapsed());
     let mut canvas = vec![0u8; (PX.0 * PX.1 * 4) as usize];
     let all = Rect::new(0, 0, PX.0 as i32, PX.1 as i32);
-    for ms in [20, 60, 100, 200] {
-        g.frame(surface, ctl.now() + Duration::from_millis(ms), &mut ctl);
-        let mut canvas = Canvas::new(&mut canvas, PX.0, PX.1, all).unwrap();
-        let t = Instant::now();
-        g.draw(surface, &mut canvas);
-        println!("login screen: a whole frame of the fade {:?}", t.elapsed());
-    }
+    let t = Instant::now();
+    g.leave_for_tests(&mut ctl);
+    let surface = g.last_surface().unwrap();
+    g.event(Event::Configured { surface, size: PX }, &mut ctl);
+    g.draw(
+        surface,
+        &mut Canvas::new(&mut canvas, PX.0, PX.1, all).unwrap(),
+    );
+    println!("login screen: its last picture {:?}", t.elapsed());
     let t = Instant::now();
     let shared = login_background::find(&dir, uid).unwrap();
     assert!(shared.draw(PX).is_some());

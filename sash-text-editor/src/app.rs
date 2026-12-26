@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Text Editor's windows. Each window has its own top row (the window buttons, its
-//! tabs and "+", docs/design.md "TEXT EDITOR"), the sidebar (the folder and the
+//! The Text Editor's windows. Each window has its tabs and tools in the window's bar
+//! (sash_ui::window_bar; docs/design.md "TEXT EDITOR"), the sidebar (the folder and the
 //! outline), the text with its minimap, the find bar, the status bar, and the questions
 //! it asks in the page ("Save changes?", a name for Save as, a file to open). File
 //! names and text are the user's: they are shown, never logged.
@@ -23,9 +23,11 @@ use sash_ui::{
     Input, Key, Modifiers, Pointer, Rect, Symbol, Ui, UiEvent, View,
     app::{App, Ctl, EditorEvent, Event, Received, SurfaceId, Transfer, WindowLook, WindowSpec},
     icon::{IconLoader, loader::SymbolIcon},
+    scroll::Go,
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
+    window_bar::{self, Bar, Built, Button, Entry, HEIGHT as BAR, Place, Row, Tab, Thing},
 };
 
 use crate::{
@@ -33,37 +35,20 @@ use crate::{
     doc::Doc,
     file::{self, Stamp},
     find,
-    folder::{self, Entry},
+    folder::{self, Entry as FolderEntry},
     highlight::{Highlighter, Lang},
     outline::{self, Heading},
     view::{Editor, Glyphs, MinimapPainter, SharedGlyphs, TextPainter},
 };
 
 /// docs/design.md, "TEXT EDITOR" (logical px).
-pub const WINDOW: (u32, u32) = (1500, 960);
-/// The find bar with its buttons and a 120 px field (the widest row; the top row and
+pub const WINDOW: (u32, u32) = (1500, 938);
+/// The find bar with its buttons and a 120 px field (the widest row; the bar and
 /// the status bar fit from 360); 300 high leaves a few lines of text with find and
 /// replace open (owner, 2026-12-19: apps shrink further with the sidebar collapsed).
 pub const MIN_WINDOW: (u32, u32) = (420, 300);
 const WINDOW_RADIUS: u32 = 13;
-/// The row of tabs and tools under Sash's bar (owner, 2026-12-18: the editor uses
-/// Sash's bar like Files; PROPOSAL: 47 high, as Files' tab row).
-const TOP_ROW: i32 = 47;
-const BUTTON: i32 = 34;
-const TOOL_GLYPH: i32 = 17;
 const RADIUS: f32 = 8.0;
-const TAB_GLYPH: i32 = 15;
-const DOT: i32 = 8;
-const DOT_SLOT: i32 = 19;
-/// A tab's close button, shown in the dot's slot while the pointer is over the tab
-/// (owner, 2026-12-15; PROPOSAL: 19 x 19, radius 5, glyph 13, the overlay at 12% when
-/// it is hovered itself).
-const TAB_CLOSE_GLYPH: i32 = 13;
-const TAB_CLOSE_RADIUS: f32 = 5.0;
-/// The arrows at the ends of the tabs when they do not all fit (PROPOSAL: 21 x 34,
-/// radius 8, chevrons 15 at 62%); a press, or the wheel over the tabs, moves them a
-/// tab.
-const TAB_ARROW: i32 = 21;
 const STATUS: i32 = 34;
 const FIND_HEIGHT: i32 = 44;
 const FIND_FIELD: i32 = 170;
@@ -75,7 +60,6 @@ const FIND_REST: i32 = 300;
 const SMALL_BUTTON: i32 = 28;
 const SMALL_RADIUS: f32 = 6.0;
 const ASK_WIDTH: i32 = 440;
-const MENU_WIDTH: i32 = 233;
 /// The sidebar: 233 wide, padding 5 10 13 13; rows 29 high, radius 8.
 const SIDEBAR: i32 = 233;
 const SIDE_PAD: (i32, i32, i32, i32) = (5, 10, 13, 13);
@@ -83,6 +67,9 @@ const SIDE_PAD: (i32, i32, i32, i32) = (5, 10, 13, 13);
 /// monitor's page); narrower, the sidebar collapses by itself (under 233 + 1 + 377).
 const TEXT_MIN: i32 = 377;
 const ROW: i32 = 29;
+/// The sidebar's two lists' scroll containers.
+const TREE: &str = "editor.tree";
+const OUTLINE: &str = "editor.outline";
 const ROW_GLYPH: i32 = 15;
 const CHEVRON: i32 = 13;
 /// Each level of the folder tree is 16 further in; of the outline, 13.
@@ -98,9 +85,6 @@ const OUTLINE_BAR: (i32, i32) = (3, 15);
 const MAX_TREE_ROWS: usize = 4000;
 /// The minimap shows while the text keeps at least this width beside it (PROPOSAL).
 const MINIMAP_MIN_TEXT: i32 = 480;
-/// A tab's name is never cut shorter than this (PROPOSAL); tabs that do not fit
-/// then are not shown (Ctrl+Tab reaches them).
-const MIN_TAB_LABEL: i32 = 34;
 /// Two presses this close (and on the same place) are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// The text's MIME types, in order of preference (clipboard).
@@ -130,8 +114,6 @@ enum Target {
     /// A tab, by its id.
     Tab(u32),
     CloseTab(u32),
-    TabsBack,
-    TabsOn,
     NewTab,
     Find,
     Sidebar,
@@ -155,50 +137,42 @@ enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
-    NewTab,
     NewWindow,
     Open,
     Save,
     SaveAs,
-    Sidebar,
     CloseTab,
     CloseWindow,
 }
 
 impl Item {
-    const ALL: [Item; 8] = [
-        Item::NewTab,
-        Item::NewWindow,
-        Item::Open,
-        Item::Save,
-        Item::SaveAs,
-        Item::Sidebar,
-        Item::CloseTab,
-        Item::CloseWindow,
-    ];
-
-    fn label(self, sidebar: bool) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Item::NewTab => "New tab",
             Item::NewWindow => "New window",
             Item::Open => "Open…",
             Item::Save => "Save",
             Item::SaveAs => "Save as…",
-            Item::Sidebar if sidebar => "Hide sidebar",
-            Item::Sidebar => "Show sidebar",
             Item::CloseTab => "Close tab",
             Item::CloseWindow => "Close window",
         }
     }
 
+    /// The menus' set has no glyph for saving.
+    fn symbol(self) -> Option<Symbol> {
+        match self {
+            Item::NewWindow => Some(Symbol::App),
+            Item::Open => Some(Symbol::Folder),
+            Item::Save | Item::SaveAs => None,
+            Item::CloseTab | Item::CloseWindow => Some(Symbol::Close),
+        }
+    }
+
     fn keys(self) -> &'static str {
         match self {
-            Item::NewTab => "Ctrl+T",
             Item::NewWindow => "Ctrl+N",
             Item::Open => "Ctrl+O",
             Item::Save => "Ctrl+S",
             Item::SaveAs => "Shift+Ctrl+S",
-            Item::Sidebar => "Ctrl+B",
             Item::CloseTab => "Ctrl+W",
             Item::CloseWindow => "Shift+Ctrl+W",
         }
@@ -272,7 +246,7 @@ struct Drag {
 }
 
 /// A tab while another one is shown.
-struct Tab {
+struct Waiting {
     id: u32,
     ed: Rc<RefCell<Editor>>,
     path: Option<PathBuf>,
@@ -281,7 +255,7 @@ struct Tab {
     outline: Vec<Heading>,
 }
 
-impl Tab {
+impl Waiting {
     fn name(&self) -> String {
         name_of(self.path.as_deref())
     }
@@ -297,7 +271,7 @@ struct Win {
     stamp: Option<Stamp>,
     outline: Vec<Heading>,
     /// Every tab in order; the shown one's slot (`cur`) is empty.
-    tabs: Vec<Option<Tab>>,
+    tabs: Vec<Option<Waiting>>,
     cur: usize,
     /// The sidebar: docked, hidden or over the text (docs/plan.md, "Collapsible
     /// sidebars"); the user's choice lasts for the window's session.
@@ -306,12 +280,14 @@ struct Win {
     expanded: HashSet<PathBuf>,
     /// The folders read for the tree (read again when opened, after a save, or when
     /// the sidebar is shown again).
-    listings: HashMap<PathBuf, Vec<Entry>>,
+    listings: HashMap<PathBuf, Vec<FolderEntry>>,
     /// The tree's root as last shown.
     root: Option<PathBuf>,
     /// The first row shown of the tree and of the outline (the rest scroll).
     tree_first: usize,
     outline_first: usize,
+    /// How the two get there when they are built next (a key glides).
+    side_go: [Go; 2],
     tree_area: Option<NodeId>,
     outline_area: Option<NodeId>,
     minimap: Option<NodeId>,
@@ -325,15 +301,17 @@ struct Win {
     minimap_drag: bool,
     /// Rows the sidebar's sections show and have: [folder, outline] as (shown, all).
     side_rows: [(usize, usize); 2],
-    /// The first tab drawn when they do not all fit (the row scrolls by tabs).
-    tab_first: usize,
-    /// Bring the shown tab into view at the next build (it changed).
-    reveal_tab: bool,
-    /// The tab under the pointer (its close button shows), and whether the pointer is
-    /// on that button.
-    hover_tab: Option<(u32, bool)>,
-    /// The tabs did not all fit at the last build.
-    tabs_overflow: bool,
+    /// The first tab in the bar once the wheel moved them, and the one there now; Some
+    /// only while they do not all fit.
+    tab_first: Option<usize>,
+    tab_at: Option<usize>,
+    /// The tab under the pointer (its close button shows).
+    hover_tab: Option<u32>,
+    /// What in the bar is the editor's, what did not fit in it, and the menu.
+    bar_items: Vec<Rect>,
+    moved: Vec<Row<Target>>,
+    menu_node: Option<NodeId>,
+    menu_first: Option<NodeId>,
     /// The title last sent to the compositor.
     title_sent: String,
     size: (i32, i32),
@@ -541,7 +519,7 @@ impl EditorApp {
             app_id: "sash-text-editor".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         });
         let i = self.add_window(surface, file);
         self.active = Some(surface);
@@ -550,7 +528,7 @@ impl EditorApp {
     }
 
     /// A tab's state for `file` (an empty text if None).
-    fn new_tab(&mut self, file: Option<(PathBuf, String, Stamp)>) -> Tab {
+    fn new_tab(&mut self, file: Option<(PathBuf, String, Stamp)>) -> Waiting {
         let (path, stamp, doc, lang) = match file {
             Some((path, text, stamp)) => {
                 let name = name_of(Some(&path));
@@ -565,7 +543,7 @@ impl EditorApp {
         let outline = outline::headings(&mut ed.hl, &ed.doc.buf);
         let id = self.next_tab;
         self.next_tab += 1;
-        Tab {
+        Waiting {
             id,
             ed: Rc::new(RefCell::new(ed)),
             path,
@@ -579,7 +557,7 @@ impl EditorApp {
     fn add_window(&mut self, surface: SurfaceId, file: Option<(PathBuf, String, Stamp)>) -> usize {
         let tab = self.new_tab(file);
         let mut ui = Ui::new(
-            Node::column().named("Text Editor"),
+            Node::stack().align(Align::Start).named("Text Editor"),
             self.theme,
             Surface::Chrome,
         );
@@ -601,6 +579,7 @@ impl EditorApp {
             root: None,
             tree_first: 0,
             outline_first: 0,
+            side_go: [Go::Keep; 2],
             tree_area: None,
             outline_area: None,
             minimap: None,
@@ -610,10 +589,13 @@ impl EditorApp {
             pointer: (-1.0, -1.0),
             minimap_drag: false,
             side_rows: [(0, 0); 2],
-            tab_first: 0,
-            reveal_tab: true,
+            tab_first: None,
+            tab_at: None,
             hover_tab: None,
-            tabs_overflow: false,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
+            menu_node: None,
+            menu_first: None,
             title_sent: String::new(),
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
             scale: 1.0,
@@ -621,7 +603,7 @@ impl EditorApp {
                 maximized: false,
                 fullscreen: false,
                 focused: true,
-                own_bar: false,
+                bar_buttons: None,
             },
             text: None,
             find_field: None,
@@ -670,7 +652,7 @@ impl EditorApp {
             ed.matches.clear();
             ed.current = None;
         }
-        let shown = Tab {
+        let shown = Waiting {
             id: w.tab_id,
             ed: std::mem::replace(&mut w.ed, next.ed),
             path: std::mem::replace(&mut w.path, next.path),
@@ -680,8 +662,8 @@ impl EditorApp {
         };
         w.tab_id = next.id;
         w.tabs[w.cur] = Some(shown);
+        w.tab_first = None;
         w.cur = k;
-        w.reveal_tab = true;
         w.drag = None;
         w.clicks = None;
         w.ed.borrow_mut().focused = w.look.focused;
@@ -718,19 +700,6 @@ impl EditorApp {
                 (cur + n - 1) % n
             };
             self.switch_tab(i, k);
-        }
-    }
-
-    /// Scrolls the tab row by `by` tabs (when they do not all fit).
-    fn scroll_tabs(&mut self, i: usize, by: i64) {
-        let w = &mut self.windows[i];
-        if !w.tabs_overflow {
-            return;
-        }
-        let first = (w.tab_first as i64 + by).clamp(0, w.tabs.len() as i64 - 1) as usize;
-        if first != w.tab_first {
-            w.tab_first = first;
-            self.rebuild(i);
         }
     }
 
@@ -778,8 +747,7 @@ impl EditorApp {
             .and_then(|(x, y)| w.ui.hit(x, y))
             .and_then(|h| w.target(h));
         let hover = match hit {
-            Some(Target::Tab(id)) => Some((id, false)),
-            Some(Target::CloseTab(id)) => Some((id, true)),
+            Some(Target::Tab(id) | Target::CloseTab(id)) => Some(id),
             _ => None,
         };
         if hover != w.hover_tab {
@@ -1021,12 +989,17 @@ impl EditorApp {
         w.outline_area = None;
         w.minimap = None;
         w.side_first = None;
-        self.build_top_row(i, root);
+        w.menu_node = None;
+        w.menu_first = None;
+        let page = w.ui.add(
+            root,
+            Node::column().width(Size::Flex(1)).height(Size::Flex(1)),
+        );
+        let bar = self.build_bar(i, page);
         let w = &mut self.windows[i];
-        w.ui.add(root, hairline());
         // The text, and the sidebar over it when a narrow window shows it there.
         let area = w.ui.add(
-            root,
+            page,
             Node::stack()
                 .width(Size::Flex(1))
                 .height(Size::Flex(1))
@@ -1081,9 +1054,6 @@ impl EditorApp {
         if w.find.is_some() {
             self.build_find(i, body);
         }
-        if self.windows[i].menu {
-            self.build_menu(i, body);
-        }
         if self.windows[i].ask.is_some() {
             self.build_ask(i, body);
         }
@@ -1104,8 +1074,24 @@ impl EditorApp {
             w.ui.add(over, vertical_hairline());
         }
         let w = &mut self.windows[i];
-        w.ui.add(root, hairline());
-        self.build_status(i, root);
+        w.ui.add(page, hairline());
+        self.build_status(i, page);
+        // Laid out now: the bar's places, and the menu's under its button.
+        let w = &mut self.windows[i];
+        w.ui.end_batch();
+        w.bar_items = bar.items(&w.ui, Place::of(&w.look), w.menu);
+        w.ui.begin_batch();
+        if w.menu {
+            w.ui.set_inert(page, true);
+            let layer = w.ui.add(
+                root,
+                Node::stack()
+                    .width(Size::Flex(1))
+                    .height(Size::Flex(1))
+                    .align(Align::Start),
+            );
+            self.build_menu(i, layer);
+        }
         let w = &mut self.windows[i];
         // Focus back where it was: the text, or the same control.
         let want = if w.ask.is_some() {
@@ -1124,7 +1110,7 @@ impl EditorApp {
                     Target::Tab(_) => w.node_of(&Target::Tab(w.tab_id)),
                     t => w.node_of(t),
                 })
-                .or(w.text)
+                .or(if w.menu { w.menu_first } else { w.text })
         };
         w.ui.refocus(want);
         w.title_shown = w.name();
@@ -1135,202 +1121,52 @@ impl EditorApp {
         self.update_status(i);
     }
 
-    fn build_top_row(&mut self, i: usize, root: NodeId) {
-        let icons = [
-            self.symbol(Symbol::Close),
-            self.symbol(Symbol::FileText),
-            self.symbol(Symbol::Search),
-            self.symbol(Symbol::Menu),
-            self.symbol(Symbol::Plus),
-            self.symbol(Symbol::Sidebar),
-            self.symbol(Symbol::ChevronLeft),
-            self.symbol(Symbol::ChevronRight),
-        ];
+    /// The window's bar (docs/design.md, "WINDOW BAR"; design 15): the tabs and New tab;
+    /// Find, the sidebar's toggle and the menu.
+    fn build_bar(&mut self, i: usize, page: NodeId) -> Built<Target> {
         let w = &mut self.windows[i];
-        // Under Sash's bar, which has the window buttons and moves the window.
-        let row = w.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOP_ROW))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(5)
-                .align(Align::Center),
-        );
-        // The tabs: the file's name, and a dot while it has unsaved changes; the
-        // shown one on the overlay at 12% in the text token, the others bare in the
-        // secondary token.
         let tabs = w.tab_list();
-        let reserved = 13 + 13 + 3 * BUTTON + 2 * 8 + BUTTON + 5 * 3;
-        let available = w.size.0 - reserved;
-        let names: Vec<f32> = {
-            let mut g = self.glyphs.borrow_mut();
-            tabs.iter()
-                .map(|t| g.ui_width(&t.1, 13.0, 500).ceil())
-                .collect()
+        let shown = tabs.iter().position(|t| t.3).unwrap_or(0);
+        let tab = |(id, name, unsaved, _): (u32, String, bool, bool)| Tab {
+            name: ClientText::from(name.as_str()).into(),
+            action: Target::Tab(id),
+            close: Target::CloseTab(id),
+            unsaved,
+            pointed: w.hover_tab == Some(id),
         };
-        // Every tab keeps the dot's slot (the close button shows there on hover), so
-        // nothing moves when the pointer comes or goes.
-        let chrome = 13 + TAB_GLYPH + 8 + 8 + DOT_SLOT + 8;
-        let reveal = std::mem::take(&mut w.reveal_tab);
-        let layout = tab_layout(&names, available, chrome, w.tab_first, w.cur, reveal);
-        w.tab_first = layout.first;
-        w.tabs_overflow = layout.overflow;
-        let cap = layout.cap;
-        let arrow = |w: &mut Win,
-                     icon: Rc<dyn sash_ui::IconSource>,
-                     name: &'static str,
-                     target: Target,
-                     on: bool| {
-            let b = w.ui.add(
-                row,
-                Node::stack()
-                    .width(Size::Fixed(TAB_ARROW))
-                    .height(Size::Fixed(BUTTON))
-                    .align(Align::Center)
-                    .radius(RADIUS)
-                    .pressable(name),
-            );
-            let level = if on {
-                TextLevel::Secondary
-            } else {
-                TextLevel::Tertiary
-            };
-            w.ui.add(b, Node::icon(icon).icon_size(TAB_GLYPH).level(level));
-            w.targets.push((b, target));
+        let tabs = tabs.into_iter().map(tab).collect();
+        let find = Button::glyph(Symbol::Search, "Find", Target::Find);
+        let side = window_bar::sidebar_button(&w.sidebar, Target::Sidebar);
+        let bar = Bar {
+            from: 0,
+            left: vec![
+                Thing::Tabs(tabs, shown, w.tab_first),
+                Thing::Button(
+                    Button::glyph(Symbol::Plus, "New tab", Target::NewTab).keys("Ctrl+T"),
+                ),
+            ],
+            middle: None,
+            right: vec![
+                Thing::Button(find.on(w.find.is_some()).keys("Ctrl+F")),
+                Thing::Button(side),
+            ],
+            menu: Target::Menu,
+            has_menu: true,
+            menu_open: w.menu,
         };
-        if layout.overflow {
-            let back = layout.first > 0;
-            arrow(w, icons[6].clone(), "Earlier tabs", Target::TabsBack, back);
-        }
-        let hover = w.hover_tab;
-        for (k, (id, name, unsaved, current)) in tabs.into_iter().enumerate() {
-            if !layout.shown.contains(&k) {
-                continue;
-            }
-            let mut node = Node::row()
-                .height(Size::Fixed(BUTTON))
-                .radius(RADIUS)
-                .padding(insets(0, 8, 0, 13))
-                .spacing(8)
-                .align(Align::Center)
-                .pressable(ClientText::from(name.as_str()))
-                .checked(current);
-            if current {
-                node = node.fill(Paint::Overlay(Overlay::Strong));
-            }
-            let tab = w.ui.add(row, node);
-            let level = if current {
-                TextLevel::Primary
-            } else {
-                TextLevel::Secondary
-            };
-            w.ui.add(
-                tab,
-                Node::icon(icons[1].clone())
-                    .icon_size(TAB_GLYPH)
-                    .level(level),
-            );
-            let mut label = Node::label(ClientText::from(name.as_str()))
-                .text_style(TextStyle::new(13.0, 500))
-                .level(level);
-            if names[k] > cap as f32 {
-                label = label.width(Size::Fixed(cap));
-            }
-            w.ui.add(tab, label);
-            let hovered = hover.filter(|(h, _)| *h == id);
-            let mut slot = Node::stack()
-                .width(Size::Fixed(DOT_SLOT))
-                .height(Size::Fixed(DOT_SLOT))
-                .align(Align::Center);
-            if let Some((_, on_button)) = hovered {
-                // The close button: the tab's own name in its accessible name.
-                slot = slot
-                    .radius(TAB_CLOSE_RADIUS)
-                    .pressable(ClientText::from(name.as_str()).prefixed("Close"));
-                if on_button {
-                    slot = slot.fill(Paint::Overlay(Overlay::Strong));
-                }
-                let b = w.ui.add(tab, slot);
-                let glyph = if on_button { TextLevel::Primary } else { level };
-                w.ui.add(
-                    b,
-                    Node::icon(icons[0].clone())
-                        .icon_size(TAB_CLOSE_GLYPH)
-                        .level(glyph),
-                );
-                w.targets.push((b, Target::CloseTab(id)));
-            } else if unsaved {
-                let slot = w.ui.add(tab, slot.named("Unsaved changes"));
-                w.ui.add(
-                    slot,
-                    Node::stack()
-                        .width(Size::Fixed(DOT))
-                        .height(Size::Fixed(DOT))
-                        .radius(DOT as f32 / 2.0)
-                        .fill(Paint::Accent),
-                );
-            } else {
-                w.ui.add(tab, slot);
-            }
-            w.targets.push((tab, Target::Tab(id)));
-        }
-        if layout.overflow {
-            let on = layout.shown.last().is_some_and(|&k| k + 1 < names.len());
-            arrow(w, icons[7].clone(), "Later tabs", Target::TabsOn, on);
-        }
-        // "+": a new tab (the overlay at 8%, the glyph at 62%).
-        let plus = w.ui.add(
-            row,
-            Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("New tab"),
-        );
-        w.ui.add(
-            plus,
-            Node::icon(icons[4].clone())
-                .icon_size(TOOL_GLYPH)
-                .level(TextLevel::Secondary),
-        );
-        w.targets.push((plus, Target::NewTab));
-        // The rest of the row moves the window.
-        w.ui.add(row, Node::spacer());
-        let tools = w.ui.add(row, Node::row().spacing(8).align(Align::Center));
-        let find_on = w.find.is_some();
-        let side_on = w.sidebar.shown();
-        let side_name = w.sidebar.button_name();
-        let menu_on = w.menu;
-        for (icon, name, target, on) in [
-            (icons[2].clone(), "Find", Target::Find, find_on),
-            (icons[5].clone(), side_name, Target::Sidebar, side_on),
-            (icons[3].clone(), "Menu", Target::Menu, menu_on),
-        ] {
-            let mut node = Node::stack()
-                .width(Size::Fixed(BUTTON))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(name)
-                .checked(on);
-            node = if on {
-                node.fill(Paint::Overlay(Overlay::Strong))
-                    .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-            } else {
-                node.fill(Paint::Overlay(Overlay::Pressed))
-            };
-            let b = w.ui.add(tools, node);
-            let level = if on {
-                TextLevel::Primary
-            } else {
-                TextLevel::Secondary
-            };
-            w.ui.add(b, Node::icon(icon).icon_size(TOOL_GLYPH).level(level));
-            w.targets.push((b, target));
-        }
+        let place = Place::of(&w.look);
+        w.ui.set_clear_top(place.clear_top());
+        let mut built = window_bar::add(&mut w.ui, page, &self.loader, &bar, place);
+        w.targets.extend(built.controls.iter().cloned());
+        w.moved = std::mem::take(&mut built.moved);
+        let all: Vec<u32> = w.tab_list().iter().map(|t| t.0).collect();
+        let hidden = w.moved.iter().any(|r| matches!(r.action, Target::Tab(_)));
+        let first = built.controls.iter().find_map(|(_, t)| match t {
+            Target::Tab(id) => all.iter().position(|x| x == id),
+            _ => None,
+        });
+        w.tab_at = first.filter(|_| hidden);
+        built
     }
 
     /// The sidebar (X2): "Folder" and the tree of the shown file's folder, "Outline"
@@ -1353,10 +1189,11 @@ impl EditorApp {
             }
             w.root = root.clone();
             w.tree_first = 0;
+            w.side_go[0] = Go::Jump;
         }
-        let mut rows: Vec<(usize, Entry)> = Vec::new();
+        let mut rows: Vec<(usize, FolderEntry)> = Vec::new();
         if let Some(root) = &root {
-            let entry = Entry {
+            let entry = FolderEntry {
                 path: root.clone(),
                 name: name_of(Some(root)),
                 dir: true,
@@ -1366,7 +1203,7 @@ impl EditorApp {
         let outline = w.outline.clone();
         let heading = outline::current(&outline, w.ed.borrow().doc.sel.caret.line);
         // How many rows each section shows.
-        let height = w.size.1 - TOP_ROW - 1 - STATUS - 1 - SIDE_PAD.0 - SIDE_PAD.2;
+        let height = w.size.1 - BAR - STATUS - 1 - SIDE_PAD.0 - SIDE_PAD.2;
         let headers = FOLDER_HEADER
             + if outline.is_empty() {
                 0
@@ -1413,11 +1250,27 @@ impl EditorApp {
         header(w, "Folder", 8);
         let area = w.ui.add(
             side,
-            Node::column().width(Size::Flex(1)).named("Folder").group(),
+            Node::column()
+                .width(Size::Flex(1))
+                .height(Size::Fixed(tree_rows_shown as i32 * ROW))
+                .scrolls(TREE)
+                .named("Folder")
+                .group(),
         );
         w.tree_area = Some(area);
         let open = w.path.clone();
-        for (depth, entry) in rows.into_iter().skip(w.tree_first).take(tree_rows_shown) {
+        let (built, before) = w.ui.place_rows(
+            TREE,
+            rows.iter().map(|_| ROW),
+            rows.len().saturating_sub(tree_rows_shown),
+            tree_rows_shown as i32 * ROW,
+            w.tree_first,
+            std::mem::take(&mut w.side_go[0]),
+        );
+        if before > 0 {
+            w.ui.add(area, Node::row().height(Size::Fixed(before)));
+        }
+        for (depth, entry) in rows.into_iter().skip(built.start).take(built.len()) {
             let current = !entry.dir && open.as_deref() == Some(entry.path.as_path());
             let left = 5 + depth as i32 * TREE_STEP;
             let mut node = Node::row()
@@ -1478,14 +1331,30 @@ impl EditorApp {
             header(w, "Outline", 16);
             let area = w.ui.add(
                 side,
-                Node::column().width(Size::Flex(1)).named("Outline").group(),
+                Node::column()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(outline_rows as i32 * ROW))
+                    .scrolls(OUTLINE)
+                    .named("Outline")
+                    .group(),
             );
             w.outline_area = Some(area);
+            let (built, before) = w.ui.place_rows(
+                OUTLINE,
+                outline.iter().map(|_| ROW),
+                outline.len().saturating_sub(outline_rows),
+                outline_rows as i32 * ROW,
+                w.outline_first,
+                std::mem::take(&mut w.side_go[1]),
+            );
+            if before > 0 {
+                w.ui.add(area, Node::row().height(Size::Fixed(before)));
+            }
             for (k, h) in outline
                 .iter()
                 .enumerate()
-                .skip(w.outline_first)
-                .take(outline_rows)
+                .skip(built.start)
+                .take(built.len())
             {
                 let current = heading == Some(k);
                 let left = 10 + (i32::from(h.level) - 1) * OUTLINE_STEP;
@@ -1636,50 +1505,48 @@ impl EditorApp {
         }
     }
 
-    fn build_menu(&mut self, i: usize, body: NodeId) {
+    /// The menu behind the three dots.
+    fn build_menu(&mut self, i: usize, layer: NodeId) {
         let w = &mut self.windows[i];
-        let place = w.ui.add(
-            body,
-            Node::column()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .padding(insets(5, 13, 5, 13))
-                .align(Align::End),
+        let row = |item: Item| {
+            let row = Row::new(item.label(), Target::Item(item)).keys(item.keys());
+            Entry::Row(match item.symbol() {
+                Some(symbol) => row.glyph(symbol),
+                None => row,
+            })
+        };
+        let new_tab = Row::new("New tab", Target::NewTab).keys("Ctrl+T");
+        // The sidebar's toggle is always in the bar (design 15), or among what did not fit.
+        let own = vec![
+            Entry::Row(new_tab.glyph(Symbol::Plus)),
+            row(Item::NewWindow),
+            row(Item::Open),
+            Entry::Divider,
+            row(Item::Save),
+            row(Item::SaveAs),
+            Entry::Divider,
+            row(Item::CloseTab),
+            row(Item::CloseWindow),
+        ];
+        let entries = window_bar::entries(&w.moved, own);
+        let anchor = w
+            .node_of(&Target::Menu)
+            .and_then(|n| w.ui.tree().get(n))
+            .map(|n| n.rect())
+            .unwrap_or_default();
+        let (menu, rows) = window_bar::add_menu(
+            &mut w.ui,
+            layer,
+            anchor,
+            false,
+            "Menu",
+            &entries,
+            &self.loader,
         );
-        // As tall as its rows, or the room under the top row in a short window, where
-        // it scrolls (the focus brings each row into view).
-        let rows = Item::ALL.len() as i32 * BUTTON + 5 + 5;
-        let room = w.size.1 - TOP_ROW - 1 - 1 - STATUS - 5 - 5;
-        let menu = w.ui.add(
-            place,
-            Node::column()
-                .width(Size::Fixed(MENU_WIDTH))
-                .height(Size::Fixed(rows.min(room).max(BUTTON)))
-                .fill(Paint::Surface(Surface::Raised))
-                .radius(13.0)
-                .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-                .padding(insets(5, 5, 5, 5))
-                .scrolls("editor.menu")
-                .named("Menu"),
-        );
-        let sidebar = w.sidebar.shown();
-        for item in Item::ALL {
-            let label = item.label(sidebar);
-            let row = w.ui.add(
-                menu,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(BUTTON))
-                    .radius(RADIUS)
-                    .padding(insets(0, 10, 0, 10))
-                    .align(Align::Center)
-                    .pressable(label),
-            );
-            w.ui.add(row, Node::label(label));
-            w.ui.add(row, Node::spacer());
-            w.ui.add(row, Node::label(item.keys()).level(TextLevel::Secondary));
-            w.targets.push((row, Target::Item(item)));
-        }
+        w.menu_node = Some(menu);
+        w.menu_first = rows.first().map(|r| r.0);
+        // Before the bar's: a row does what a control in the bar does too.
+        w.targets.splice(0..0, rows);
     }
 
     fn build_ask(&mut self, i: usize, body: NodeId) {
@@ -2207,17 +2074,13 @@ impl EditorApp {
     }
 
     fn item(&mut self, ctl: &mut Ctl, i: usize, item: Item) {
-        self.windows[i].menu = false;
-        self.rebuild(i);
         match item {
-            Item::NewTab => self.add_tab(i, None),
             Item::NewWindow => {
                 self.open_window(ctl, None);
             }
             Item::Open => self.ask(i, Ask::Open),
             Item::Save => self.save(ctl, i, After::Nothing, false),
             Item::SaveAs => self.ask(i, Ask::SaveAs(After::Nothing)),
-            Item::Sidebar => self.toggle_sidebar(i),
             Item::CloseTab => self.request_close_tab(ctl, i),
             Item::CloseWindow => self.request_close_window(ctl, i),
         }
@@ -2408,21 +2271,35 @@ impl EditorApp {
                 .is_some_and(|r| r.contains(x as i32, y as i32))
         };
         let (tree, outline) = (inside(w.tree_area), inside(w.outline_area));
-        let mut step = |first: usize| {
-            let rows = w.ui.wheel_rows(dy) as isize;
-            first.saturating_add_signed(rows)
-        };
-        if tree {
-            w.tree_first = step(w.tree_first);
-        } else if outline {
-            w.outline_first = step(w.outline_first);
+        if tree || outline {
+            let list = if tree { TREE } else { OUTLINE };
+            let notch = sash_ui::input::WHEEL_NOTCH as i32;
+            if !w.ui.follow_rows(list, dy, notch) {
+                let rows = w.ui.wheel_rows(dy) as isize;
+                w.ui.roll_rows(list, rows);
+            }
         } else {
             let side =
-                w.sidebar.shown() && x >= 0.0 && x < f64::from(SIDEBAR) && y > f64::from(TOP_ROW);
+                w.sidebar.shown() && x >= 0.0 && x < f64::from(SIDEBAR) && y > f64::from(BAR);
             return side;
         }
-        self.rebuild(i);
+        self.settle_sidebar(i);
         true
+    }
+
+    /// The first rows shown follow what scrolled; the rows that came to show are built.
+    fn settle_sidebar(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        if let Some(top) = w.ui.row_at_top(TREE) {
+            w.tree_first = top;
+        }
+        if let Some(top) = w.ui.row_at_top(OUTLINE) {
+            w.outline_first = top;
+        }
+        if w.ui.rows_stale(TREE) || w.ui.rows_stale(OUTLINE) {
+            self.rebuild(i);
+            self.windows[i].ui.point_again();
+        }
     }
 
     /// An arrow that moves the focus past the first or last row a sidebar section shows
@@ -2476,6 +2353,7 @@ impl EditorApp {
         } else {
             *first -= 1;
         }
+        w.side_go[section] = Go::Glide;
         self.rebuild(i);
         let w = &mut self.windows[i];
         let node = w.node_of(&target);
@@ -2618,6 +2496,18 @@ impl EditorApp {
     }
 
     fn input(&mut self, ctl: &mut Ctl, i: usize, input: Input, now: Duration) {
+        self.windows[i].ed.borrow_mut().now = now;
+        // A press on text on its way somewhere stops it: it hits what is seen.
+        if let Input::Pointer(
+            Pointer::Press { x, y } | Pointer::Menu { x, y } | Pointer::Middle { x, y },
+        ) = input
+            && let w = &self.windows[i]
+            && w.text_rect()
+                .is_some_and(|r| r.contains(x as i32, y as i32))
+            && w.ed.borrow_mut().stop_glide()
+        {
+            self.repaint_all(i);
+        }
         match &input {
             Input::Modifiers(m) => {
                 self.mods = *m;
@@ -2693,18 +2583,35 @@ impl EditorApp {
             self.flush(ctl, i);
             return;
         }
-        if let Input::Pointer(p) = input {
+        if self.windows[i].menu
+            && let Input::Pointer(p) = &input
+        {
+            // The menu has the pointer; a press beside it only closes it.
+            let w = &mut self.windows[i];
+            let (x, y) = w.pointer;
+            let inside = w
+                .menu_node
+                .and_then(|m| w.ui.tree().get(m))
+                .is_some_and(|m| m.rect().contains(x as i32, y as i32));
+            if matches!(p, Pointer::Press { .. }) && !inside {
+                self.close_menu(i);
+                self.flush(ctl, i);
+                return;
+            }
+        } else if let Input::Pointer(p) = input {
             match p {
                 Pointer::Scroll { dy } | Pointer::ScrollSideways { dx: dy }
-                    if self.windows[i].pointer.1 < f64::from(TOP_ROW)
-                        && self.windows[i].pointer.1 >= 0.0 =>
+                    if (0.0..f64::from(BAR)).contains(&self.windows[i].pointer.1) =>
                 {
-                    // The wheel over the top row moves the tabs (a notch a tab).
-                    let by = self.windows[i].ui.wheel_rows(dy);
-                    if by != 0 {
-                        self.scroll_tabs(i, i64::from(by));
+                    // The wheel over the bar moves the tabs (a notch a tab).
+                    let w = &mut self.windows[i];
+                    let by = w.ui.wheel_rows(dy) as isize;
+                    if let Some(at) = w.tab_at {
+                        let last = w.tabs.len() - 1;
+                        w.tab_first = Some(at.saturating_add_signed(by).min(last));
+                        self.rebuild(i);
+                        self.flush(ctl, i);
                     }
-                    self.flush(ctl, i);
                     return;
                 }
                 Pointer::Scroll { dy } if !self.mods.shift && self.scroll_sidebar(i, dy) => {
@@ -2733,7 +2640,7 @@ impl EditorApp {
             let w = &mut self.windows[i];
             if w.sidebar.mode() == SidebarMode::Over {
                 let (x, y) = w.pointer;
-                let below_top = y > f64::from(TOP_ROW);
+                let below_top = y > f64::from(BAR);
                 if below_top && x >= f64::from(SIDEBAR + 1) {
                     if matches!(p, Pointer::Press { .. }) && w.sidebar.close_over() {
                         self.rebuild(i);
@@ -2748,7 +2655,7 @@ impl EditorApp {
             let over_side = {
                 let w = &self.windows[i];
                 w.sidebar.mode() == SidebarMode::Over
-                    && w.pointer.1 > f64::from(TOP_ROW)
+                    && w.pointer.1 > f64::from(BAR)
                     && w.pointer.0 < f64::from(SIDEBAR + 1)
             };
             if !over_side && (self.minimap_pointer(i, p) || self.text_pointer(i, p, now)) {
@@ -2770,15 +2677,6 @@ impl EditorApp {
                     // for the answer.
                     return;
                 }
-                // A press outside the menu closes it.
-                if w.menu
-                    && !hit
-                        .and_then(|h| w.target(h))
-                        .is_some_and(|t| matches!(t, Target::Item(_) | Target::Menu))
-                {
-                    w.menu = false;
-                    self.rebuild(i);
-                }
             }
         }
         let w = &mut self.windows[i];
@@ -2787,6 +2685,9 @@ impl EditorApp {
             ctl.damage(w.surface, *rect);
         }
         self.react(ctl, i);
+        if i < self.windows.len() {
+            self.settle_sidebar(i);
+        }
         self.flush(ctl, i);
     }
 
@@ -2824,8 +2725,7 @@ impl EditorApp {
                     if w.ask.is_some() {
                         self.answer(ctl, i, Answer::Cancel);
                     } else if w.menu {
-                        w.menu = false;
-                        self.rebuild(i);
+                        self.close_menu(i);
                     } else if w.sidebar.close_over() {
                         self.rebuild(i);
                         let w = &mut self.windows[i];
@@ -2839,7 +2739,19 @@ impl EditorApp {
         }
     }
 
+    /// Takes the menu away; the keyboard goes back to the text.
+    fn close_menu(&mut self, i: usize) {
+        self.windows[i].menu = false;
+        self.rebuild(i);
+        let w = &mut self.windows[i];
+        w.ui.focus_quietly(w.text);
+    }
+
     fn activate(&mut self, ctl: &mut Ctl, i: usize, target: Target) {
+        if self.windows[i].menu && target != Target::Menu {
+            // A row of the menu was chosen.
+            self.close_menu(i);
+        }
         match target {
             Target::Tab(id) => {
                 let w = &self.windows[i];
@@ -2858,8 +2770,6 @@ impl EditorApp {
                 }
             }
             Target::CloseTab(id) => self.close_tab_by_id(ctl, i, id),
-            Target::TabsBack => self.scroll_tabs(i, -1),
-            Target::TabsOn => self.scroll_tabs(i, 1),
             Target::Sidebar => self.toggle_sidebar(i),
             Target::Entry(_) | Target::Heading(_) if self.windows[i].ask.is_some() => {}
             Target::Entry(path) => {
@@ -2907,8 +2817,7 @@ impl EditorApp {
                 self.rebuild(i);
                 let w = &mut self.windows[i];
                 if w.menu {
-                    let first = w.node_of(&Target::Item(Item::ALL[0]));
-                    w.ui.set_focus(first);
+                    w.ui.set_focus(w.menu_first);
                 }
             }
             Target::Item(item) => self.item(ctl, i, item),
@@ -2950,6 +2859,7 @@ impl EditorApp {
             for rect in w.ui.take_damage().rects() {
                 ctl.damage(w.surface, *rect);
             }
+            ctl.set_bar_items(w.surface, w.bar_items.clone());
         }
     }
 
@@ -3030,11 +2940,11 @@ fn vertical_hairline() -> Node {
 /// The tree's rows under `entry` (itself first), folders opened as `expanded` says,
 /// read into `listings` when not read yet.
 fn tree_rows(
-    listings: &mut HashMap<PathBuf, Vec<Entry>>,
+    listings: &mut HashMap<PathBuf, Vec<FolderEntry>>,
     expanded: &HashSet<PathBuf>,
-    entry: Entry,
+    entry: FolderEntry,
     depth: usize,
-    out: &mut Vec<(usize, Entry)>,
+    out: &mut Vec<(usize, FolderEntry)>,
 ) {
     if out.len() >= MAX_TREE_ROWS {
         return;
@@ -3051,84 +2961,6 @@ fn tree_rows(
         .clone();
     for child in children {
         tree_rows(listings, expanded, child, depth + 1, out);
-    }
-}
-
-/// How the tabs share the top row.
-struct TabLayout {
-    /// The width names are cut at (i32::MAX: none is cut).
-    cap: i32,
-    /// The tabs drawn, in order.
-    shown: Vec<usize>,
-    /// The first tab drawn.
-    first: usize,
-    /// Not every tab fits: the row scrolls and has its arrows.
-    overflow: bool,
-}
-
-/// Names are cut, all to the same width, down to MIN_TAB_LABEL; when the tabs still do
-/// not fit, the row shows the tabs from `first` that fit beside its two arrows (and
-/// moves `first` to show the tab `cur` when `reveal`), as a browser's tab strip.
-fn tab_layout(
-    names: &[f32],
-    available: i32,
-    chrome: i32,
-    first: usize,
-    cur: usize,
-    reveal: bool,
-) -> TabLayout {
-    let width = |cap: i32, n: usize, k0: usize| -> i32 {
-        names[k0..k0 + n]
-            .iter()
-            .map(|w| chrome + (w.ceil() as i32).min(cap) + 5)
-            .sum()
-    };
-    let n = names.len();
-    let all = |cap| TabLayout {
-        cap,
-        shown: (0..n).collect(),
-        first: 0,
-        overflow: false,
-    };
-    if width(i32::MAX, n, 0) <= available {
-        return all(i32::MAX);
-    }
-    let mut cap = names.iter().map(|w| w.ceil() as i32).max().unwrap_or(0);
-    while cap > MIN_TAB_LABEL && width(cap, n, 0) > available {
-        cap -= 1;
-    }
-    if width(cap, n, 0) <= available {
-        return all(cap);
-    }
-    let cap = MIN_TAB_LABEL;
-    let room = available - 2 * (TAB_ARROW + 5);
-    // How many fit from `k0`.
-    let fit = |k0: usize| {
-        let mut count = 0;
-        while k0 + count < n && width(cap, count + 1, k0) <= room {
-            count += 1;
-        }
-        count.max(1)
-    };
-    // Never past the point where the last tab is at the end.
-    let mut last_first = n - 1;
-    while last_first > 0 && fit(last_first - 1) + last_first > n {
-        last_first -= 1;
-    }
-    let mut first = first.min(last_first);
-    if reveal {
-        if cur < first {
-            first = cur;
-        }
-        while cur >= first + fit(first) {
-            first += 1;
-        }
-    }
-    TabLayout {
-        cap,
-        shown: (first..first + fit(first)).collect(),
-        first,
-        overflow: true,
     }
 }
 
@@ -3173,6 +3005,7 @@ impl App for EditorApp {
                 self.sync_text_size(i);
                 self.apply_blur(ctl, i);
                 self.windows[i].ui.take_damage();
+                self.flush(ctl, i);
             }
             Event::Closed { surface } => {
                 if let Some(i) = self.index(surface) {
@@ -3238,13 +3071,20 @@ impl App for EditorApp {
     }
 
     fn animating(&self, surface: SurfaceId) -> bool {
-        self.index(surface)
-            .is_some_and(|i| self.windows[i].ui.animating())
+        self.index(surface).is_some_and(|i| {
+            let w = &self.windows[i];
+            w.ui.animating() || w.ed.borrow().gliding()
+        })
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
         if let Some(i) = self.index(surface) {
-            for rect in View::frame(&mut self.windows[i].ui, now).rects() {
+            if self.windows[i].ed.borrow_mut().frame(now) {
+                self.repaint_all(i);
+            }
+            self.windows[i].ui.advance(now);
+            self.settle_sidebar(i);
+            for rect in self.windows[i].ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
         }
@@ -3260,6 +3100,7 @@ impl EditorApp {
             if ed.size != (r.w, r.h) {
                 ed.size = (r.w, r.h);
                 ed.reveal_caret();
+                ed.land();
             }
         }
     }
@@ -3617,17 +3458,24 @@ pub mod testing {
             Some((r.x, r.y, r.w, r.h))
         }
 
-        /// Where the close button shown on a tab is (x, y, w, h), if one shows.
-        pub fn tab_close_rect_for_tests(&self, surface: SurfaceId) -> Option<(i32, i32, i32, i32)> {
+        /// Where tab `k`'s close button is (x, y, w, h), if it shows.
+        pub fn tab_close_rect_for_tests(
+            &self,
+            surface: SurfaceId,
+            k: usize,
+        ) -> Option<(i32, i32, i32, i32)> {
             let i = self.index(surface).expect("window");
             let w = &self.windows[i];
-            let n = w
-                .targets
-                .iter()
-                .find(|(_, t)| matches!(t, Target::CloseTab(_)))
-                .map(|(n, _)| *n)?;
-            let r = w.ui.drawn_rect(n)?;
+            let id = w.tabs[k].as_ref().map_or(w.tab_id, |t| t.id);
+            let r = w
+                .node_of(&Target::CloseTab(id))
+                .and_then(|n| w.ui.drawn_rect(n))?;
             Some((r.x, r.y, r.w, r.h))
+        }
+
+        /// What in the bar is the editor's.
+        pub fn bar_items_for_tests(&self, surface: SurfaceId) -> &[Rect] {
+            &self.windows[self.index(surface).expect("window")].bar_items
         }
 
         /// The windows open.

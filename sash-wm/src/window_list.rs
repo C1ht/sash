@@ -56,7 +56,7 @@ const GRABS: usize = 4;
 pub(crate) const STRINGS_PER_SECOND: u32 = 20;
 const STRINGS_INTERVAL: Duration = Duration::from_millis(1000 / STRINGS_PER_SECOND as u64);
 /// The version of sash_shell_v1 sash-wm offers.
-const VERSION: u32 = 27;
+const VERSION: u32 = 30;
 /// The first version with workspaces (events, requests and the workspace switcher).
 pub(crate) const WORKSPACES_SINCE: u32 = 16;
 
@@ -787,6 +787,10 @@ impl Dispatch<SashShellV1, ()> for Sash {
             Request::StartSystemMonitor => state.start_system_monitor(),
             Request::StartCalculator => state.start_calculator(),
             Request::StartCalendar => state.start_calendar(),
+            Request::PlaceApps { how } => {
+                state.trust.placed_by = (how != 0).then(|| resource.clone());
+                state.trust.placed_slowly = how == 2;
+            }
             Request::StartNew { app } => {
                 use crate::trust::App;
                 let app = match app.into_result() {
@@ -798,6 +802,7 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     Ok(sash_shell_v1::App::SystemMonitor) => App::SystemMonitor,
                     Ok(sash_shell_v1::App::Calculator) => App::Calculator,
                     Ok(sash_shell_v1::App::Calendar) => App::Calendar,
+                    Ok(sash_shell_v1::App::Terminal) => App::Terminal,
                     // An unknown value starts nothing.
                     _ => return,
                 };
@@ -914,6 +919,19 @@ impl Dispatch<SashShellV1, ()> for Sash {
                     state.show_app_windows(id);
                 }
             }
+            Request::SetMaximized {
+                identifier,
+                maximized,
+            } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.maximize_window(id, maximized != 0);
+                }
+            }
+            Request::SetOnTop { identifier, on_top } => {
+                if let Some(id) = state.window_list.window(&identifier) {
+                    state.keep_window_on_top(id, on_top != 0);
+                }
+            }
             Request::ForceQuit { identifier } => {
                 if let Some(id) = state.window_list.window(&identifier) {
                     state.force_quit(id);
@@ -985,6 +1003,9 @@ impl Dispatch<SashShellV1, ()> for Sash {
         state.window_list.shells.retain(|s| s != resource);
         // What it mirrored for the screen reader goes with it.
         state.screen_reader_shell_gone(resource);
+        if state.trust.placed_by.as_ref() == Some(resource) {
+            state.trust.placed_by = None;
+        }
         state.emoji_shell_gone();
         // The shell's menu went with it.
         state.clear_menu_previews();

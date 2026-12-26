@@ -540,6 +540,7 @@ impl SoftwareApp {
 
     pub(super) fn build_over(&mut self, layer: NodeId, over: Over, anchor: Option<Rect>) {
         let (title, message, action, tone): (Text, Text, &str, Tone) = match &over {
+            Over::Menu(Menu::Bar) => return self.build_bar_menu(layer),
             Over::Menu(menu) => return self.build_menu(layer, menu, anchor.unwrap_or_default()),
             Over::Shots(i) => return self.build_shots(layer, *i),
             Over::Install(id) => (
@@ -627,6 +628,7 @@ impl SoftwareApp {
     fn build_menu(&mut self, layer: NodeId, menu: &Menu, anchor: Rect) {
         // The text, what it does, whether it is the choice now, whether it destroys.
         let items: Vec<(&'static str, Target, Option<bool>, bool)> = match menu {
+            Menu::Bar => Vec::new(),
             Menu::Sort => {
                 let titles: &[&'static str] = match self.page {
                     Page::Installed => &INSTALLED_SORTS,

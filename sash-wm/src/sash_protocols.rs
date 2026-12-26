@@ -63,6 +63,23 @@ pub mod blur {
     wayland_scanner::generate_server_code!("../protocols/sash-blur-v1.xml");
 }
 
+/// sash_window_bar_v1: first-party apps' things in the window bar (docs/design.md,
+/// "WINDOW BAR").
+pub mod window_bar {
+    use smithay::reexports::wayland_server;
+    use smithay::reexports::wayland_server::backend as wayland_backend;
+    use smithay::reexports::wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_server::backend as wayland_backend;
+        use smithay::reexports::wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/sash-window-bar-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("../protocols/sash-window-bar-v1.xml");
+}
+
 /// sash_text_editor_v1: opening files in the Text Editor (CLAUDE.md, "Text Editor").
 pub mod text_editor {
     use smithay::reexports::wayland_server;

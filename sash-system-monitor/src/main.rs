@@ -7,6 +7,8 @@ use sash_system_monitor::app;
 use sash_ui::app::Runtime;
 
 fn main() {
+    // Apps opened from here get groups of their own, if this one has (scope.rs).
+    sash_ui::scope::place_apps_if_placed(sash_ui::scope::Systemd::system);
     let result = Runtime::connect_env(app::system(), |a, ctl| a.start(ctl)).and_then(Runtime::run);
     if let Err(err) = result {
         eprintln!("sash-system-monitor: {err}");

@@ -20,9 +20,8 @@ use super::jobs::Ask;
 const SUB_LICENCES: u16 = 1;
 
 /// What Sash bundles, with its licence (NOTICE has the full texts).
-const CREDITS: [(&str, &str); 5] = [
+const CREDITS: [(&str, &str); 4] = [
     ("Sash", "Apache License 2.0"),
-    ("Manrope typeface", "SIL Open Font License 1.1"),
     ("DM Sans typeface", "SIL Open Font License 1.1"),
     ("JetBrains Mono typeface", "SIL Open Font License 1.1"),
     ("Tabler Icons", "MIT License"),

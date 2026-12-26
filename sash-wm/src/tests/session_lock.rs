@@ -49,6 +49,7 @@ fn only_the_shell_may_lock() {
         Role::Gallery,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| harness.server.state.privileged_connection_for_tests_as(r))
@@ -211,6 +212,7 @@ fn code_of(sym: smithay::input::keyboard::Keysym) -> u32 {
         K::period => 52,
         K::d => 32,
         K::s => super::harness::keys::S,
+        K::w => super::harness::keys::W,
         K::Return => ENTER,
         K::Escape => super::harness::keys::ESC,
         K::Left => LEFT,

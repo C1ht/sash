@@ -16,7 +16,7 @@ use sash_ui::{
     tree::{Align, Node, NodeId, Paint, Size, TextStyle},
 };
 
-use super::{FilesApp, Message, Place, RADIUS, ROW, SIDEBAR, Target, USAGE_BAR, insets};
+use super::{FilesApp, Message, Place, Target};
 use crate::{
     drives::{self, Drive, DriveId, Drives, Failure, Reply, Request, Udisks},
     format,
@@ -24,8 +24,12 @@ use crate::{
 };
 
 /// The eject button and its glyph (docs/design.md, "FILES").
-const EJECT: i32 = 21;
-const EJECT_GLYPH: i32 = 13;
+const EJECT: i32 = 24;
+const EJECT_RADIUS: f32 = 6.0;
+const EJECT_GLYPH: i32 = 15;
+/// A drive is nearly full under this much (PROPOSAL).
+const LOW_BYTES: u64 = 10_000_000_000;
+const LOW_PART: f32 = 0.1;
 
 /// What the window knows of the other drives.
 #[derive(Default)]
@@ -114,18 +118,16 @@ impl FilesApp {
     }
 
     fn drives_listed(&mut self, list: Vec<Drive>) {
-        // A place on a drive that went away: back home.
-        if let Place::Folder(dir) = &self.place {
-            let gone = self
-                .devices
-                .list
-                .iter()
-                .filter_map(|d| d.mount.as_deref())
-                .filter(|m| !list.iter().any(|d| d.mount.as_deref() == Some(*m)))
-                .any(|m| dir.starts_with(m));
-            if gone && let Some(home) = self.home.clone() {
-                self.go(Place::Folder(home));
-            }
+        // A drive that went away takes its tabs with it.
+        let gone: Vec<PathBuf> = self
+            .devices
+            .list
+            .iter()
+            .filter_map(|d| d.mount.clone())
+            .filter(|m| !list.iter().any(|d| d.mount.as_ref() == Some(m)))
+            .collect();
+        if !gone.is_empty() {
+            self.leave_places(|dir| gone.iter().any(|m| dir.starts_with(m)));
         }
         self.devices
             .usage
@@ -185,11 +187,8 @@ impl FilesApp {
             return;
         };
         // Leave it first, so Files itself does not keep it busy.
-        if let (Place::Folder(dir), Some(mount)) = (&self.place, &drive.mount)
-            && dir.starts_with(mount)
-            && let Some(home) = self.home.clone()
-        {
-            self.go(Place::Folder(home));
+        if let Some(mount) = &drive.mount {
+            self.leave_places(|dir| dir.starts_with(mount));
         }
         let id = drive.id.clone();
         if let Some(w) = &self.devices.worker {
@@ -197,7 +196,20 @@ impl FilesApp {
         }
     }
 
-    /// The drives' rows under System.
+    /// The drive with the pointer or the keyboard (its Eject shows).
+    pub(super) fn hot_drive(&self, focused: Option<&Target>) -> Option<usize> {
+        let of = |t: &Target| match t {
+            Target::Drive(i) | Target::Eject(i) => Some(*i),
+            _ => None,
+        };
+        self.pointer
+            .and_then(|(x, y)| self.target_at(x, y))
+            .as_ref()
+            .and_then(of)
+            .or_else(|| focused.filter(|_| self.ring).and_then(of))
+    }
+
+    /// The drives' rows under System: the free space at the end, or Eject.
     pub(super) fn build_devices(&mut self, side: NodeId) {
         for index in 0..self.devices.list.len() {
             let drive = self.devices.list[index].clone();
@@ -205,117 +217,64 @@ impl FilesApp {
                 (Place::Folder(dir), Some(m)) => dir == m,
                 _ => false,
             };
-            let block = self.ui.add(
+            let row = self.side_row(
                 side,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .padding(insets(0, 10, 8, 0)),
+                Symbol::Drive,
+                drive.label.clone(),
+                Target::Drive(index),
+                selected,
+                false,
             );
-            let mut row = Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(ROW))
-                .padding(insets(0, 10, 0, 10))
-                .spacing(10)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(Text::Client(drive.label.clone()))
-                .checked(selected);
-            if selected {
-                row = row.fill(Paint::Overlay(Overlay::Strong));
-            }
-            let id = self.ui.add(block, row);
-            self.targets.push((id, Target::Drive(index)));
-            let level = if selected {
-                TextLevel::Primary
-            } else {
-                TextLevel::Secondary
-            };
-            self.ui.add(
-                id,
-                Node::icon(self.symbol(Symbol::Drive))
-                    .icon_size(super::GLYPH)
-                    .level(level),
-            );
-            self.ui.add(
-                id,
-                Node::label(Text::Client(drive.label.clone()))
-                    .text_style(TextStyle::LABEL)
-                    .level(level)
-                    .width(Size::Flex(1)),
-            );
-            if drive.can_eject {
+            if drive.can_eject && self.drive_hot == Some(index) {
                 let eject = self.ui.add(
-                    id,
+                    row,
                     Node::stack()
                         .width(Size::Fixed(EJECT))
                         .height(Size::Fixed(EJECT))
                         .align(Align::Center)
-                        .radius((EJECT as f32 / 2.0).ceil())
-                        .fill(Paint::Overlay(Overlay::Pressed))
+                        .radius(EJECT_RADIUS)
+                        .fill(Paint::Overlay(Overlay::Hover))
                         .pressable(Text::Client(drive.label.prefixed("Eject"))),
                 );
                 self.ui.add(
                     eject,
                     Node::icon(self.symbol(Symbol::Eject))
                         .icon_size(EJECT_GLYPH)
-                        .level(TextLevel::Secondary),
+                        .level(TextLevel::Primary),
                 );
                 self.targets.push((eject, Target::Eject(index)));
+                continue;
             }
             let usage = drive
                 .mount
                 .as_deref()
                 .and_then(|m| self.devices.usage.get(m).copied());
             if let Some(usage) = usage {
-                self.usage_bar(block, usage);
+                self.free_space(row, usage);
             } else if drive.mount.is_none() {
-                let line = self.ui.add(
-                    block,
-                    Node::column()
-                        .width(Size::Flex(1))
-                        .padding(insets(0, 0, 0, 10)),
-                );
                 self.ui.add(
-                    line,
-                    Node::label(format!("{}, not opened", format::size(drive.size)))
-                        .level(TextLevel::Tertiary),
+                    row,
+                    Node::label("not opened")
+                        .text_style(TextStyle::SMALL)
+                        .level(TextLevel::Secondary),
                 );
             }
         }
     }
 
-    /// The usage bar and "212 GB free" under a drive's row.
-    pub(super) fn usage_bar(&mut self, block: NodeId, usage: Usage) {
-        let bars = self.ui.add(
-            block,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(insets(0, 0, 0, 10))
-                .spacing(6),
-        );
-        let width = SIDEBAR - 13 - 10 - 10 - 10;
-        let track = self.ui.add(
-            bars,
-            Node::row()
-                .width(Size::Fixed(width))
-                .height(Size::Fixed(USAGE_BAR))
-                .radius(2.0)
-                .fill(Paint::Overlay(Overlay::Strong)),
-        );
-        let used = ((width as f32 * usage.used()).round() as i32).clamp(0, width);
-        if used > 0 {
-            self.ui.add(
-                track,
-                Node::row()
-                    .width(Size::Fixed(used))
-                    .height(Size::Fixed(USAGE_BAR))
-                    .radius(2.0)
-                    .fill(Paint::Accent),
-            );
-        }
+    /// "212 GB free" at a drive's row's end, in the danger colour when it is nearly
+    /// full.
+    pub(super) fn free_space(&mut self, row: NodeId, usage: Usage) {
+        let low = usage.free < LOW_BYTES || usage.used() > 1.0 - LOW_PART;
         self.ui.add(
-            bars,
-            Node::label(format!("{} free", format::size(usage.free))).level(TextLevel::Tertiary),
+            row,
+            Node::label(format!("{} free", format::size(usage.free)))
+                .text_style(TextStyle::SMALL)
+                .level(if low {
+                    TextLevel::Danger
+                } else {
+                    TextLevel::Secondary
+                }),
         );
     }
 }

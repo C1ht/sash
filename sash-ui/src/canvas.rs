@@ -52,6 +52,15 @@ impl Color {
     }
 }
 
+/// Rows of a canvas (`Canvas::block`): only the columns of `rect` may be written.
+pub struct Block<'a> {
+    pub rect: Rect,
+    /// Bytes from a row to the next.
+    pub stride: usize,
+    /// The whole rows `rect.y..rect.bottom()`.
+    pub rows: &'a mut [u8],
+}
+
 pub struct Canvas<'a> {
     pixmap: PixmapMut<'a>,
     clip: Rect,
@@ -215,6 +224,24 @@ impl<'a> Canvas<'a> {
 
     pub fn size(&self) -> (u32, u32) {
         (self.pixmap.width(), self.pixmap.height())
+    }
+
+    /// The pixels of `rect` (inside the clip) for an app that draws them itself (a
+    /// terminal's cells): premultiplied R, G, B, A bytes. None when nothing of it is
+    /// inside.
+    pub fn block(&mut self, rect: Rect) -> Option<Block<'_>> {
+        let rect = rect.intersect(&self.clip);
+        if rect.is_empty() {
+            return None;
+        }
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        let (from, to) = (rect.y as usize * stride, rect.bottom() as usize * stride);
+        Some(Block {
+            rect,
+            stride,
+            rows: &mut data[from..to],
+        })
     }
 
     /// A copy of the pixels of `rect` (inside the buffer), for `blend_back`.
@@ -648,6 +675,23 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Takes away what is drawn inside the rounded `shape` (device pixels, corners of
+    /// `radius`), its edge anti-aliased: a shadow that must not lie on what is there.
+    pub fn cut(&mut self, shape: Rect, radius: f32) {
+        let area = shape.intersect(&self.clip);
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.pixmap.data_mut();
+        for py in area.y..area.bottom() {
+            for px in area.x..area.right() {
+                let keep = 1.0 - rounded_coverage(shape, radius, px, py);
+                let d = py as usize * stride + px as usize * 4;
+                for v in &mut data[d..d + 4] {
+                    *v = (f32::from(*v) * keep).round() as u8;
+                }
+            }
+        }
+    }
+
     /// The two lines inside a glass panel's edge (docs/design.md, "THE EDGE OF THE
     /// GLASS"), over its tint: a hairline ring just inside `rect` (device pixels, corners
     /// of `radius`), and over it, in the same top row, the highlight: the shape less
@@ -710,26 +754,7 @@ impl<'a> Canvas<'a> {
                 let s0 = ((py - y) as usize * w as usize + (area.x - x) as usize) * 4;
                 let d0 = py as usize * stride + area.x as usize * 4;
                 let n = area.w as usize * 4;
-                let src = &rgba[s0..s0 + n];
-                let dst = &mut data[d0..d0 + n];
-                for (s, d) in src
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(dst.as_chunks_mut::<4>().0)
-                {
-                    match s[3] {
-                        255 => d.copy_from_slice(s),
-                        0 => {}
-                        a => {
-                            let keep = 255 - u32::from(a);
-                            for i in 0..4 {
-                                let v = u32::from(s[i]) + (u32::from(d[i]) * keep + 127) / 255;
-                                d[i] = v.min(255) as u8;
-                            }
-                        }
-                    }
-                }
+                blend_row(&rgba[s0..s0 + n], &mut data[d0..d0 + n]);
                 continue;
             }
             for px in area.x..area.right() {
@@ -804,6 +829,15 @@ impl<'a> Canvas<'a> {
         }
         let stride = self.pixmap.width() as usize * 4;
         let data = self.pixmap.data_mut();
+        if k == 255 {
+            let n = area.w as usize * 4;
+            for py in area.y..area.bottom() {
+                let s = (((py - y) as u32 * size + (area.x - x) as u32) * 4) as usize;
+                let d = py as usize * stride + area.x as usize * 4;
+                blend_row(&rgba[s..s + n], &mut data[d..d + n]);
+            }
+            return;
+        }
         for py in area.y..area.bottom() {
             for px in area.x..area.right() {
                 let s = (((py - y) as u32 * size + (px - x) as u32) * 4) as usize;
@@ -835,28 +869,55 @@ impl<'a> Canvas<'a> {
         let stride = self.pixmap.width() as usize * 4;
         let data = self.pixmap.data_mut();
         for py in area.y..area.bottom() {
-            let src_row = (py - top) as usize * image.stride as usize;
-            let dst_row = py as usize * stride;
-            for px in area.x..area.right() {
-                let s = src_row + (px - left) as usize * 4;
-                let [b, g, r, a] = [
-                    image.pixels[s],
-                    image.pixels[s + 1],
-                    image.pixels[s + 2],
-                    image.pixels[s + 3],
-                ];
-                if a == 0 {
-                    continue;
-                }
-                let d = dst_row + px as usize * 4;
-                let keep = 255 - u32::from(a);
-                for (i, src) in [r, g, b, a].into_iter().enumerate() {
-                    let dst = u32::from(data[d + i]);
-                    data[d + i] = (u32::from(src) + (dst * keep + 127) / 255).min(255) as u8;
+            let s = (py - top) as usize * image.stride as usize + (area.x - left) as usize * 4;
+            let d = py as usize * stride + area.x as usize * 4;
+            let n = area.w as usize * 4;
+            let src = image.pixels[s..s + n].as_chunks::<4>().0;
+            for (&[b, g, r, a], dst) in src.iter().zip(data[d..d + n].as_chunks_mut::<4>().0) {
+                if a != 0 {
+                    blend_over([r, g, b, a], dst);
                 }
             }
         }
     }
+}
+
+/// Premultiplied `src` over `dst`.
+#[inline]
+fn blend_over(src: [u8; 4], dst: &mut [u8; 4]) {
+    let keep = 255 - u32::from(src[3]);
+    for i in 0..4 {
+        let v = u32::from(src[i]) + (u32::from(dst[i]) * keep + 127) / 255;
+        dst[i] = v.min(255) as u8;
+    }
+}
+
+/// A row of premultiplied pixels over another as long. Most of a picture is opaque and
+/// most round an icon is clear: those go eight pixels at a time.
+fn blend_row(src: &[u8], dst: &mut [u8]) {
+    let (src, last_src) = src.as_chunks::<32>();
+    let (dst, last_dst) = dst.as_chunks_mut::<32>();
+    let one = |s: &[u8], d: &mut [u8]| {
+        for (s, d) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<4>().0) {
+            match s[3] {
+                255 => *d = *s,
+                0 => {}
+                _ => blend_over(*s, d),
+            }
+        }
+    };
+    for (s, d) in src.iter().zip(dst) {
+        let alphas = s.as_chunks::<4>().0;
+        let (all, any) = alphas
+            .iter()
+            .fold((255, 0), |(all, any), p| (all & p[3], any | p[3]));
+        if all == 255 {
+            *d = *s;
+        } else if any != 0 {
+            one(s, d);
+        }
+    }
+    one(last_src, last_dst);
 }
 
 /// How much of the pixel at (px, py) (its centre) lies inside the rounded rectangle
@@ -1119,6 +1180,31 @@ mod tests {
     /// A box shadow (a notification's, owner 2026-12-20): nothing under the shape,
     /// darker below than above (moved down), fading with distance, mirror-symmetric
     /// left and right, and within its bounds only.
+    /// Rows eight pixels at a time give what one pixel after the other gives, wherever the
+    /// clear, the opaque and the see-through ones lie.
+    #[test]
+    fn a_row_blends_as_its_pixels_do() {
+        let alpha = [0, 255, 255, 90, 0, 1, 254, 255];
+        for n in 0..70usize {
+            for run in [1, 3, 8, 13] {
+                let src: Vec<u8> = (0..n)
+                    .flat_map(|i| {
+                        let a = alpha[i / run % alpha.len()];
+                        [a, a / 2, a / 3, a]
+                    })
+                    .collect();
+                let dst: Vec<u8> = (0..n * 4).map(|i| (i * 37 % 256) as u8).collect();
+                let mut rows = dst.clone();
+                super::blend_row(&src, &mut rows);
+                let mut one = dst;
+                for (s, d) in src.chunks(4).zip(one.as_chunks_mut::<4>().0) {
+                    super::blend_over([s[0], s[1], s[2], s[3]], d);
+                }
+                assert!(rows == one, "{n} pixels, runs of {run}");
+            }
+        }
+    }
+
     #[test]
     fn a_shadow_falls_outside_its_shape_only() {
         let (w, h) = (120u32, 120u32);

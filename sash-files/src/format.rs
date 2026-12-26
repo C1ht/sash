@@ -31,6 +31,58 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// How far a copy is: "62 of 148 MB" (both in the total's unit).
+pub fn part(done: u64, total: u64) -> String {
+    let whole = size(total);
+    let (_, unit) = whole.rsplit_once(' ').unwrap_or(("", "bytes"));
+    let by = match unit {
+        "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        "PB" => 1e15,
+        "EB" => 1e18,
+        _ => 1.0,
+    };
+    let done = done.min(total) as f64 / by;
+    if by >= 1e6 && total as f64 / by < 9.95 {
+        format!("{done:.1} of {whole}")
+    } else {
+        format!("{} of {whole}", done.round() as u64)
+    }
+}
+
+/// A count with its thousands apart: "100 000".
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// "about 10 seconds left", "about 3 minutes left": never closer than it can be known.
+pub fn time_left(seconds: f32) -> String {
+    let s = seconds.max(0.0);
+    if s < 5.0 {
+        return "a few seconds left".into();
+    }
+    // The next 5 seconds, then the next minute.
+    let fives = (s / 5.0).ceil() as u64 * 5;
+    if fives < 60 {
+        return format!("about {fives} seconds left");
+    }
+    match (s / 60.0).round().max(1.0) as u64 {
+        1 => "about a minute left".into(),
+        m if m < 60 => format!("about {m} minutes left"),
+        _ => "over an hour left".into(),
+    }
+}
+
 /// "n items" (a folder's count, the status bar).
 pub fn items(n: usize) -> String {
     if n == 1 {
@@ -60,6 +112,58 @@ pub fn date_of(t: &clock::Local, now_year: i32) -> String {
         format!("{} {month}, {:02}:{:02}", t.day, t.hour, t.minute)
     } else {
         format!("{} {month} {}", t.day, t.year)
+    }
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// A modification time as Files' window says it (docs/design.md, "FILES"): "Today,
+/// 14:20", "Yesterday, 21:07", "Monday, 10:55" within the last week, "12 Oct, 09:14"
+/// this year, "3 Apr 2025" before.
+pub fn when(secs: i64, now: i64) -> String {
+    match (clock::local(secs), clock::local(now)) {
+        (Some(t), Some(now)) => when_of(&t, &now),
+        _ => String::new(),
+    }
+}
+
+pub fn when_of(t: &clock::Local, now: &clock::Local) -> String {
+    let ago = day_number(now) - day_number(t);
+    let day = match ago {
+        0 => "Today",
+        1 => "Yesterday",
+        2..=6 => WEEKDAYS[t.weekday.min(6) as usize],
+        _ => return date_of(t, now.year),
+    };
+    format!("{day}, {:02}:{:02}", t.hour, t.minute)
+}
+
+/// Days counted from one point, to tell how far apart two dates are.
+fn day_number(t: &clock::Local) -> i64 {
+    let before = i64::from(t.year) - 1;
+    before * 365 + before.div_euclid(4) - before.div_euclid(100)
+        + before.div_euclid(400)
+        + i64::from(clock::ordinal(t.year, t.month, t.day))
+}
+
+/// Who can change a file, in words (docs/design.md, "FILES").
+pub fn access(mode: u32, mine: bool) -> &'static str {
+    match (mode & 0o200 != 0, mode & 0o020 != 0, mode & 0o002 != 0) {
+        (_, _, true) => "Everyone can change it",
+        (true, true, _) if mine => "You and your group can change it",
+        (true, false, _) if mine => "Only you can change it",
+        (false, true, _) if mine => "Only your group can change it",
+        (false, false, _) if mine => "Nobody can change it",
+        _ if mode & 0o004 != 0 => "You can only read it",
+        _ => "It belongs to someone else",
     }
 }
 
@@ -127,6 +231,49 @@ mod tests {
         };
         assert_eq!(date_of(&t, 2026), "3 Apr, 09:24");
         assert_eq!(date_of(&t, 2027), "3 Apr 2026");
+    }
+
+    #[test]
+    fn parts_and_thousands() {
+        assert_eq!(part(62_000_000, 148_000_000), "62 of 148 MB");
+        assert_eq!(part(500_000, 2_100_000), "0.5 of 2.1 MB");
+        assert_eq!(part(9_000_000_000, 4_000_000_000), "4.0 of 4.0 GB");
+        assert_eq!(part(10, 900), "10 of 900 bytes");
+        assert_eq!(thousands(100_000), "100 000");
+        assert_eq!(thousands(1_234_567), "1 234 567");
+        assert_eq!(thousands(12), "12");
+    }
+
+    #[test]
+    fn days_near_now_have_names() {
+        let day = |year, month, day| clock::Local {
+            hour: 14,
+            minute: 5,
+            second: 0,
+            weekday: clock::weekday(year, month, day),
+            day,
+            month,
+            year,
+        };
+        // Friday 2 January 2026.
+        let now = day(2026, 0, 2);
+        assert_eq!(when_of(&now, &now), "Today, 14:05");
+        assert_eq!(when_of(&day(2026, 0, 1), &now), "Yesterday, 14:05");
+        assert_eq!(when_of(&day(2025, 11, 31), &now), "Wednesday, 14:05");
+        assert_eq!(when_of(&day(2025, 11, 27), &now), "Saturday, 14:05");
+        assert_eq!(when_of(&day(2025, 11, 26), &now), "26 Dec 2025");
+        // Ahead of the clock: the date.
+        assert_eq!(when_of(&day(2026, 0, 3), &now), "3 Jan, 14:05");
+    }
+
+    #[test]
+    fn access_in_words() {
+        assert_eq!(access(0o644, true), "Only you can change it");
+        assert_eq!(access(0o664, true), "You and your group can change it");
+        assert_eq!(access(0o666, false), "Everyone can change it");
+        assert_eq!(access(0o444, true), "Nobody can change it");
+        assert_eq!(access(0o644, false), "You can only read it");
+        assert_eq!(access(0o600, false), "It belongs to someone else");
     }
 
     #[test]

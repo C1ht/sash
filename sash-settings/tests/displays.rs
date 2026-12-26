@@ -53,8 +53,7 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 }
 
 fn draw_at(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
         Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
@@ -348,8 +347,7 @@ fn three_displays_dark_and_light() {
 fn two_displays_at_one_and_a_half() {
     let mut app = two();
     let (w, h) = WINDOW;
-    app.set_width(w);
-    View::configure(&mut app.ui, (w, h));
+    app.set_size((w, h));
     let (pw, ph) = sash_ui::app::buffer_size((w, h), 1.5);
     let mut pixels = vec![0u8; (pw * ph * 4) as usize];
     let mut canvas = Canvas::new(&mut pixels, pw, ph, Rect::new(0, 0, pw as i32, ph as i32))

@@ -14,6 +14,10 @@ pub const WINDOW: Duration = Duration::from_millis(200);
 /// After a resume, a re-check waits for the input devices at most this long.
 pub const INPUT_WAIT: Duration = Duration::from_secs(1);
 
+/// How often it is looked whether the login screen's picture has risen (arrival.rs): no
+/// re-check runs before.
+pub const RISING: Duration = Duration::from_millis(34);
+
 /// What the caller does when the timer it armed fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fired {

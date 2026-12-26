@@ -40,7 +40,7 @@ pub const PREVIEW_RADIUS: f32 = 8.0;
 const RING: i32 = 2;
 /// The panel keeps this far from the screen's sides (PROPOSAL).
 pub const SCREEN_MARGIN: i32 = 55;
-const TITLE: TextStyle = TextStyle::new(13.0, 500).dm_sans();
+const TITLE: TextStyle = TextStyle::new(13.0, 500);
 
 /// One window as the panel shows it.
 pub struct Entry {

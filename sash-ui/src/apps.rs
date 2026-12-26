@@ -110,6 +110,16 @@ const CALENDAR_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Calendar\n
     Keywords=Calendar;Events;Appointments;Schedule;Agenda;Date;Week;Month;\n\
     Categories=Office;Calendar;\nExec=sash-calendar\n";
 
+/// The Terminal's desktop file id; its window's app id is "sash-terminal".
+pub const TERMINAL_ID: &str = "sash-terminal.desktop";
+
+/// The Terminal as an app (owner, 2026-12-26): built in like the Calculator, because
+/// sash-wm starts it (it may read the settings and ask for blur).
+const TERMINAL_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Terminal\n\
+    Comment=Type commands to your shell\n\
+    Keywords=Terminal;Shell;Command;Prompt;Console;Bash;\n\
+    Categories=System;TerminalEmulator;\nExec=sash-terminal\n";
+
 /// The Text Editor's desktop file id; its window's app id is "sash-text-editor".
 pub const TEXT_EDITOR_ID: &str = "sash-text-editor.desktop";
 
@@ -145,7 +155,7 @@ const GALLERY_ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Gallery\n\
 
 /// Whether a program sash-wm starts (sash-settings, sash-files, sash-software,
 /// sash-text-editor, sash-gallery, sash-system-monitor, sash-calculator,
-/// sash-calendar) is installed where it starts it from: its entry is shown only
+/// sash-calendar, sash-terminal) is installed where it starts it from: its entry is shown only
 /// then (no dead controls).
 pub fn built_in_installed(program: &str) -> bool {
     // Debug builds only: sash-wm looks programs up in SASH_DEBUG_PROGRAM_DIR instead
@@ -176,7 +186,7 @@ const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
 /// an autostarted app kept it open, so sash-wm never saw the shell exit after an update
 /// and never restarted it (owner, 2026-12-17). Errors (a kernel without close_range)
 /// are ignored: the descriptors Rust opens are close-on-exec anyway.
-fn new_session(command: &mut Command) {
+pub fn new_session(command: &mut Command) {
     // SAFETY: setsid and close_range are async-signal-safe system calls and touch no
     // memory; they are the only calls between fork and exec.
     unsafe {
@@ -249,6 +259,11 @@ fn standard_bus() -> Option<OsString> {
     Some(address)
 }
 
+/// The environment an app gets from this process: the Terminal's shell starts from it.
+pub fn clean_environment() -> Vec<(OsString, OsString)> {
+    app_environment(std::env::vars_os(), standard_bus())
+}
+
 /// The environment a launched app gets from the shell's `vars`: `KEPT`, the locale
 /// (`LC_*`), the XKB defaults, `QT_THEME` and `GTK_PORTAL` unless `vars` already has
 /// that variable, and the session bus address (the shell's, else `bus`).
@@ -303,6 +318,8 @@ pub struct Apps {
     pub calculator: Option<usize>,
     /// Sash's Calendar's entry, once added (`add_calendar`).
     pub calendar_app: Option<usize>,
+    /// The Terminal's entry, once added (`add_terminal`).
+    pub terminal: Option<usize>,
     /// A calendar app (the freedesktop "Calendar" category), for the calendar's Open
     /// Calendar.
     pub calendar: Option<usize>,
@@ -393,6 +410,9 @@ impl Apps {
         if self.calendar_app.is_some() {
             apps.add_calendar();
         }
+        if self.terminal.is_some() {
+            apps.add_terminal();
+        }
         apps.set_pinned_ids(&self.pinned_ids());
         Some(apps)
     }
@@ -425,6 +445,7 @@ impl Apps {
             system_monitor: None,
             calculator: None,
             calendar_app: None,
+            terminal: None,
             calendar,
             scanned: None,
         }
@@ -482,6 +503,13 @@ impl Apps {
         }
     }
 
+    /// Adds the Terminal (when it is installed), as `add_settings`.
+    pub fn add_terminal(&mut self) {
+        if self.terminal.is_none() {
+            self.terminal = self.add_built_in(TERMINAL_ENTRY, TERMINAL_ID);
+        }
+    }
+
     /// Adds Gallery (when it is installed), as `add_settings`.
     pub fn add_gallery(&mut self) {
         if self.gallery.is_none() {
@@ -490,7 +518,8 @@ impl Apps {
     }
 
     /// Whether `index` is an app sash-wm starts (Settings, Files, Software, the Text
-    /// Editor, Gallery, the System monitor, the Calculator, Calendar). Settings has one window;
+    /// Editor, Gallery, the System monitor, the Calculator, Calendar, the Terminal). Settings has one
+    /// window;
     /// the others may have several copies (owner, 2026-12-16).
     pub fn is_built_in(&self, index: usize) -> bool {
         self.settings == Some(index)
@@ -501,6 +530,7 @@ impl Apps {
             || self.system_monitor == Some(index)
             || self.calculator == Some(index)
             || self.calendar_app == Some(index)
+            || self.terminal == Some(index)
     }
 
     fn add_built_in(&mut self, text: &str, id: &str) -> Option<usize> {
@@ -744,7 +774,8 @@ fn in_terminal(entry: &DesktopEntry, argv: Vec<String>) -> Option<Vec<String>> {
 
 /// Starts `entry` with `token` (XDG_ACTIVATION_TOKEN and DESKTOP_STARTUP_ID): no
 /// shell, a clean environment, its own process group, stdin from /dev/null, and a
-/// thread that reaps it. Returns whether it started.
+/// thread that starts and reaps it. Returns whether there was something to start; a
+/// program that then fails to is one line on stderr.
 pub fn launch(entry: &DesktopEntry, token: Option<&str>) -> bool {
     launch_with(entry, &[], token)
 }
@@ -795,7 +826,8 @@ fn spawn(entry: &DesktopEntry, argv: &[String], token: Option<&str>) -> bool {
         })
         .unwrap_or_else(|| PathBuf::from("/"));
     command.current_dir(dir);
-    start(command)
+    start(command);
+    true
 }
 
 /// Starts a program of Sash's own as an app is started (a clean environment, a session
@@ -807,26 +839,18 @@ pub fn start_program(program: &str, args: &[&str]) -> bool {
         .env_clear()
         .envs(app_environment(std::env::vars_os(), standard_bus()))
         .current_dir("/");
-    start(command)
+    start(command);
+    true
 }
 
-fn start(mut command: Command) -> bool {
+/// On a thread of its own (scope.rs): exec waits for the disk, the caller must not.
+fn start(mut command: Command) {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     new_session(&mut command);
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-            true
-        }
-        Err(err) => {
-            // The OS error only: never the app's name or command line.
-            eprintln!("an app did not start: {err}");
-            false
-        }
-    }
+    crate::scope::start(command);
 }
 
 #[cfg(test)]
@@ -1024,6 +1048,25 @@ mod tests {
         assert!(apps.entries[1].name == ClientText::from("Calendar"));
         assert!(apps.is_built_in(1));
         assert_eq!(apps.for_app_id("sash-calendar"), Some(1));
+    }
+
+    /// The Terminal is built in like the Calculator, and found as a terminal.
+    #[test]
+    fn the_terminal_is_a_built_in_entry() {
+        let mut apps = Apps::from_entries(Vec::new());
+        apps.add_terminal();
+        apps.add_terminal();
+        assert_eq!((apps.terminal, apps.entries.len()), (Some(0), 1));
+        assert!(apps.entries[0].name == ClientText::from("Terminal"));
+        assert!(
+            apps.entries[0]
+                .categories
+                .iter()
+                .any(|c| c == "TerminalEmulator")
+        );
+        assert!(!apps.entries[0].terminal, "it is one, it needs none");
+        assert!(apps.is_built_in(0));
+        assert_eq!(apps.for_app_id("sash-terminal"), Some(0));
     }
 
     /// The System monitor is built in like Software: a file claiming its id is replaced,

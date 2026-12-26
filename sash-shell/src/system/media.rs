@@ -35,7 +35,8 @@
 use std::{
     collections::HashMap,
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::unix::ffi::OsStrExt,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -85,20 +86,6 @@ const USER_AGENT: &str = "sash-shell";
 
 /// How covers are fetched (main: HTTPS; tests: a stand-in; none: never).
 pub type Fetcher = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
-
-// Opening art never blocks (a FIFO) and never makes a terminal the shell's controlling
-// terminal. Linux's values (asm-generic; mips and sparc have their own).
-#[cfg(not(any(
-    target_arch = "mips",
-    target_arch = "mips64",
-    target_arch = "sparc",
-    target_arch = "sparc64"
-)))]
-const OPEN_FLAGS: i32 = 0o4000 | 0o400;
-#[cfg(any(target_arch = "mips", target_arch = "mips64"))]
-const OPEN_FLAGS: i32 = 0x80 | 0x800;
-#[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
-const OPEN_FLAGS: i32 = 0x4000 | 0x8000;
 
 /// A cover, ART_KEPT square, premultiplied RGBA.
 pub struct Art {
@@ -1030,14 +1017,10 @@ fn desktop_id(raw: &str) -> Option<String> {
 /// The cover at a `file://` URL to a regular file (anything else: none). Never logged.
 pub fn load_art(url: &str) -> Option<Arc<Art>> {
     let path = file_path(url)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_FLAGS)
-        .open(std::ffi::OsStr::from_bytes(&path))
-        .ok()?;
-    // The open file itself (fstat): a link swapped after a check cannot fool it.
+    // The open file itself is looked at: a link swapped after a check cannot fool it.
+    let file = sash_ui::plain::open(Path::new(std::ffi::OsStr::from_bytes(&path))).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > ART_BYTES {
+    if meta.len() > ART_BYTES {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);

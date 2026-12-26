@@ -481,7 +481,7 @@ impl CalendarApp {
             page,
             scroller().align(Align::Center).padding(Insets::all(21)),
         );
-        let above = ((self.size.1 - super::TOOLBAR - 1 - 80 - 42 - 280) / 2).max(0);
+        let above = ((self.size.1 - super::BAR - 80 - 42 - 280) / 2).max(0);
         self.ui.add(scroll, gap(1).height(Size::Fixed(above)));
         let icon = sash_ui::icon::app_icons::AppIcon::Calendar;
         self.ui.add(scroll, Node::icon(icon.source()).icon_size(89));

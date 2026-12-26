@@ -7,7 +7,7 @@ use crate::MAX_TEXT_BYTES;
 /// Text from a client, validated once. Deliberately without `Debug`, `Display` or any
 /// way back to the original bytes apart from [`ClientText::as_str`] inside this crate,
 /// so it cannot be logged by accident (a test checks that the traits are absent).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct ClientText {
     text: String,
     /// The input was longer than MAX_TEXT_BYTES.

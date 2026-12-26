@@ -16,7 +16,7 @@ use std::{
 };
 
 use sash_files::{
-    app::{FilesApp, MIN_WINDOW, Place},
+    app::{FilesApp, MIN_WINDOW, MenuKind, Place},
     io::{self, Item, Reply, Request, ThumbKey},
     listing::{Entry, Kind},
     mime::Mime,
@@ -24,6 +24,9 @@ use sash_files::{
     remember::Remembered,
 };
 use sash_ui::{Canvas, Input, Key, Modifiers, Pointer, Rect, View, icon::IconLoader};
+
+#[path = "archives/mod.rs"]
+mod archives;
 
 /// A window smaller than the real one (5 grid columns beside the details pane), so the
 /// goldens stay small.
@@ -207,6 +210,7 @@ fn app(root: &Path, home: &Path, mime: Mime, loader: IconLoader) -> FilesApp {
         Request::Folder {
             generation: 0,
             dir: home.join("Documents"),
+            hidden: false,
         },
     ));
     app.listed(Reply::Usage {
@@ -228,7 +232,7 @@ fn index_of(app: &FilesApp, name: &str) -> usize {
 /// Makes the thumbnails the app asked for (as the thumbnail thread would).
 fn thumbnails(app: &mut FilesApp) {
     for key in app.asked_thumbnails() {
-        app.thumbnail(io::make_thumbnail(key));
+        app.thumbnail(io::make_fitted(key));
     }
     app.rebuild();
 }
@@ -334,10 +338,12 @@ fn goldens_of_the_grid_and_the_list() {
                 app.set_value_for_tests("appearance", "light");
             }
             if !grid {
-                let list = app.control("List view").expect("the list button");
+                let list = app.control("Show as a list").expect("the list button");
                 click(&mut app, list, Duration::ZERO);
             }
-            // The picture selected: the details pane shows its facts.
+            // The picture selected: Details shows its facts.
+            let details = app.control("Details").expect("the button");
+            click(&mut app, details, Duration::ZERO);
             let scan = index_of(&app, "Scan 2026-04-03.png");
             let node = app.item_node(scan).expect("the picture shows");
             click(&mut app, node, Duration::from_secs(5));
@@ -354,6 +360,52 @@ fn goldens_of_the_grid_and_the_list() {
     }
 }
 
+/// In Sash's window bar (docs/design.md, "WINDOW BAR"): the things start over the files,
+/// clear of the window's buttons, and only they are Files' in the bar; the rest of it,
+/// at least 55 px of it, moves the window. Narrow, they start after the buttons.
+#[test]
+fn the_window_bar_holds_the_path_and_the_tools() {
+    let s = Scratch::new("windowbar");
+    let home = home(&s.0);
+    let (loader, mime) = fixtures(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let place = |focused| sash_ui::window_bar::Place {
+        buttons: Some(102),
+        focused,
+    };
+    app.set_bar(place(true));
+    for (size, first) in [((1280, 760), 241), ((506, 340), 102)] {
+        app.set_size(size);
+        let mut items = app.bar_items().to_vec();
+        items.sort_by_key(|r| r.x);
+        assert!(items[0].x >= first, "{:?}", items[0]);
+        assert!(
+            items.iter().all(|r| r.y >= 0 && r.y + r.h <= 34),
+            "{items:?}"
+        );
+        let mut free = 0;
+        for w in items.windows(2) {
+            free = free.max(w[1].x - w[0].x - w[0].w);
+        }
+        assert!(free >= 55, "room to move the window: {free}");
+        app.toggle_search();
+        assert!(!app.bar_items().is_empty());
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        app.toggle_search();
+    }
+    app.set_size((1280, 760));
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-bar-dark-x1", &pixels, w, h);
+    app.set_size((506, 340));
+    app.set_bar(place(false));
+    golden(
+        "files-bar-506x340-dark-x1",
+        &draw_at(&mut app.ui, 506, 340),
+        506,
+        340,
+    );
+}
+
 #[test]
 fn every_control_is_named() {
     let s = Scratch::new("named");
@@ -361,7 +413,7 @@ fn every_control_is_named() {
     let home = home(&s.0);
     let mut app = app(&s.0, &home, mime, loader);
     assert!(app.ui.issues().is_empty(), "grid: {:?}", app.ui.issues());
-    let list = app.control("List view").unwrap();
+    let list = app.control("Show as a list").unwrap();
     click(&mut app, list, Duration::ZERO);
     assert!(app.ui.issues().is_empty(), "list: {:?}", app.ui.issues());
     app.toggle_search();
@@ -369,11 +421,11 @@ fn every_control_is_named() {
     for name in [
         "Back",
         "Forward",
-        "Search",
-        "List view",
-        "Grid view",
-        "Details pane",
-        "Folder actions",
+        "Search in this folder",
+        "Stop searching",
+        "Show as icons",
+        "Details",
+        "Menu",
         "Home",
         "Documents",
         "Downloads",
@@ -453,6 +505,12 @@ fn the_keyboard_moves_selects_and_opens() {
     // Ctrl+F opens the search with the keyboard in it.
     send(&mut app, Input::Shortcut('f'), t);
     assert!(app.search_open);
+    // Again: what was typed is selected, and typing replaces it.
+    send(&mut app, Input::Text("one".into()), t);
+    send(&mut app, Input::Shortcut('f'), t);
+    send(&mut app, Input::Text("two".into()), t);
+    let field = app.ui.focused().expect("the search field");
+    assert_eq!(app.ui.field_text(field), Some("two"));
 }
 
 /// Videos open in Gallery (owner, 2026-12-20): a double-click on an .mp4, an .mkv
@@ -566,12 +624,12 @@ fn the_view_is_remembered_in_a_private_file() {
     .with_mime(mime)
     .with_loader(loader);
     app.set_size(SIZE);
-    for name in ["List view", "Details pane"] {
+    for name in ["Show as a list", "Details"] {
         let node = app.control(name).unwrap();
         click(&mut app, node, Duration::ZERO);
     }
     let r = Remembered::load(&state);
-    assert!(!r.grid && !r.details);
+    assert!(r.grid && r.details, "the view is this folder's alone");
     let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let text = std::fs::read_to_string(&state).unwrap();
@@ -579,8 +637,19 @@ fn the_view_is_remembered_in_a_private_file() {
         !text.contains("Documents") && !text.contains("alex"),
         "no names"
     );
-    let again = FilesApp::new(Some(home.clone()), Place::Folder(home), Some(state));
+    // Only the folder it was changed in shows as a list, in another window too.
+    let mut again = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), Some(state));
     assert_eq!(again.remembered, r);
+    assert!(again.grid());
+    again.go(Place::Folder(home.join("Documents")));
+    assert!(!again.grid(), "the folder's own view");
+    again.go(Place::Folder(home));
+    assert!(again.grid());
+    let views = s.0.join("state/sash/files-views");
+    let mode = std::fs::metadata(&views).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let text = std::fs::read_to_string(&views).unwrap();
+    assert!(!text.contains("Documents") && !text.contains("alex"));
 }
 
 #[test]
@@ -615,12 +684,13 @@ fn hostile_names_draw_and_never_reach_debug_output() {
         Request::Folder {
             generation: 0,
             dir: dir.clone(),
+            hidden: false,
         },
     ));
     assert_eq!(app.shown.len(), names.len());
     for grid in [true, false] {
         if !grid {
-            let list = app.control("List view").unwrap();
+            let list = app.control("Show as a list").unwrap();
             click(&mut app, list, Duration::ZERO);
         }
         for i in 0..names.len() {
@@ -680,7 +750,7 @@ fn a_huge_folder_builds_only_what_shows() {
     for _ in 0..50 {
         app.scroll(io::RECENT as i32 * 34);
     }
-    let list = app.control("List view").unwrap();
+    let list = app.control("Show as a list").unwrap();
     click(&mut app, list, Duration::ZERO);
     // The keyboard is on the List view button now: back to the content first.
     let first = app.item_node(app.top_index()).expect("a row shows");
@@ -709,6 +779,7 @@ fn unreadable_and_empty_folders() {
         Request::Folder {
             generation: 0,
             dir: home.join("gone"),
+            hidden: false,
         },
     ));
     assert!(app.failed && app.shown.is_empty());
@@ -722,20 +793,308 @@ fn unreadable_and_empty_folders() {
     assert!(t.pixels.is_none() && t.dimensions.is_none());
 }
 
+/// Presses at `from` and lets go at `to`, moving there in between.
+fn drag(app: &mut FilesApp, from: (f64, f64), to: (f64, f64)) {
+    let p = |app: &mut FilesApp, p| send(app, Input::Pointer(p), Duration::from_secs(60));
+    let (x, y) = from;
+    p(app, Pointer::Motion { x, y });
+    p(app, Pointer::Press { x, y });
+    let (x, y) = to;
+    p(app, Pointer::Motion { x, y });
+    p(app, Pointer::Motion { x: x + 1.0, y });
+}
+
+/// Dragging on empty space draws a box that selects what it touches; a click there
+/// selects nothing; Ctrl keeps what was selected.
+#[test]
+fn a_box_selects_what_it_touches() {
+    let s = Scratch::new("box");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    let rect = |app: &FilesApp, name: &str| {
+        let node = app.item_node(index_of(app, name)).unwrap();
+        app.ui.tree().get(node).unwrap().rect()
+    };
+    let first = rect(&app, "Invoices");
+    let second = rect(&app, "Letters");
+    let above = (f64::from(first.x - 6), f64::from(first.y - 6));
+    let into = (f64::from(second.x + 20), f64::from(second.y + 30));
+    drag(&mut app, above, into);
+    assert_eq!(app.selected.len(), 2, "the two it touches");
+    assert_eq!(app.pill_text().as_deref(), Some("2 selected, 3 items"));
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-box-dark-x1", &pixels, w, h);
+    // Smaller again: only the first; let go, it stays selected.
+    let (x, y) = (f64::from(first.x + 9), f64::from(first.y + 9));
+    let t = Duration::from_secs(61);
+    send(&mut app, Input::Pointer(Pointer::Motion { x, y }), t);
+    send(&mut app, Input::Pointer(Pointer::Release { x, y }), t);
+    assert_eq!(app.selected.iter().copied().collect::<Vec<_>>(), [0]);
+    // Ctrl adds.
+    modifiers(&mut app, true, false, false);
+    let last = rect(&app, "Notes.txt");
+    let beside = (f64::from(last.x + 20), f64::from(last.y + last.h + 30));
+    drag(&mut app, beside, (beside.0, f64::from(last.y + 50)));
+    modifiers(&mut app, false, false, false);
+    assert_eq!(app.selected.len(), 2, "and what was selected");
+    let up = Pointer::Release {
+        x: beside.0,
+        y: beside.1,
+    };
+    send(&mut app, Input::Pointer(up), t);
+    // A plain click on empty space: nothing.
+    drag(&mut app, beside, beside);
+    send(&mut app, Input::Pointer(up), t);
+    assert!(app.selected.is_empty());
+    assert_eq!(app.pill_text(), None, "nothing to say, no pill");
+}
+
+/// What the pill says, and in which order: a question, work, what was done, the
+/// selection.
+#[test]
+fn work_nobody_looks_at_is_a_notification() {
+    use sash_files::notices::{Board, Say};
+    struct List(std::rc::Rc<std::cell::RefCell<Vec<Say>>>);
+    impl Board for List {
+        fn say(&mut self, say: Say) {
+            self.0.borrow_mut().push(say);
+        }
+    }
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let s = Scratch::new("notices");
+    let home = home(&s.0);
+    let (loader, mime) = fixtures(&s.0);
+    let mut app = app(&s.0, &home, mime, loader).with_board(Box::new(List(said.clone())));
+    app.work_for_tests("Copying 38 items", (16, 38), (0, 0));
+    app.set_front(true);
+    assert!(said.borrow().is_empty(), "the pill says it");
+    app.set_front(false);
+    app.set_front(false);
+    let work = Say::Work {
+        text: "Copying 38 items".into(),
+        count: "16 of 38".into(),
+        percent: 42,
+    };
+    assert_eq!(*said.borrow(), [work], "once, while nothing changes");
+    app.set_front(true);
+    assert_eq!(said.borrow().last(), Some(&Say::Nothing));
+    app.set_front(false);
+    app.finished(sash_files::io::Finished {
+        job: sash_files::io::Job::NewFolder {
+            dir: home.join("Documents"),
+        },
+        done: None,
+        made: Vec::new(),
+        error: None,
+        left_out: 0,
+    });
+    assert!(matches!(said.borrow().last(), Some(Say::Done { .. })));
+}
+
+#[test]
+fn the_pill_says_one_thing_at_a_time() {
+    let s = Scratch::new("pill");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    let t = Duration::from_secs(1);
+    assert_eq!(app.pill_text(), None);
+    click_item(&mut app, "Notes.txt", t);
+    assert_eq!(app.pill_text().as_deref(), Some("1 selected, 2 KB"));
+    // Under the pill nothing gets the press.
+    let pill =
+        app.ui
+            .tree()
+            .order()
+            .into_iter()
+            .find(|&n| {
+                app.ui.tree().get(n).is_some_and(
+                    |n| matches!(n.name(), Some(sash_ui::Text::Own(o)) if o == "Status"),
+                )
+            })
+            .expect("the pill");
+    let r = app.ui.tree().get(pill).unwrap().rect();
+    let (x, y) = (f64::from(r.x + 8), f64::from(r.y + 20));
+    send(&mut app, Input::Pointer(Pointer::Press { x, y }), t);
+    send(&mut app, Input::Pointer(Pointer::Release { x, y }), t);
+    assert_eq!(app.selected.len(), 1, "the selection stays");
+    // To the Trash: done, with Undo, until something else is chosen.
+    send(&mut app, Input::Key(Key::Delete), t);
+    assert_eq!(
+        app.pill_text().as_deref(),
+        Some("Moved 1 item to the Trash")
+    );
+    click_item(&mut app, "data.bin", Duration::from_secs(9));
+    assert_eq!(app.pill_text().as_deref(), Some("1 selected, 12 bytes"));
+    // Work is said over it, with Cancel; a question over that.
+    app.work_for_tests("Copying 38 items", (16, 38), (0, 0));
+    assert_eq!(
+        app.pill_text().as_deref(),
+        Some("Copying 38 items, 16 of 38")
+    );
+    assert!(app.control("Cancel").is_some());
+    modifiers(&mut app, false, true, false);
+    send(&mut app, Input::Key(Key::Delete), t);
+    modifiers(&mut app, false, false, false);
+    assert_eq!(
+        app.pill_text().as_deref(),
+        Some("Delete 1 item for good? This cannot be undone.")
+    );
+    assert_eq!(app.ui.focused(), app.control("Cancel"), "starts on Cancel");
+    send(&mut app, Input::Key(Key::Escape), t);
+    assert_eq!(
+        app.pill_text().as_deref(),
+        Some("Copying 38 items, 16 of 38")
+    );
+    // The Trash says what is in it.
+    let trash = home.join(".local/share/Trash/files");
+    app.finished(sash_files::io::Finished {
+        job: sash_files::io::Job::Undo(sash_files::ops::Done::NewFolder(home.clone())),
+        done: None,
+        error: None,
+        left_out: 0,
+        made: Vec::new(),
+    });
+    app.go(Place::Folder(trash));
+    assert_eq!(app.pill_text().as_deref(), Some("1 item, 2 KB"));
+    let empty = app.control("Empty Trash").expect("the button");
+    click(&mut app, empty, t);
+    assert_eq!(
+        app.pill_text().as_deref(),
+        Some("Empty the Trash? This cannot be undone.")
+    );
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// A folder in the middle of everything the pill and the page can say (looked at
+/// before keeping), dark and light.
+#[test]
+fn goldens_of_the_states() {
+    let s = Scratch::new("states");
+    let home = home(&s.0);
+    std::fs::create_dir_all(home.join("Documents/New")).unwrap();
+    let hour = SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN);
+    let documents = std::fs::File::open(home.join("Documents")).unwrap();
+    documents.set_modified(hour).unwrap();
+    for light in [false, true] {
+        let tag = if light { "light" } else { "dark" };
+        let start = || {
+            let (loader, mime) = fixtures(&s.0);
+            let mut app = app(&s.0, &home, mime, loader);
+            app.inline = true;
+            if light {
+                app.set_value_for_tests("appearance", "light");
+            }
+            app.set_size((760, 520));
+            app
+        };
+        let shot = |app: &mut FilesApp, name: &str| {
+            thumbnails(app);
+            assert!(app.ui.issues().is_empty(), "{name}: {:?}", app.ui.issues());
+            let issues = app.ui.layout_issues();
+            assert!(issues.is_empty(), "{name}: {issues:?}");
+            let pixels = draw_at(&mut app.ui, 760, 520);
+            golden(&format!("files-state-{name}-{tag}-x1"), &pixels, 760, 520);
+        };
+        let mut a = start();
+        a.go(Place::Folder(home.join("Documents/New")));
+        shot(&mut a, "empty");
+        a.go(Place::Folder(home.join("Documents/Gone")));
+        shot(&mut a, "gone");
+        a.go(Place::Folder(home.join(".local/share/Trash/files")));
+        std::fs::create_dir_all(home.join(".local/share/Trash/files")).unwrap();
+        a.reload();
+        shot(&mut a, "trash");
+        a.go(Place::Folder(home.join("Documents")));
+        a.search_for("scan");
+        shot(&mut a, "search");
+        a.search_for("leese");
+        shot(&mut a, "nothing");
+        a.toggle_search();
+        a.work_for_tests("Copying 38 items", (16, 38), (0, 0));
+        shot(&mut a, "work");
+        let mut a = start();
+        click_item(&mut a, "Notes.txt", Duration::from_secs(1));
+        send(&mut a, Input::Key(Key::F2), Duration::from_secs(1));
+        shot(&mut a, "rename");
+        send(&mut a, Input::Key(Key::Escape), Duration::from_secs(1));
+        modifiers(&mut a, false, true, false);
+        send(&mut a, Input::Key(Key::Delete), Duration::from_secs(1));
+        shot(&mut a, "question");
+        send(&mut a, Input::Key(Key::Escape), Duration::from_secs(1));
+        modifiers(&mut a, false, false, false);
+        a.scroll(-1000);
+        let node = a.item_node(index_of(&a, "New")).unwrap();
+        let r = a.ui.tree().get(node).unwrap().rect();
+        a.drag_for_tests();
+        a.drag_over(f64::from(r.x + 20), f64::from(r.y + 20), None);
+        shot(&mut a, "drop");
+    }
+}
+
+/// A search looks in the folders inside too, as a list with where each one is; the
+/// folder comes back when it closes. Nothing found: all of Home is offered.
+#[test]
+fn search_looks_inside_folders() {
+    let s = Scratch::new("search-deep");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    let t = Duration::ZERO;
+    send(&mut app, Input::Shortcut('f'), t);
+    send(&mut app, Input::Text("2026".into()), t);
+    let mut names: Vec<String> = (0..app.shown.len())
+        .filter_map(|i| app.item_name(i))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "2026-01.txt",
+            "2026-02.txt",
+            "Budget 2026.ods",
+            "Scan 2026-04-03.png"
+        ]
+    );
+    assert!(!app.grid(), "a list");
+    assert!(app.searches_in(&home.join("Documents")));
+    // Opening one that is inside another folder opens that file.
+    click_item(&mut app, "2026-01.txt", Duration::from_secs(1));
+    send(&mut app, Input::Key(Key::Enter), t);
+    assert!(app.opened[0].0.ends_with("Documents/Invoices/2026-01.txt"));
+    // Elsewhere: nothing in Letters, something in all of Home.
+    app.go(Place::Folder(home.join("Documents/Letters")));
+    assert!(!app.search_open, "another place ends it");
+    app.search_for("budget");
+    assert!(app.shown.is_empty() && !app.search_running());
+    let more = app.control("Look in all of Home").expect("offered");
+    click(&mut app, more, t);
+    assert!(app.searches_in(&home));
+    assert_eq!(app.item_name(0).as_deref(), Some("Budget 2026.ods"));
+    let stop = app.control("Stop searching").unwrap();
+    click(&mut app, stop, t);
+    assert!(!app.search_open && !app.searching());
+    assert_eq!(app.shown.len(), 1, "the folder again");
+    assert!(app.grid());
+}
+
 #[test]
 fn search_filters_the_folder() {
     let s = Scratch::new("search");
     let (loader, mime) = fixtures(&s.0);
     let home = home(&s.0);
     let mut app = app(&s.0, &home, mime, loader);
-    let search = app.control("Search").unwrap();
+    let search = app.control("Search in this folder").unwrap();
     click(&mut app, search, Duration::ZERO);
     assert!(app.search_open);
     send(&mut app, Input::Text("scan".into()), Duration::ZERO);
     let names: Vec<String> = (0..app.shown.len())
         .filter_map(|i| app.item_name(i))
         .collect();
-    assert_eq!(names, ["Scans", "Scan 2026-04-03.png"]);
+    assert_eq!(names, ["Scans", "Scan 2026-04-03.png"], "at once");
     send(&mut app, Input::Key(Key::Escape), Duration::ZERO);
     assert!(!app.search_open);
     assert_eq!(app.shown.len(), 8);
@@ -814,9 +1173,9 @@ fn speed_of_a_scroll_a_click_and_a_redraw() {
     );
 }
 
-/// Tabs (F3): Ctrl+T opens one at the same place; each keeps its folder, history and
-/// selection; Ctrl+Tab, Ctrl+PageUp and a click switch; Ctrl+W and the close button
-/// close (never the last); at most MAX_TABS. A golden with three tabs.
+/// Tabs (docs/design.md, "FILES' TABS"): Ctrl+T opens Home right after the shown one;
+/// each keeps its folder, history, view and selection; the keys, a click and the crosses;
+/// the row is there from the second on; closing the last asks the window to close.
 #[test]
 fn tabs_keep_their_own_place() {
     let s = Scratch::new("tabs");
@@ -824,65 +1183,303 @@ fn tabs_keep_their_own_place() {
     let home = home(&s.0);
     let mut app = app(&s.0, &home, mime, loader);
     app.inline = true;
-    let docs = Place::Folder(home.join("Documents"));
-    click_item(&mut app, "Notes.txt", Duration::ZERO);
+    app.set_value_for_tests("effects.animations", "off");
+    let t = Duration::ZERO;
+    let at = |p: &str| Place::Folder(home.join(p));
+    let docs = at("Documents");
+    click_item(&mut app, "Notes.txt", t);
     assert_eq!(app.tabs(), (1, 0));
-    assert!(
-        named(&app, "Close tab Documents").is_none(),
-        "the last tab has no close"
-    );
+    assert!(named(&app, "Tab Documents").is_none(), "one: no row");
 
-    send(&mut app, Input::Shortcut('t'), Duration::ZERO);
+    send(&mut app, Input::Shortcut('t'), t);
     assert_eq!(app.tabs(), (2, 1));
-    assert_eq!(app.place, docs, "a new tab opens where the window was");
-    assert!(app.selected.is_empty(), "with nothing selected");
-    app.go(Place::Folder(home.join("Documents/Invoices")));
+    assert_eq!(app.place, Place::Folder(home.clone()), "Home");
+    assert!(app.selected.is_empty());
+    app.go(at("Documents/Invoices"));
     assert_eq!(app.shown.len(), 2);
+    let list = app.control("Show as a list").unwrap();
+    click(&mut app, list, t);
 
-    // Back to the first: its folder and its selection.
-    modifiers(&mut app, true, false, false);
-    send(&mut app, Input::Key(Key::Tab), Duration::ZERO);
-    modifiers(&mut app, false, false, false);
+    // Back to the first: its folder, its selection, its view.
+    let ctrl = |app: &mut FilesApp, shift, key| {
+        modifiers(app, true, shift, false);
+        send(app, key, Duration::ZERO);
+        modifiers(app, false, false, false);
+    };
+    ctrl(&mut app, false, Input::Key(Key::Tab));
     assert_eq!(app.tabs(), (2, 0));
     assert_eq!(app.place, docs);
     let notes = index_of(&app, "Notes.txt");
     assert!(app.selected.contains(&notes), "the selection came back");
-    // The second kept its folder and its history.
-    modifiers(&mut app, true, false, false);
-    send(&mut app, Input::Key(Key::PageUp), Duration::ZERO);
-    modifiers(&mut app, false, false, false);
+    assert!(app.grid());
+    ctrl(&mut app, false, Input::Key(Key::PageUp));
     assert_eq!(app.tabs(), (2, 1));
-    assert_eq!(app.place, Place::Folder(home.join("Documents/Invoices")));
+    assert_eq!(app.place, at("Documents/Invoices"));
+    assert!(!app.grid(), "its own view");
     app.go_back();
-    assert_eq!(app.place, docs, "Back works per tab");
+    assert_eq!(app.place, Place::Folder(home.clone()), "Back works per tab");
 
-    // A third tab, a golden, a click on the first tab, the close button.
-    app.new_tab(Some(Place::Folder(home.join("Downloads"))));
-    assert_eq!(app.tabs(), (3, 2));
-    let (pixels, w, h) = render(&mut app, 1.0);
-    golden("files-tabs-dark-x1", &pixels, w, h);
+    // Right after the shown one, not at the end.
+    modifiers(&mut app, false, false, true);
+    send(&mut app, Input::Text("1".into()), t);
+    modifiers(&mut app, false, false, false);
+    assert_eq!(app.tabs(), (2, 0), "Alt+1");
+    app.new_tab(Some(at("Downloads")));
+    assert_eq!(app.tab_places(), [docs.clone(), at("Downloads"), at("")]);
+    ctrl(&mut app, true, Input::Key(Key::PageDown));
+    assert_eq!(app.tab_places(), [docs.clone(), at(""), at("Downloads")]);
+    assert_eq!(app.tabs(), (3, 2), "moved with it");
+
+    // A click, the crosses: on the open one and the one pointed at.
     let first = named(&app, "Tab Documents").expect("the first tab");
-    click(&mut app, first, Duration::ZERO);
+    assert!(named(&app, "Close tab Documents").is_none(), "no cross yet");
+    click(&mut app, first, t);
     assert_eq!(app.tabs(), (3, 0));
-    let close = named(&app, "Close tab Documents").expect("the shown tab's close");
-    click(&mut app, close, Duration::ZERO);
-    assert_eq!(app.tabs(), (2, 0));
+    let close = named(&app, "Close tab Documents").expect("the open one's");
+    click(&mut app, close, t);
+    assert_eq!(app.tab_places(), [at(""), at("Downloads")]);
+    // The last closed again, where it was.
+    ctrl(&mut app, true, Input::Shortcut('t'));
+    assert_eq!(app.tab_places(), [docs.clone(), at(""), at("Downloads")]);
+    assert_eq!(app.tabs(), (3, 0));
+    assert_eq!(app.place, docs);
+    // The middle button closes one that is not open.
+    let r = app
+        .ui
+        .tree()
+        .get(named(&app, "Tab Downloads").unwrap())
+        .unwrap()
+        .rect();
+    let (x, y) = (f64::from(r.x + 20), f64::from(r.y + 9));
+    send(&mut app, Input::Pointer(Pointer::Middle { x, y }), t);
+    assert_eq!(app.tab_places(), [docs.clone(), at("")]);
+    assert_eq!(app.place, docs);
+
+    // Folders opened behind: Ctrl+Enter and the middle button.
+    click_item(&mut app, "Letters", t);
+    ctrl(&mut app, false, Input::Key(Key::Enter));
+    let node = app.item_node(index_of(&app, "Scans")).unwrap();
+    let r = app.ui.tree().get(node).unwrap().rect();
+    let (x, y) = (f64::from(r.x + 20), f64::from(r.y + 9));
+    send(&mut app, Input::Pointer(Pointer::Middle { x, y }), t);
     assert_eq!(
-        app.place, docs,
-        "the next tab is shown (Documents, then Downloads)"
+        app.tab_places()[..3],
+        [docs.clone(), at("Documents/Scans"), at("Documents/Letters")]
     );
-    send(&mut app, Input::Shortcut('w'), Duration::ZERO);
-    send(&mut app, Input::Shortcut('w'), Duration::ZERO);
-    assert_eq!(app.tabs(), (1, 0), "the last tab stays");
-    assert_eq!(app.place, Place::Folder(home.join("Downloads")));
+    assert_eq!(app.place, docs, "this one stays");
+
+    app.menu_choose(MenuKind::Tab(0), "Close the others");
+    assert_eq!(app.tab_places(), std::slice::from_ref(&docs));
+    assert!(!app.wants_to_close());
+    send(&mut app, Input::Shortcut('w'), t);
+    assert!(app.wants_to_close(), "the last one: the window");
 
     for _ in 0..20 {
-        send(&mut app, Input::Shortcut('t'), Duration::ZERO);
+        send(&mut app, Input::Shortcut('t'), t);
     }
     assert_eq!(app.tabs().0, sash_files::app::MAX_TABS);
     let new = app.control("New tab").unwrap();
     assert!(app.ui.tree().is_disabled(new));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+}
+
+/// Moving a tab: along the row it changes place, Escape puts it back, let go below the row
+/// it leaves for a window of its own; the only one has no row to be moved in.
+#[test]
+fn a_tab_is_moved_and_leaves() {
+    let s = Scratch::new("tabs-move");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    app.set_value_for_tests("effects.animations", "off");
+    let t = Duration::ZERO;
+    let at = |p: &str| Place::Folder(home.join(p));
+    app.new_tab(Some(at("Downloads")));
+    app.new_tab(Some(at("Pictures")));
+    let from = |app: &FilesApp, name: &str| {
+        let r = app.ui.tree().get(named(app, name).unwrap()).unwrap().rect();
+        (f64::from(r.x + 30), f64::from(r.y + 14))
+    };
+    let go = |app: &mut FilesApp, p| send(app, Input::Pointer(p), t);
+    let (x, y) = from(&app, "Tab Pictures");
+    go(&mut app, Pointer::Press { x, y });
+    let first = x - 2.0 * 236.0;
+    go(&mut app, Pointer::Motion { x: first, y });
+    assert_eq!(
+        app.tab_places(),
+        [at("Pictures"), at("Documents"), at("Downloads")]
+    );
+    assert_eq!(app.tabs(), (3, 0), "still the open one");
+    send(&mut app, Input::Key(Key::Escape), t);
+    assert_eq!(
+        app.tab_places(),
+        [at("Documents"), at("Downloads"), at("Pictures")]
+    );
+    go(&mut app, Pointer::Release { x: first, y });
+    assert_eq!(app.tabs(), (3, 2), "no click after Escape");
+
+    let (x, y) = from(&app, "Tab Downloads");
+    go(&mut app, Pointer::Press { x, y });
+    go(
+        &mut app,
+        Pointer::Motion {
+            x: x + 40.0,
+            y: y + 90.0,
+        },
+    );
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-tabs-held-dark-x1", &pixels, w, h);
+    go(
+        &mut app,
+        Pointer::Release {
+            x: x + 40.0,
+            y: y + 90.0,
+        },
+    );
+    assert_eq!(app.tabs_left(), [(home.join("Downloads"), true)]);
+    assert_eq!(app.tab_places(), [at("Documents"), at("Pictures")]);
+    assert_eq!(app.place, at("Pictures"));
+    app.menu_choose(MenuKind::Tab(1), "Move to its own window");
+    assert_eq!(app.tabs_left().len(), 2);
+    assert!(!app.tabs_left()[1].1, "not at the pointer");
+    assert_eq!(app.tab_places(), [at("Documents")]);
+    assert!(
+        app.menu_labels(MenuKind::Tab(0))
+            .contains(&("Move to its own window", false))
+    );
+}
+
+/// A row that does not fit scrolls (the wheel, the arrows) and keeps the open one in sight;
+/// nothing of it can be pressed outside its room.
+#[test]
+fn many_tabs_scroll() {
+    let s = Scratch::new("tabs-many");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    app.set_value_for_tests("effects.animations", "off");
+    let t = Duration::ZERO;
+    for p in [
+        "Documents/Letters",
+        "Documents/Invoices",
+        "Documents/Scans",
+        "Pictures",
+    ] {
+        app.new_tab(Some(Place::Folder(home.join(p))));
+        app.new_tab(Some(Place::Folder(home.join("Downloads"))));
+    }
+    app.set_size((900, 420));
+    let tabs = |app: &FilesApp| -> Vec<Rect> {
+        app.ui
+            .semantics()
+            .into_iter()
+            .filter(|s| match s.name {
+                Some(sash_ui::Text::Own(o)) => o.starts_with("Tab "),
+                Some(sash_ui::Text::Client(c)) => c.for_assistive_technology().starts_with("Tab "),
+                None => false,
+            })
+            .map(|s| app.ui.tree().get(s.id).unwrap().rect())
+            .collect()
+    };
+    let inside = |app: &FilesApp| {
+        let new = app
+            .ui
+            .tree()
+            .get(app.control("New tab").unwrap())
+            .unwrap()
+            .rect();
+        for r in tabs(app) {
+            assert!(r.x >= 238 && r.x + r.w <= new.x, "{r:?}");
+        }
+    };
+    inside(&app);
+    let last = tabs(&app).pop().unwrap();
+    assert_eq!(last.w, 121, "the open one, all of it");
+    golden(
+        "files-tabs-many-900x420-dark-x1",
+        &draw_at(&mut app.ui, 900, 420),
+        900,
+        420,
+    );
+    let (x, y) = (400.0, 50.0);
+    send(&mut app, Input::Pointer(Pointer::Motion { x, y }), t);
+    send(&mut app, Input::Pointer(Pointer::Scroll { dy: -5000.0 }), t);
+    inside(&app);
+    assert_eq!(tabs(&app)[0].w, 121, "the first in sight");
+    assert!(named(&app, "Tab Documents").is_some());
+    // The arrows bring the next ones into sight.
+    send(&mut app, Input::Pointer(Pointer::Leave), t);
+    let first = named(&app, "Tab Documents").unwrap();
+    app.ui.set_focus(Some(first));
+    for _ in 0..12 {
+        send(&mut app, Input::Key(Key::Right), t);
+        inside(&app);
+    }
+    let on = app.ui.focused().and_then(|f| app.ui.tree().get(f)).unwrap();
+    assert_eq!(on.rect().w, 121);
+}
+
+/// Something dragged over a tab opens it after half a second; a drop on it before that
+/// goes into its folder.
+#[test]
+fn a_drag_over_a_tab_opens_it() {
+    let s = Scratch::new("tabs-drag");
+    let (loader, mime) = fixtures(&s.0);
+    let home = home(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.inline = true;
+    app.set_value_for_tests("effects.animations", "off");
+    app.new_tab(Some(Place::Folder(home.join("Pictures"))));
+    app.switch_tab(0);
+    click_item(&mut app, "Notes.txt", Duration::ZERO);
+    app.drag_for_tests();
+    let r = app
+        .ui
+        .tree()
+        .get(named(&app, "Tab Pictures").unwrap())
+        .unwrap()
+        .rect();
+    app.drag_over(f64::from(r.x + 30), f64::from(r.y + 14), None);
+    assert_eq!(app.drop_target(), Some(home.join("Pictures").as_path()));
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-tabs-over-dark-x1", &pixels, w, h);
+    app.tab_due();
+    assert_eq!(app.tabs(), (2, 0), "not yet");
+    std::thread::sleep(Duration::from_millis(500));
+    app.tab_due();
+    assert_eq!(app.tabs(), (2, 1));
+}
+
+/// The row at the three scales, dark and light: two folders of one name say where they are.
+#[test]
+fn goldens_of_the_tabs() {
+    let s = Scratch::new("tabs-goldens");
+    let home = home(&s.0);
+    for year in ["2025", "2026"] {
+        std::fs::create_dir_all(home.join("Documents/Scans").join(year).join("Invoices")).unwrap();
+    }
+    for light in [false, true] {
+        let (loader, mime) = fixtures(&s.0);
+        let mut app = app(&s.0, &home, mime, loader);
+        app.inline = true;
+        app.set_value_for_tests("effects.animations", "off");
+        if light {
+            app.set_value_for_tests("appearance", "light");
+        }
+        for year in ["2025", "2026"] {
+            app.new_tab(Some(Place::Folder(
+                home.join("Documents/Scans").join(year).join("Invoices"),
+            )));
+        }
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        for (scale, tag) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {
+            let (pixels, w, h) = render(&mut app, scale);
+            let mode = if light { "light" } else { "dark" };
+            golden(&format!("files-tabs-{mode}-{tag}"), &pixels, w, h);
+        }
+    }
 }
 
 /// The control with this accessible name, own or client text (folder names).
@@ -1014,6 +1611,17 @@ fn drives_open_and_eject() {
     });
     assert_eq!(app.item_name(0).as_deref(), Some("Holiday.txt"));
 
+    // Eject shows with the pointer on the drive (the free space otherwise).
+    app.input(&Input::Pointer(Pointer::Leave), Duration::ZERO, None);
+    app.react(None);
+    assert!(named(&app, "Eject Made-up Stick").is_none());
+    let row = named(&app, "Made-up Stick").expect("the stick");
+    let r = app.ui.tree().get(row).unwrap().rect();
+    let at = Pointer::Motion {
+        x: f64::from(r.x + 20),
+        y: f64::from(r.y + 10),
+    };
+    send(&mut app, Input::Pointer(at), Duration::ZERO);
     let eject = named(&app, "Eject Made-up Stick").expect("eject");
     click(&mut app, eject, Duration::ZERO);
     assert_eq!(
@@ -1062,9 +1670,9 @@ fn the_drag_picture() {
             assert_eq!(icon.scale, f64::from(scale));
             assert_eq!(
                 (icon.width, icon.height),
-                (72 * scale as u32, 72 * scale as u32)
+                (63 * scale as u32, 63 * scale as u32)
             );
-            assert_eq!(icon.hotspot, (32, 8 + 32), "the middle of the picture");
+            assert_eq!(icon.hotspot, (28, 8 + 28), "the middle of the picture");
             golden(
                 &format!("files-drag-{what}-dark-{tag}"),
                 &icon.pixels,
@@ -1076,11 +1684,11 @@ fn the_drag_picture() {
     // The badge only for two or more: the top right corner is empty for one.
     let one = app.drag_picture(notes, (0.0, 0.0), 1).unwrap();
     let three = app.drag_picture(notes, (0.0, 0.0), 3).unwrap();
-    let corner = |p: &[u8]| p[(2 * 72 + 68) * 4 + 3];
+    let corner = |p: &[u8]| p[(4 * 63 + 52) * 4 + 3];
     assert_eq!(corner(&one.pixels), 0);
     assert!(corner(&three.pixels) > 0, "the badge");
     // Pressed off the picture (on the name, a list row's text): its middle.
-    assert_eq!(one.hotspot, (32, 8 + 32));
+    assert_eq!(one.hotspot, (28, 8 + 28));
     let node = app.item_node(notes).unwrap();
     let r = app.ui.tree().get(node).unwrap().rect();
     let corner = app
@@ -1088,7 +1696,7 @@ fn the_drag_picture() {
         .unwrap();
     assert_eq!(
         corner.hotspot,
-        (32, 8 + 32),
+        (28, 8 + 28),
         "a cell's corner is off the picture"
     );
 }
@@ -1191,7 +1799,7 @@ fn a_click_or_ctrl_l_opens_the_path_field_and_escape_closes_it() {
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 
     // Ctrl+L, also from the search field.
-    let search = app.control("Search").unwrap();
+    let search = app.control("Search in this folder").unwrap();
     click_ev(&mut app, search, Duration::ZERO);
     assert!(app.search_open);
     ev(
@@ -1343,36 +1951,41 @@ fn semantics_text(app: &FilesApp) -> String {
         .join("\n")
 }
 
-/// sash-wm's open (sash_files_v1): a folder opens in the shown tab; a file opens its
-/// folder with it selected.
+/// sash-wm's open (sash_files_v1): a window nobody used yet goes there; else a tab of its
+/// own, or the one that shows the folder already; a file is selected in its folder.
 #[test]
-fn the_shells_open_navigates() {
+fn a_folder_from_outside_gets_a_tab() {
     let s = Scratch::new("path-event");
     let (loader, mime) = fixtures(&s.0);
     let home = home(&s.0);
     let mut app = app(&s.0, &home, mime, loader);
     app.inline = true;
     let mut ctl = sash_ui::app::Ctl::detached();
+    let mut open = |app: &mut FilesApp, path: PathBuf| {
+        let event = sash_ui::app::Event::Files(sash_ui::app::FolderToOpen(path));
+        sash_ui::app::App::event(app, event, &mut ctl);
+    };
     let letters = home.join("Documents/Letters");
-    sash_ui::app::App::event(
-        &mut app,
-        sash_ui::app::Event::Files(sash_ui::app::FolderToOpen(letters.clone())),
-        &mut ctl,
-    );
+    open(&mut app, letters.clone());
     assert_eq!(folder_of(&app), letters);
-    assert_eq!(app.tabs(), (1, 0), "the shown tab");
-    sash_ui::app::App::event(
-        &mut app,
-        sash_ui::app::Event::Files(sash_ui::app::FolderToOpen(
-            home.join("Documents/Budget 2026.ods"),
-        )),
-        &mut ctl,
-    );
-    assert_eq!(folder_of(&app), home.join("Documents"));
+    assert_eq!(app.tabs(), (2, 1), "Documents was used");
+    open(&mut app, home.join("Documents/Budget 2026.ods"));
+    assert_eq!(app.tabs(), (2, 0), "it is open already");
     let budget = index_of(&app, "Budget 2026.ods");
     assert_eq!(app.cursor, Some(budget), "the file selected");
-    app.go_back();
-    assert_eq!(folder_of(&app), letters, "a step in the history");
+    open(&mut app, home.join("Pictures"));
+    assert_eq!(app.tabs(), (3, 1));
+
+    // As it was started: Home, nothing done.
+    let (loader, mime) = fixtures(&s.0);
+    let mut fresh = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    fresh.inline = true;
+    open(&mut fresh, home.join("Documents/Budget 2026.ods"));
+    assert_eq!(fresh.tabs(), (1, 0));
+    assert_eq!(folder_of(&fresh), home.join("Documents"));
+    assert!(fresh.cursor.is_some());
     // Started with a folder as its argument (an ordinary client): opens there.
     let (loader, mime) = fixtures(&s.0);
     let started = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
@@ -1489,7 +2102,7 @@ fn the_window_fits_any_size() {
             let (loader, mime) = fixtures(&s.0);
             let mut app = app(&s.0, &home, mime, loader);
             if !grid {
-                let list = app.control("List view").expect("the list button");
+                let list = app.control("Show as a list").expect("the list button");
                 click(&mut app, list, Duration::ZERO);
             }
             app.set_size((w, h));
@@ -1520,6 +2133,8 @@ fn small_window_goldens() {
         let scan = index_of(&app, "Scan 2026-04-03.png");
         let node = app.item_node(scan).expect("the picture shows");
         click(&mut app, node, Duration::from_secs(5));
+        let details = app.control("Details").expect("the button");
+        click(&mut app, details, Duration::ZERO);
         app.set_size((w, h));
         app.ui.set_scroll_offset("files.sidebar", 60);
         app.ui.set_scroll_offset("files.details", 100);
@@ -1542,24 +2157,24 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     let (loader, mime) = fixtures(&s.0);
     let home = home(&s.0);
     let mut app = app(&s.0, &home, mime, loader);
-    let toggle = app
-        .control("Hide sidebar")
-        .expect("the toggle, named for what it does");
-    assert_eq!(app.ui.is_on(toggle), Some(true), "pressed while shown");
+    assert!(
+        app.control("Hide places").is_none(),
+        "no button while docked"
+    );
     assert!(app.control("System").is_some());
-    click(&mut app, toggle, Duration::ZERO);
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
-    let toggle = app.control("Show sidebar").expect("renamed");
+    let toggle = app.control("Show places").expect("the way back");
     assert_eq!(app.ui.is_on(toggle), Some(false));
     assert!(app.control("System").is_none(), "the sidebar is gone");
-    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
+    click(&mut app, toggle, Duration::ZERO);
     assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
     // In the search field.
     send(&mut app, Input::Shortcut('f'), Duration::ZERO);
     send(&mut app, Input::Text("rep".into()), Duration::ZERO);
     send(&mut app, Input::Shortcut('b'), Duration::ZERO);
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
-    let field = app.control("Search this folder").expect("the field");
+    let field = app.control("Search in this folder").expect("the field");
     assert_eq!(app.ui.field_text(field), Some("rep"), "nothing typed");
     assert_eq!(
         app.ui.focused(),
@@ -1568,7 +2183,7 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     );
 }
 
-/// Under 611 px the sidebar collapses by itself and comes back when the window grows,
+/// Under 720 px the sidebar collapses by itself and comes back when the window grows,
 /// unless the user hid it by hand: that survives any resize and is remembered with the
 /// view (the 0600 state file, no names).
 #[test]
@@ -1585,18 +2200,17 @@ fn the_sidebar_collapses_when_narrow_and_a_hidden_one_is_remembered() {
     )
     .with_mime(mime)
     .with_loader(loader);
-    app.set_size((610, 400));
+    app.set_size((719, 400));
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
     assert!(!app.sidebar.hidden_by_hand());
-    assert!(app.control("Show sidebar").is_some());
+    assert!(app.control("Show places").is_some());
     assert!(
         !state.exists(),
         "a narrow window changes nothing remembered"
     );
-    app.set_size((611, 400));
+    app.set_size((720, 400));
     assert_eq!(app.sidebar.mode(), SidebarMode::Docked);
-    let toggle = app.control("Hide sidebar").unwrap();
-    click(&mut app, toggle, Duration::ZERO);
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
     app.set_size((500, 400));
     app.set_size(SIZE);
     assert_eq!(
@@ -1631,22 +2245,25 @@ fn a_narrow_window_shows_the_sidebar_over_the_folder() {
     let r = app.ui.tree().get(focused).unwrap().rect();
     assert!(r.right() <= 233, "the focus is in the sidebar: {r:?}");
     check_fits(&mut app.ui, "over", true);
-    // Escape closes it first, the search stays open.
+    // Ctrl+F closes it: the keyboard goes to the search.
     send(&mut app, Input::Shortcut('f'), Duration::ZERO);
+    assert_eq!(app.sidebar.mode(), SidebarMode::Hidden);
+    // Escape closes it first, the search stays open.
+    send(&mut app, Input::Shortcut('b'), Duration::ZERO);
     assert_eq!(app.sidebar.mode(), SidebarMode::Over);
     send(&mut app, Input::Key(Key::Escape), Duration::ZERO);
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "Escape closes it");
     assert!(
-        app.control("Search this folder").is_some(),
+        app.control("Search in this folder").is_some(),
         "the search stays"
     );
     assert_eq!(
         app.ui.focused(),
-        app.control("Show sidebar"),
+        app.control("Show places"),
         "back on the toggle"
     );
     // A place from it.
-    let toggle = app.control("Show sidebar").unwrap();
+    let toggle = app.control("Show places").unwrap();
     click(&mut app, toggle, Duration::ZERO);
     // By keyboard (System is below the short window's fold: the sidebar scrolls).
     let system = app.control("System").expect("System in the sidebar");
@@ -1656,7 +2273,7 @@ fn a_narrow_window_shows_the_sidebar_over_the_folder() {
     assert_eq!(app.sidebar.mode(), SidebarMode::Hidden, "a place closes it");
     assert!(!app.sidebar.hidden_by_hand());
     // A press beside it.
-    let toggle = app.control("Show sidebar").unwrap();
+    let toggle = app.control("Show places").unwrap();
     click(&mut app, toggle, Duration::ZERO);
     let (x, y) = (f64::from(w) - 20.0, f64::from(h) - 60.0);
     send(
@@ -1703,4 +2320,511 @@ fn collapsed_sidebar_goldens() {
         w as u32,
         h as u32,
     );
+}
+
+/// Made-up apps: a viewer and a painter for pictures, an editor, a sheet, a terminal.
+fn made_up_apps() -> sash_ui::apps::Apps {
+    let entry = |name: &str, more: &str| {
+        let text =
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true %f\n{more}\n");
+        let id = format!("{}.desktop", name.to_lowercase());
+        sash_ui::desktop::parse(text.as_bytes(), &id, "", None).unwrap()
+    };
+    sash_ui::apps::Apps::from_entries(vec![
+        entry("Viewer", "MimeType=image/png;"),
+        entry("Painter", "MimeType=image/png;image/jpeg;"),
+        entry("Writer", "MimeType=text/plain;"),
+        entry(
+            "Sheets",
+            "MimeType=application/vnd.oasis.opendocument.spreadsheet;text/plain;",
+        ),
+        entry("Console", "Categories=System;TerminalEmulator;"),
+    ])
+}
+
+/// The app with the made-up apps and a mimeapps.list of its own.
+fn app_with_apps(s: &Scratch, home: &Path) -> FilesApp {
+    let (loader, mime) = fixtures(&s.0);
+    let mut app =
+        app(&s.0, home, mime, loader).with_apps(made_up_apps(), vec![s.0.join("mimeapps.list")]);
+    app.inline = true;
+    app.created_for_tests = Some(WHEN as i64);
+    app
+}
+
+fn choose(app: &mut FilesApp, names: &[&str]) {
+    app.selected = names.iter().map(|n| index_of(app, n)).collect();
+    app.cursor = names.first().map(|n| index_of(app, n));
+    app.rebuild();
+}
+
+/// Every text `ui` says, a line each.
+fn says(ui: &sash_ui::Ui) -> Vec<String> {
+    let words = |t: &sash_ui::Text| match t {
+        sash_ui::Text::Own(o) => o.to_string(),
+        sash_ui::Text::Client(c) => c.for_assistive_technology().to_string(),
+    };
+    let tree = ui.tree();
+    tree.order()
+        .into_iter()
+        .filter_map(|n| Some(words(tree.get(n)?.label_text()?.0)))
+        .collect()
+}
+
+/// What each menu offers; what cannot be done is dimmed, not gone (design 88).
+#[test]
+fn the_menus() {
+    let s = Scratch::new("menus");
+    let home = home(&s.0);
+    let mut app = app_with_apps(&s, &home);
+    let names = |rows: &[(&'static str, bool)]| rows.iter().map(|r| r.0).collect::<Vec<_>>();
+    let on = |rows: &[(&'static str, bool)], name: &str| {
+        rows.iter().find(|r| r.0 == name).expect("a row").1
+    };
+    choose(&mut app, &["Notes.txt"]);
+    let file = app.menu_labels(MenuKind::Items);
+    assert_eq!(
+        names(&file),
+        [
+            "Open",
+            "Open with",
+            "Cut",
+            "Copy",
+            "Rename",
+            "Compress",
+            "Move to Trash",
+            "Properties"
+        ]
+    );
+    assert!(file.iter().all(|r| r.1));
+    choose(&mut app, &["Invoices"]);
+    let folder = app.menu_labels(MenuKind::Items);
+    assert_eq!(
+        names(&folder)[..3],
+        ["Open", "Open in a new tab", "Add to places"]
+    );
+    choose(&mut app, &["Notes.txt", "Budget 2026.ods"]);
+    let several = app.menu_labels(MenuKind::Items);
+    assert!(on(&several, "Open with") && !on(&several, "Rename"));
+    let title = &says(&app.menu_for_tests(MenuKind::Items, false, ""))[0];
+    assert!(title.starts_with("2 selected, "), "{title}");
+    // The folder's.
+    let here = app.menu_labels(MenuKind::Background);
+    assert_eq!(
+        names(&here),
+        [
+            "New folder",
+            "New tab",
+            "Paste",
+            "Name",
+            "Date",
+            "Size",
+            "Reverse order",
+            "Show hidden files",
+            "Hide places",
+            "Open in Terminal",
+            "Properties"
+        ]
+    );
+    assert!(on(&here, "New folder") && !on(&here, "Paste"));
+    app.copy_selection(false);
+    assert!(on(&app.menu_labels(MenuKind::Background), "Paste"));
+    app.menu_choose(MenuKind::Background, "Reverse order");
+    assert!(!app.remembered.ascending);
+    app.menu_choose(MenuKind::Background, "Open in Terminal");
+    assert_eq!(app.opened.last().unwrap().0, home.join("Documents"));
+    // A folder that is not to be written in.
+    use std::os::unix::fs::PermissionsExt;
+    let locked = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.join("Documents"), mode).unwrap();
+    };
+    locked(0o555);
+    choose(&mut app, &["Notes.txt"]);
+    let file = app.menu_labels(MenuKind::Items);
+    assert!(on(&file, "Open") && on(&file, "Copy"));
+    for name in ["Cut", "Rename", "Compress", "Move to Trash"] {
+        assert!(!on(&file, name), "{name}");
+    }
+    let here = app.menu_labels(MenuKind::Background);
+    assert!(!on(&here, "New folder") && !on(&here, "Paste"));
+    locked(0o755);
+    // Places: Home never moves or goes.
+    let place = app.menu_labels(MenuKind::Home);
+    assert_eq!(
+        place,
+        [
+            ("Open in a new tab", true),
+            ("Move up", false),
+            ("Move down", false),
+            ("Remove from places", false)
+        ]
+    );
+    app.menu_choose(MenuKind::Home, "Open in a new tab");
+    assert_eq!(app.tabs(), (2, 0), "behind");
+    let drive = app.menu_labels(MenuKind::Drive(None));
+    assert_eq!(
+        drive,
+        [("Open", true), ("Eject", false), ("Properties", true)]
+    );
+    for kind in [
+        MenuKind::Toolbar,
+        MenuKind::Background,
+        MenuKind::Items,
+        MenuKind::Home,
+        MenuKind::Drive(None),
+        MenuKind::Tab(0),
+    ] {
+        assert_eq!(app.menu_issues(kind), "", "{kind:?}");
+    }
+    // A letter goes to the next row that starts with it, past the dimmed ones.
+    for (typed, row) in [
+        ("c", "Cut"),
+        ("cc", "Copy"),
+        ("ccc", "Compress"),
+        ("cccc", "Cut"),
+        ("p", "Properties"),
+    ] {
+        let ui = app.menu_for_tests(MenuKind::Items, false, typed);
+        let named = ui
+            .semantics()
+            .into_iter()
+            .find(|n| Some(n.id) == ui.focused());
+        let name = named.and_then(|n| n.name);
+        assert!(
+            matches!(name, Some(sash_ui::Text::Own(o)) if o == row),
+            "{typed}: {row}"
+        );
+    }
+}
+
+/// "Open with": the usual app first and marked; it opens this once; several types only
+/// have the apps that open all of them.
+#[test]
+fn open_with() {
+    let s = Scratch::new("openwith");
+    let home = home(&s.0);
+    let list = s.0.join("mimeapps.list");
+    write(
+        &list,
+        b"[Default Applications]\nimage/png=painter.desktop;\n",
+    );
+    let mut app = app_with_apps(&s, &home);
+    choose(&mut app, &["Scan 2026-04-03.png"]);
+    let ui = app.menu_for_tests(MenuKind::Items, true, "");
+    assert_eq!(says(&ui), ["Painter", "Usual", "Viewer", "Another app"]);
+    app.open_with_for_tests("viewer.desktop");
+    assert_eq!(app.opened_with, [Some("viewer.desktop".to_owned())]);
+    assert!(text_of(&list).contains("painter"), "the usual one stays");
+    choose(&mut app, &["Notes.txt", "Budget 2026.ods"]);
+    let ui = app.menu_for_tests(MenuKind::Items, true, "");
+    assert_eq!(says(&ui), ["Sheets", "Another app"]);
+    app.open_with_for_tests("sheets.desktop");
+    assert_eq!(app.opened.len(), 3, "both files");
+}
+
+fn text_of(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Properties: what it says, who opens it, who may do what; each change counts at once.
+#[test]
+fn properties() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("properties");
+    let home = home(&s.0);
+    let list = s.0.join("mimeapps.list");
+    write(
+        &list,
+        b"[Default Applications]\nimage/png=painter.desktop;\n",
+    );
+    let mut app = app_with_apps(&s, &home);
+    let mode = |name: &str| {
+        let meta = std::fs::metadata(home.join("Documents").join(name)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+    let set = |name: &str, mode: u32| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(home.join("Documents").join(name), mode).unwrap();
+    };
+    set("Notes.txt", 0o644);
+    set("Budget 2026.ods", 0o600);
+    app.reload();
+    let last = |app: &mut FilesApp| says(app.properties().pop().expect("a window"));
+    // Alt+Enter.
+    choose(&mut app, &["Notes.txt"]);
+    modifiers(&mut app, false, false, true);
+    send(&mut app, Input::Key(Key::Enter), Duration::ZERO);
+    modifiers(&mut app, false, false, false);
+    assert!(app.opened.is_empty(), "it opens nothing");
+    let words = last(&mut app);
+    for want in [
+        "Notes.txt",
+        "Plain text document",
+        "2 KB",
+        "Only you can change it",
+    ] {
+        assert!(words.iter().any(|w| w == want), "{want} in {words:?}");
+    }
+    let size = app.properties()[0]
+        .semantics()
+        .into_iter()
+        .find(|n| matches!(n.name, Some(sash_ui::Text::Own(o)) if o == "Permissions"))
+        .is_some();
+    assert!(size, "Permissions can be pressed");
+    assert!(app.properties()[0].issues().is_empty());
+    // Another app for every picture.
+    choose(&mut app, &["Scan 2026-04-03.png"]);
+    app.menu_choose(MenuKind::Items, "Properties");
+    assert_eq!(app.properties().len(), 2, "two can be compared");
+    let menu = says(&app.properties_menu(None));
+    assert_eq!(
+        menu,
+        ["For every PNG image", "Painter", "Viewer", "Another app"]
+    );
+    app.properties_choose("Opens with", "viewer.desktop");
+    assert!(last(&mut app).iter().any(|w| w == "Viewer"));
+    assert!(text_of(&list).contains("image/png=viewer.desktop"));
+    // Several: what is the same for all, and what is not.
+    choose(&mut app, &["Notes.txt", "Budget 2026.ods"]);
+    app.menu_choose(MenuKind::Items, "Properties");
+    let words = last(&mut app);
+    for want in [
+        "2 items",
+        "1 spreadsheet, 1 document",
+        "Only you can change it",
+    ] {
+        assert!(words.iter().any(|w| w == want), "{want} in {words:?}");
+    }
+    app.properties_press("Permissions");
+    let words = last(&mut app);
+    let mixed = "Not the same for all";
+    assert!(words.iter().any(|w| w == mixed), "{mixed} in {words:?}");
+    app.properties_choose("Everyone else", "Can only read it");
+    assert_eq!((mode("Notes.txt"), mode("Budget 2026.ods")), (0o644, 0o604));
+    app.properties_press("Can run as a program");
+    assert_eq!((mode("Notes.txt"), mode("Budget 2026.ods")), (0o755, 0o705));
+    assert!(app.properties().pop().unwrap().issues().is_empty());
+    // Undone one by one.
+    app.undo_last();
+    app.undo_last();
+    assert_eq!((mode("Notes.txt"), mode("Budget 2026.ods")), (0o644, 0o600));
+    // A folder: what is in it is counted, and gets the same when asked.
+    set("Invoices", 0o700);
+    app.reload();
+    choose(&mut app, &["Invoices"]);
+    app.menu_choose(MenuKind::Items, "Properties");
+    let words = last(&mut app);
+    for want in ["Folder, 2 items", "20 bytes", "Only you can open it"] {
+        assert!(words.iter().any(|w| w == want), "{want} in {words:?}");
+    }
+    app.properties_press("Permissions");
+    app.properties_press("Do the same for everything inside");
+    assert_eq!(mode("Invoices/2026-01.txt"), 0o600);
+    app.undo_last();
+    assert_eq!(mode("Invoices/2026-01.txt"), 0o644);
+}
+
+fn draw_scaled(ui: &mut sash_ui::Ui, scale: f32) -> (Vec<u8>, u32, u32) {
+    ui.set_scale(scale);
+    let (w, h) = ui.logical_size();
+    let px = |v: i32| (v as f32 * scale).round() as u32;
+    let (w, h) = (px(w), px(h));
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
+        .expect("canvas")
+        .with_scale(scale);
+    canvas.clear();
+    ui.draw(&mut canvas);
+    (pixels, w, h)
+}
+
+#[test]
+fn goldens_of_the_menus_and_properties() {
+    let s = Scratch::new("menus-goldens");
+    let home = home(&s.0);
+    let list = s.0.join("mimeapps.list");
+    write(
+        &list,
+        b"[Default Applications]\nimage/png=painter.desktop;\n",
+    );
+    for light in [false, true] {
+        let mode = if light { "light" } else { "dark" };
+        let mut app = app_with_apps(&s, &home);
+        app.set_value_for_tests("effects.animations", "off");
+        if light {
+            app.set_value_for_tests("appearance", "light");
+        }
+        thumbnails(&mut app);
+        choose(&mut app, &["Notes.txt", "Budget 2026.ods", "Invoices"]);
+        app.menu_choose(MenuKind::Items, "Properties");
+        choose(&mut app, &["Notes.txt"]);
+        app.menu_choose(MenuKind::Items, "Properties");
+        app.properties_press("Permissions");
+        choose(&mut app, &["Scan 2026-04-03.png"]);
+        app.menu_choose(MenuKind::Items, "Properties");
+        thumbnails(&mut app);
+        for (scale, tag) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {
+            choose(&mut app, &["Notes.txt", "Budget 2026.ods", "Invoices"]);
+            let several = app.menu_for_tests(MenuKind::Items, false, "");
+            choose(&mut app, &["Scan 2026-04-03.png"]);
+            let mut menus = [
+                ("file", app.menu_for_tests(MenuKind::Items, false, "o")),
+                ("with", app.menu_for_tests(MenuKind::Items, true, "")),
+                (
+                    "folder",
+                    app.menu_for_tests(MenuKind::Background, false, ""),
+                ),
+                ("several", several),
+                ("usual", app.properties_menu(None)),
+            ];
+            for (name, ui) in &mut menus {
+                let (pixels, w, h) = draw_scaled(ui, scale);
+                golden(&format!("files-menu-{name}-{mode}-{tag}"), &pixels, w, h);
+            }
+            for (name, ui) in ["several", "permissions", "one"]
+                .iter()
+                .zip(app.properties())
+            {
+                let (pixels, w, h) = draw_scaled(ui, scale);
+                golden(
+                    &format!("files-properties-{name}-{mode}-{tag}"),
+                    &pixels,
+                    w,
+                    h,
+                );
+            }
+        }
+    }
+}
+
+/// Smaller than it asks for (a small display): the page scrolls, every control reached.
+#[test]
+fn properties_fits_any_height() {
+    let s = Scratch::new("props-small");
+    let home = home(&s.0);
+    let mut app = app_with_apps(&s, &home);
+    choose(&mut app, &["Scan 2026-04-03.png"]);
+    app.menu_choose(MenuKind::Items, "Properties");
+    for h in [200, 300, 420] {
+        let ui = app.properties().pop().unwrap();
+        ui.resize(377, h);
+        check_fits(ui, &format!("Properties {h} high"), true);
+    }
+    app.properties_press("Permissions");
+    let ui = app.properties().pop().unwrap();
+    ui.resize(377, 200);
+    check_fits(ui, "Permissions 200 high", true);
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// A folder of `n` made-up files as a window of its own.
+fn many_files(s: &Scratch, n: usize, size: (i32, i32), scale: f32) -> gliding::Window<FilesApp> {
+    let (loader, mime) = fixtures(&s.0);
+    let home = s.0.join("alex");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut app = FilesApp::new(Some(home.clone()), Place::Folder(home.clone()), None)
+        .with_mime(mime)
+        .with_loader(loader);
+    app.launch = false;
+    app.set_size(size);
+    app.set_surface_for_tests(gliding::SURFACE);
+    let items = (0..n)
+        .map(|i| Item {
+            entry: Entry {
+                name: OsString::from(format!("Made up file {i}.txt")),
+                kind: if i % 9 == 0 { Kind::Folder } else { Kind::File },
+                size: i as u64,
+                modified: WHEN as i64,
+                mode: 0o644,
+                uid: 0,
+                link: false,
+            },
+            path: home.join(format!("Made up file {i}.txt")),
+            mime: "text/plain".into(),
+            count: None,
+        })
+        .collect();
+    app.listed(Reply::Listed {
+        generation: 0,
+        items,
+        truncated: false,
+        failed: false,
+    });
+    app.ui.set_scale(scale);
+    let mut w = gliding::Window::new(app, gliding::SURFACE, size);
+    let px = |v: i32| (v as f32 * scale).round() as u32;
+    (w.size, w.scale) = ((px(size.0), px(size.1)), scale);
+    w
+}
+
+/// Smooth scrolling (owner, 2026-12-26): the grid and the list glide to the very place
+/// a jump ends at, with rows cut at both edges on the way, at every scale.
+#[test]
+fn the_grid_and_the_list_glide() {
+    let s = Scratch::new("glide");
+    for scale in [1.0, 1.5, 2.0] {
+        for list in [false, true] {
+            let make = || {
+                let mut w = many_files(&s, 300, SIZE, scale);
+                if list {
+                    let b = w.app.control("Show as a list").unwrap();
+                    click(&mut w.app, b, Duration::ZERO);
+                }
+                w
+            };
+            let name = format!("files-{}-{scale}", if list { "list" } else { "grid" });
+            gliding::glides_as_it_jumps(&name, make, (700.0, 400.0), 3);
+        }
+    }
+}
+
+/// A click while the list glides takes the file drawn under the pointer, and stays on
+/// it: the list stops there.
+#[test]
+fn a_click_while_it_glides_takes_what_is_seen() {
+    let s = Scratch::new("glide-click");
+    let _on = gliding::Smooth::on();
+    let mut w = many_files(&s, 300, SIZE, 1.0);
+    let list = w.app.control("Show as a list").unwrap();
+    click(&mut w.app, list, Duration::ZERO);
+    let at = (700.0, 400.0);
+    w.point(at);
+    for _ in 0..4 {
+        w.wheel(55.0);
+    }
+    w.frame(gliding::ms(24));
+    let seen = w.app.ui.hit(at.0, at.1).expect("a row under the pointer");
+    let item = (0..300)
+        .find(|&i| w.app.item_node(i) == Some(seen))
+        .expect("a file");
+    let laid_out = w.app.ui.tree().get(seen).unwrap().frame();
+    assert!(!laid_out.contains(700, 400), "it is drawn elsewhere");
+    w.input(Input::Pointer(Pointer::Press { x: at.0, y: at.1 }));
+    assert!(!w.app.ui.scrolling());
+    w.input(Input::Pointer(Pointer::Release { x: at.0, y: at.1 }));
+    assert!(w.app.selected.len() == 1 && w.app.cursor == Some(item));
+    let now = w.app.item_node(item).expect("it still shows");
+    assert_eq!(w.app.ui.hit(at.0, at.1), Some(now));
+}
+
+/// Measurement only: `cargo test --release -p sash-files --test window -- --ignored
+/// --nocapture glide_speed`.
+#[test]
+#[ignore = "a measurement"]
+fn glide_speed() {
+    let s = Scratch::new("glide-speed");
+    for size in gliding::SIZES {
+        for list in [false, true] {
+            let mut w = many_files(&s, 1000, size, 1.0);
+            if list {
+                let b = w.app.control("Show as a list").unwrap();
+                click(&mut w.app, b, Duration::ZERO);
+            }
+            let name = if list { "Files list" } else { "Files grid" };
+            gliding::measure(name, &mut w, (600.0, 400.0));
+        }
+    }
 }

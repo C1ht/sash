@@ -59,6 +59,7 @@ fn only_the_shell_and_files_see_the_protocol() {
         Role::SystemMonitor,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| (r, privileged(&mut harness, r)))

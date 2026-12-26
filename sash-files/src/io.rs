@@ -23,8 +23,11 @@ use std::{
 use crate::{
     listing::{self, Entry, Kind, Listing},
     mime::{self, Mime},
-    ops::{self, Done, Roots},
+    ops::{self, Done, Progress, Roots},
+    pack::{Pack, Secret},
     places::{self, Usage},
+    rights,
+    search::Search,
 };
 
 /// Folders whose entries are counted per listing, at most (the first ones in the
@@ -68,6 +71,8 @@ pub enum Request {
     Folder {
         generation: u64,
         dir: PathBuf,
+        /// Hidden files too (Ctrl+H).
+        hidden: bool,
     },
     Recent {
         generation: u64,
@@ -88,9 +93,20 @@ pub enum Reply {
         path: PathBuf,
         usage: Option<Usage>,
     },
+    /// Some of what a search found (search.rs): the first batch replaces what shows.
+    Found {
+        generation: u64,
+        items: Vec<Item>,
+        first: bool,
+        /// Nothing more comes.
+        done: bool,
+        /// It stopped at its caps.
+        capped: bool,
+    },
 }
 
-/// A thumbnail asked for: the file and the size in device pixels.
+/// A thumbnail asked for: the file and the size in device pixels (it covers that place;
+/// Files' window asks for one that fits in it: `Fitted`).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ThumbKey {
     pub path: PathBuf,
@@ -129,6 +145,8 @@ impl std::fmt::Debug for Finished {
 
 pub struct Thumb {
     pub key: ThumbKey,
+    /// The size it was made at: the key's, or smaller where it fits within it.
+    pub size: (u32, u32),
     /// Premultiplied RGBA (None: not a picture that could be read).
     pub pixels: Option<Vec<u8>>,
     /// The picture's own size, from its header (the details pane's Dimensions).
@@ -171,8 +189,32 @@ pub enum Job {
     EmptyTrash {
         trash: PathBuf,
     },
+    /// Who can do what with them (rights.rs).
+    Permissions {
+        paths: Vec<PathBuf>,
+        change: rights::Change,
+    },
+    /// An archive taken apart in `dest` (archive.rs; the archive stays).
+    Extract {
+        archive: PathBuf,
+        dest: PathBuf,
+        password: Option<Secret>,
+    },
+    /// `name` made in `dest`.
+    Compress {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        name: OsString,
+        kind: Pack,
+        password: Option<Secret>,
+    },
     Undo(Done),
 }
+
+/// What does Extract and Compress. Only Files' own window gives one (archive::run): the
+/// shell and Settings use this library without the archive code.
+pub type Archiver =
+    fn(Job, &Arc<AtomicBool>, &mut (dyn FnMut(u64, u64, usize) + Send + '_)) -> Finished;
 
 impl Job {
     /// The message row while it runs ("Copying 3 items") and after ("Moved 3 items to
@@ -196,15 +238,43 @@ impl Job {
                 (format!("Deleting {n}"), format!("Deleted {n}"))
             }
             Job::EmptyTrash { .. } => ("Emptying the Trash".into(), "Emptied the Trash".into()),
+            Job::Permissions { .. } => {
+                ("Changing permissions".into(), "Changed permissions".into())
+            }
+            Job::Extract { .. } => ("Extracting".into(), "Extracted".into()),
+            Job::Compress { .. } => (format!("Compressing {n}"), format!("Compressed {n}")),
             Job::Undo(_) => ("Undoing".into(), "Undone".into()),
+        }
+    }
+
+    pub fn is_archive(&self) -> bool {
+        matches!(self, Job::Extract { .. } | Job::Compress { .. })
+    }
+
+    /// The same as the window says it: an archive by its name (docs/design.md, "FILES",
+    /// "Archives"). Client text, for the screen only.
+    pub fn says(&self) -> (String, String) {
+        match self {
+            Job::Extract { archive, .. } => {
+                let name = archive.file_name().unwrap_or_default().to_string_lossy();
+                (format!("Extracting {name}"), format!("Extracted {name}"))
+            }
+            Job::Compress { name, .. } => {
+                (self.words().0, format!("Made {}", name.to_string_lossy()))
+            }
+            _ => self.words(),
         }
     }
 
     /// How many items it acts on.
     pub fn count(&self) -> usize {
         match self {
-            Job::Copy { sources, .. } | Job::Move { sources, .. } => sources.len(),
-            Job::Trash { paths } | Job::Delete { paths } => paths.len(),
+            Job::Copy { sources, .. }
+            | Job::Move { sources, .. }
+            | Job::Compress { sources, .. } => sources.len(),
+            Job::Trash { paths } | Job::Delete { paths } | Job::Permissions { paths, .. } => {
+                paths.len()
+            }
             Job::Restore { entries } | Job::DeleteForGood { entries } => entries.len(),
             _ => 1,
         }
@@ -218,6 +288,8 @@ pub enum OpReply {
     Progress {
         done: u64,
         total: u64,
+        /// How many of the items are finished.
+        items: usize,
     },
     Finished(Finished),
 }
@@ -230,13 +302,18 @@ pub struct Finished {
     pub error: Option<ops::Error>,
     /// The paths made or moved to (selected when the folder is read again).
     pub made: Vec<PathBuf>,
+    /// What an archive had that was not made: links that lead outside it, devices.
+    pub left_out: usize,
 }
 
 pub struct Io {
     requests: Sender<Request>,
     replies: Receiver<Reply>,
-    thumb_requests: Sender<ThumbKey>,
+    thumb_requests: Sender<(ThumbKey, bool)>,
     thumbs: Receiver<Thumb>,
+    searches: Sender<Search>,
+    /// Set to stop the search running now.
+    search_cancel: std::cell::RefCell<Arc<AtomicBool>>,
     jobs: Sender<(Job, Roots)>,
     op_replies: Receiver<OpReply>,
     /// Set to cancel the job running now (cleared when the next one starts).
@@ -244,11 +321,13 @@ pub struct Io {
 }
 
 impl Io {
-    /// Starts both threads; `wake(tag)` is called after each reply.
-    pub fn start(wake: impl Fn(u64) + Send + Clone + 'static) -> Self {
+    /// Starts the threads; `wake(tag)` is called after each reply.
+    /// Without an `Archiver` Extract and Compress are refused (the shell's desktop).
+    pub fn start(wake: impl Fn(u64) + Send + Clone + 'static, archiver: Option<Archiver>) -> Self {
         let (requests, worker_requests) = channel::<Request>();
         let (worker_replies, replies) = channel::<Reply>();
         let w = wake.clone();
+        let found = worker_replies.clone();
         std::thread::Builder::new()
             .name("files-io".into())
             .spawn(move || {
@@ -271,6 +350,24 @@ impl Io {
                 }
             })
             .expect("the files-io thread");
+        let (searches, worker_searches) = channel::<Search>();
+        let w = wake.clone();
+        std::thread::Builder::new()
+            .name("files-search".into())
+            .spawn(move || {
+                // Read with the first search only.
+                let mut mime = None;
+                while let Ok(first) = worker_searches.recv() {
+                    // Only the newest.
+                    let search = worker_searches.try_iter().last().unwrap_or(first);
+                    let mime = mime.get_or_insert_with(Mime::system);
+                    search.run(mime, |reply| {
+                        let _ = found.send(reply);
+                        w(LIST_WAKE);
+                    });
+                }
+            })
+            .expect("the files-search thread");
         let (jobs, worker_jobs) = channel::<(Job, Roots)>();
         let (worker_ops, op_replies) = channel::<OpReply>();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -282,14 +379,18 @@ impl Io {
                 while let Ok((job, roots)) = worker_jobs.recv() {
                     flag.store(false, Ordering::Relaxed);
                     let mut last = Instant::now();
-                    let report = |done: u64, total: u64| {
+                    let (tell, wake) = (worker_ops.clone(), w.clone());
+                    let mut report = move |done: u64, total: u64, items: usize| {
                         if last.elapsed() >= PROGRESS_EVERY {
                             last = Instant::now();
-                            let _ = worker_ops.send(OpReply::Progress { done, total });
-                            w(OPS_WAKE);
+                            let _ = tell.send(OpReply::Progress { done, total, items });
+                            wake(OPS_WAKE);
                         }
                     };
-                    let finished = run_job(job, &roots, now(), &flag, report);
+                    let finished = match archiver {
+                        Some(archive) if job.is_archive() => archive(job, &flag, &mut report),
+                        _ => run_job(job, &roots, now(), &flag, report),
+                    };
                     if worker_ops.send(OpReply::Finished(finished)).is_err() {
                         return;
                     }
@@ -297,13 +398,17 @@ impl Io {
                 }
             })
             .expect("the files-ops thread");
-        let (thumb_requests, worker_thumbs) = channel::<ThumbKey>();
+        let (thumb_requests, worker_thumbs) = channel::<(ThumbKey, bool)>();
         let (worker_done, thumbs) = channel::<Thumb>();
         std::thread::Builder::new()
             .name("files-thumbs".into())
             .spawn(move || {
-                while let Ok(key) = worker_thumbs.recv() {
-                    let thumb = make_thumbnail(key);
+                while let Ok((key, fitted)) = worker_thumbs.recv() {
+                    let thumb = if fitted {
+                        make_fitted(key)
+                    } else {
+                        make_thumbnail(key)
+                    };
                     if worker_done.send(thumb).is_err() {
                         return;
                     }
@@ -316,6 +421,8 @@ impl Io {
             replies,
             thumb_requests,
             thumbs,
+            searches,
+            search_cancel: Default::default(),
             jobs,
             op_replies,
             cancel,
@@ -335,7 +442,23 @@ impl Io {
     }
 
     pub fn thumb(&self, key: ThumbKey) {
-        let _ = self.thumb_requests.send(key);
+        let _ = self.thumb_requests.send((key, false));
+    }
+
+    /// A thumbnail that fits within the key's size, keeping the picture's shape.
+    pub fn fitted(&self, key: ThumbKey) {
+        let _ = self.thumb_requests.send((key, true));
+    }
+
+    /// Starts a search; the one before it stops.
+    pub fn search(&self, search: Search) {
+        self.stop_search();
+        *self.search_cancel.borrow_mut() = search.cancel.clone();
+        let _ = self.searches.send(search);
+    }
+
+    pub fn stop_search(&self) {
+        self.search_cancel.borrow().store(true, Ordering::Relaxed);
     }
 
     pub fn replies(&self) -> Vec<Reply> {
@@ -355,19 +478,21 @@ fn now() -> i64 {
 }
 
 /// Does one job (the operations thread; tests call it directly). `report(done,
-/// total)` is called as bytes are copied; `cancel` stops a copy between chunks.
+/// total, items)` is called as bytes are copied and items finished; `cancel` stops a
+/// copy between chunks.
 pub fn run_job(
     job: Job,
     roots: &Roots,
     now: i64,
     cancel: &AtomicBool,
-    mut report: impl FnMut(u64, u64),
+    mut report: impl FnMut(u64, u64, usize),
 ) -> Finished {
     let mut out = Finished {
         job: job.clone(),
         done: None,
         error: None,
         made: Vec::new(),
+        left_out: 0,
     };
     let total = match &job {
         Job::Copy { sources, .. } | Job::Move { sources, .. } => {
@@ -376,11 +501,15 @@ pub fn run_job(
         _ => 0,
     };
     let mut done_bytes = 0u64;
+    let mut items = 0usize;
     let mut progress = ops::Flag {
         cancel,
-        report: |n: u64| {
-            done_bytes += n;
-            report(done_bytes, total);
+        report: |n: Option<u64>| {
+            match n {
+                Some(n) => done_bytes += n,
+                None => items += 1,
+            }
+            report(done_bytes, total, items);
         },
     };
     match job {
@@ -418,8 +547,15 @@ pub fn run_job(
         Job::Trash { paths } => {
             let mut trashed = Vec::new();
             for path in &paths {
+                if progress.cancelled() {
+                    out.error = Some(ops::Error::Cancelled);
+                    break;
+                }
                 match ops::trash(path, roots, now) {
-                    Ok(t) => trashed.push(t),
+                    Ok(t) => {
+                        trashed.push(t);
+                        progress.item();
+                    }
                     Err(e) => {
                         out.error = Some(e);
                         break;
@@ -447,6 +583,7 @@ pub fn run_job(
                             name: name.to_os_string(),
                         };
                         restored.push((t, at));
+                        progress.item();
                     }
                     Err(e) => {
                         out.error = Some(e);
@@ -460,6 +597,10 @@ pub fn run_job(
         }
         Job::DeleteForGood { entries } => {
             for entry in &entries {
+                if progress.cancelled() {
+                    out.error = Some(ops::Error::Cancelled);
+                    break;
+                }
                 let (Some(trash), Some(name)) =
                     (entry.parent().and_then(Path::parent), entry.file_name())
                 else {
@@ -469,14 +610,20 @@ pub fn run_job(
                     out.error = Some(e);
                     break;
                 }
+                progress.item();
             }
         }
         Job::Delete { paths } => {
             for path in &paths {
+                if progress.cancelled() {
+                    out.error = Some(ops::Error::Cancelled);
+                    break;
+                }
                 if let Err(e) = ops::remove_tree(path) {
                     out.error = Some(e);
                     break;
                 }
+                progress.item();
             }
         }
         Job::EmptyTrash { trash } => {
@@ -484,6 +631,15 @@ pub fn run_job(
                 out.error = Some(ops::Error::Denied);
             }
         }
+        Job::Permissions { paths, change } => {
+            let (changed, error) = rights::change(&paths, change, roots.uid, &mut progress);
+            out.error = error;
+            if !changed.is_empty() {
+                out.done = Some(Done::Permissions(changed));
+            }
+        }
+        // Given to the `Archiver` before they come here.
+        Job::Extract { .. } | Job::Compress { .. } => out.error = Some(ops::Error::Other),
         Job::Undo(done) => match ops::undo(&done, roots, now) {
             Ok(again) => out.done = again,
             Err(e) => out.error = Some(e),
@@ -495,7 +651,11 @@ pub fn run_job(
 /// Does one request (also called by tests, without the threads).
 pub fn serve(mime: &Mime, request: Request) -> Reply {
     match request {
-        Request::Folder { generation, dir } => list_folder(mime, generation, &dir, false),
+        Request::Folder {
+            generation,
+            dir,
+            hidden,
+        } => list_folder(mime, generation, &dir, hidden),
         Request::Recent { generation } => {
             list_recent(mime, generation, sash_ui::recent_files::path().as_deref())
         }
@@ -551,7 +711,7 @@ pub fn list_recent(mime: &Mime, generation: u64, recent: Option<&Path>) -> Reply
     }
 }
 
-fn item(mime: &Mime, entry: Entry, path: PathBuf, counted: &mut usize) -> Item {
+pub(crate) fn item(mime: &Mime, entry: Entry, path: PathBuf, counted: &mut usize) -> Item {
     let (kind, count) = match entry.kind {
         Kind::Folder => {
             let count = (*counted < COUNTED_FOLDERS).then(|| count(&path)).flatten();
@@ -591,26 +751,64 @@ pub fn has_thumbnail(mime: &str) -> bool {
 
 /// Makes one thumbnail (the thumbnail thread; tests call it directly).
 pub fn make_thumbnail(key: ThumbKey) -> Thumb {
-    let small =
-        std::fs::metadata(&key.path).is_ok_and(|m| m.is_file() && m.len() <= THUMB_MAX_FILE);
-    let lower = key.path.to_string_lossy().to_ascii_lowercase();
-    let picture = small && sash_ui::wallpaper::is_picture(&lower);
-    let pixels = picture
-        .then(|| sash_ui::wallpaper::load(&key.path, (key.width, key.height)).ok())
-        .flatten();
+    let small = small_file(&key.path);
     let dimensions = if small { dimensions(&key.path) } else { None };
+    let size = (key.width, key.height);
     Thumb {
+        pixels: pixels(&key.path, small, size),
         key,
-        pixels,
+        size,
         dimensions,
     }
+}
+
+/// As `make_thumbnail`, but the picture whole, in its own shape, within the key's size
+/// (one whose size its header does not say covers the place, as before).
+pub fn make_fitted(key: ThumbKey) -> Thumb {
+    let small = small_file(&key.path);
+    let dimensions = if small { dimensions(&key.path) } else { None };
+    let size = dimensions.map_or((key.width, key.height), |d| fit(d, (key.width, key.height)));
+    Thumb {
+        pixels: pixels(&key.path, small, size),
+        key,
+        size,
+        dimensions,
+    }
+}
+
+/// `picture` scaled down to lie within `room` (never up, never under a pixel).
+pub fn fit(picture: (u32, u32), room: (u32, u32)) -> (u32, u32) {
+    let scale = (f64::from(room.0) / f64::from(picture.0.max(1)))
+        .min(f64::from(room.1) / f64::from(picture.1.max(1)))
+        .min(1.0);
+    let side = |v: u32, most: u32| ((f64::from(v) * scale).round() as u32).clamp(1, most.max(1));
+    (side(picture.0, room.0), side(picture.1, room.1))
+}
+
+fn small_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= THUMB_MAX_FILE)
+}
+
+fn pixels(path: &Path, small: bool, size: (u32, u32)) -> Option<Vec<u8>> {
+    small.then(|| picture_of(path, size)).flatten()
+}
+
+/// The picture at `path`, covering `size`.
+pub(crate) fn picture_of(path: &Path, size: (u32, u32)) -> Option<Vec<u8>> {
+    use sash_ui::wallpaper::{MAX_SIDE, cover_named, is_picture};
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if !is_picture(&lower) {
+        return None;
+    }
+    let bytes = sash_ui::plain::read(path, THUMB_MAX_FILE).ok()?;
+    cover_named(&bytes, &lower, size, MAX_SIDE).ok()
 }
 
 /// A PNG's or JPEG's size from its header (the first 256 KiB at most).
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut head = Vec::new();
-    std::fs::File::open(path)
+    sash_ui::plain::open(path)
         .ok()?
         .take(256 * 1024)
         .read_to_end(&mut head)
@@ -734,6 +932,7 @@ mod tests {
             Request::Folder {
                 generation: 7,
                 dir: dir.clone(),
+                hidden: false,
             },
         );
         let Reply::Listed {

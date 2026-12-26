@@ -12,8 +12,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{self, Read},
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -57,13 +56,8 @@ pub fn folders() -> (Option<PathBuf>, Vec<PathBuf>) {
 }
 
 fn read_capped(path: &Path) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_FILE_BYTES).then_some(bytes)
+    // (A pipe there would hold the shell at login.)
+    crate::plain::read(path, MAX_FILE_BYTES as u64).ok()
 }
 
 /// The `.desktop` files of one folder (not its subfolders), by name.
@@ -231,6 +225,13 @@ pub fn set_enabled(user: &Path, startup: &Startup, on: bool) -> io::Result<()> {
     write_atomically(&path, with_key(&text, "Hidden", value).as_bytes())
 }
 
+/// Whether `app` can be added to the startup apps `list`: an app the launcher shows, read
+/// from a file (the entries Sash has built in have none to copy), not in the list yet.
+/// Settings and the System monitor offer the same apps by it.
+pub fn can_add(app: &DesktopEntry, list: &[Startup]) -> bool {
+    !app.no_display && app.source().is_some() && list.iter().all(|s| s.id != app.id)
+}
+
 /// Adds an installed app as a startup app: a copy of its desktop file, turned on.
 pub fn add(user: &Path, app: &DesktopEntry) -> io::Result<()> {
     let path = user_path(user, &app.id)?;
@@ -357,8 +358,17 @@ mod tests {
             Some(&apps.join("editor.desktop")),
         )
         .unwrap();
+        let all = list(Some(&user), std::slice::from_ref(&etc), "C");
+        assert!(can_add(&app, &all));
+        // One Sash has built in has no file to copy; one the launcher hides is not offered.
+        let built_in = parse(&bytes, "editor.desktop", "C", None).unwrap();
+        assert!(!can_add(&built_in, &all) && add(&user, &built_in).is_err());
+        let hidden = b"[Desktop Entry]\nType=Application\nName=H\nExec=h\nNoDisplay=true\n";
+        let hidden = parse(hidden, "h.desktop", "C", Some(&apps.join("h.desktop"))).unwrap();
+        assert!(!can_add(&hidden, &all));
         add(&user, &app).unwrap();
         let all = list(Some(&user), std::slice::from_ref(&etc), "C");
+        assert!(!can_add(&app, &all), "in the list");
         let editor = all.iter().find(|s| s.id == "editor.desktop").unwrap();
         assert!(editor.enabled, "added turned on");
         let kept = remove(&user, editor).unwrap();

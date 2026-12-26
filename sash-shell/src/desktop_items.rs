@@ -411,7 +411,7 @@ impl Desktop {
     /// File operations and thumbnails on worker threads (the real shell); `wake` is
     /// called after each reply. Without it they run at once (tests: no thumbnails).
     pub fn start_io(&mut self, wake: impl Fn() + Send + Clone + 'static) {
-        self.io = Some(Io::start(move |_| wake()));
+        self.io = Some(Io::start(move |_| wake(), None));
         self.positions.write_in_background();
     }
 
@@ -1470,7 +1470,7 @@ impl Desktop {
             }
             None => {
                 let cancel = AtomicBool::new(false);
-                let finished = io::run_job(job, &roots, now_secs(), &cancel, |_, _| {});
+                let finished = io::run_job(job, &roots, now_secs(), &cancel, |_, _, _| {});
                 self.finished(finished);
                 true
             }

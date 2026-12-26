@@ -216,7 +216,7 @@ pub const PAGES: &[Page] = &[
         "keyboard",
         "Keyboard and mouse",
         Symbol::Keyboard,
-        "layout repeat pointer touchpad scrolling scroll speed wheel cursor tap shortcuts keybinds mouse",
+        "layout repeat pointer touchpad scrolling scroll speed smooth wheel cursor tap shortcuts keybinds mouse",
         &[
             ("Layouts", "keyboard layout language"),
             ("Delay before a held key repeats", "repeat delay"),
@@ -224,6 +224,7 @@ pub const PAGES: &[Page] = &[
             ("Shortcuts", "keybinds keyboard shortcuts"),
             ("Pointer speed", "mouse touchpad"),
             ("Mouse acceleration", "flat raw pointer games precision"),
+            ("Smooth scrolling", "scroll wheel glide jump touchpad"),
             ("Scroll the way the content moves", "natural scrolling"),
             ("Tap to click", "touchpad"),
             ("Cursor size", "pointer large"),

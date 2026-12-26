@@ -81,6 +81,7 @@ fn only_the_monitor_sees_it_and_a_guessed_bind_fails() {
         Role::TextEditor,
         Role::Calculator,
         Role::Calendar,
+        Role::Terminal,
     ]
     .into_iter()
     .map(|r| privileged(&mut harness, r))

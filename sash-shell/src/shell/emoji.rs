@@ -62,7 +62,7 @@ fn place(at: Rect, size: (u32, u32)) -> (i32, i32) {
 /// `emoji` drawn PICTURE wide, premultiplied RGBA.
 fn picture(emoji: &str) -> Option<Vec<u8>> {
     let mut text = TextStack::new();
-    let style = TextStyle::new(PICTURE as f32 * 0.8, 400).dm_sans().text();
+    let style = TextStyle::new(PICTURE as f32 * 0.8, 400).text();
     let line = text.line(&emoji.into(), style, None);
     let image = text.draw(&line, 1.0, [255; 4]);
     let mut pixels = vec![0; (PICTURE * PICTURE * 4) as usize];

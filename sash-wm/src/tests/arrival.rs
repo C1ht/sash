@@ -151,6 +151,34 @@ fn the_first_frame_has_it_and_then_it_rises() {
     });
 }
 
+/// What holds a frame up (the input devices, a probe of the display) waits while it moves,
+/// but not for a display that takes no frames.
+#[test]
+fn nothing_waits_for_it_longer_than_it_may_be_there() {
+    let (mut harness, mut shell) = handed_over(Harness::new());
+    harness.run_with_remote(move |server| {
+        let mut shell = shell();
+        shell.map_layer(&wallpaper());
+        server.on_server(|h| assert!(!moving(h)));
+        shell.map_layer(&arrival());
+        server.on_server(|h| {
+            draw_first(h);
+            assert!(moving(h));
+            flip(h, 0);
+            wait(h, LIMIT.as_millis() as u64 - 1);
+            assert!(moving(h));
+            wait(h, 1);
+            assert!(!moving(h) && h.server.state.arrival.get_mut().is_shown());
+        });
+    });
+}
+
+fn moving(h: &mut Harness) -> bool {
+    let state = &mut h.server.state;
+    let now = state.motion.clock_now();
+    state.arrival.get_mut().is_moving(now)
+}
+
 /// Typing and the pointer go to the desktop under it, though its surface asks for the
 /// keyboard and covers everything.
 #[test]
@@ -389,6 +417,61 @@ fn only_the_login_after_a_login_screen_is_told() {
     assert!(!state.arrival_missing());
 }
 
+/// Monitor `m` drawn for real over magenta; every row of it has to be one colour: theirs.
+#[cfg(debug_assertions)]
+pub(super) fn rows(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    h: &Harness,
+    m: usize,
+    scale: f64,
+) -> Vec<[u8; 3]> {
+    use crate::render;
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{
+                Bind, ExportMem, Offscreen, damage::OutputDamageTracker, gles::GlesTexture,
+            },
+        },
+        utils::{Buffer, Physical, Rectangle, Size, Transform},
+    };
+    let logical = h.server.state.windows.monitor(m).layout.output();
+    let px = |v: i32| (f64::from(v) * scale).round() as i32;
+    let (w, h_px) = (px(logical.w), px(logical.h));
+    let mut target: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, (w, h_px).into())
+        .expect("a buffer");
+    let elements = render::monitor_elements(&h.server.state, renderer, m, scale);
+    let mut framebuffer = renderer.bind(&mut target).expect("bind");
+    OutputDamageTracker::new(
+        Size::<i32, Physical>::from((w, h_px)),
+        scale,
+        Transform::Normal,
+    )
+    .render_output(
+        renderer,
+        &mut framebuffer,
+        0,
+        &elements,
+        [1.0, 0.0, 1.0, 1.0],
+    )
+    .expect("render");
+    let area = Rectangle::from_size(Size::<i32, Buffer>::from((w, h_px)));
+    let copy = renderer
+        .copy_framebuffer(&framebuffer, area, Fourcc::Abgr8888)
+        .expect("copy");
+    let pixels = renderer.map_texture(&copy).expect("map").to_vec();
+    // One colour a row, everywhere: its colour.
+    pixels
+        .chunks((w * 4) as usize)
+        .map(|row| {
+            let first = [row[0], row[1], row[2]];
+            assert!(row.chunks(4).all(|p| p[..3] == first), "a whole row");
+            first
+        })
+        .collect::<Vec<_>>()
+}
+
 /// Drawn for real, at each scale: exactly the shell's pixels in place, then those pixels
 /// moved up with the desktop under them (no third colour, no gap), then only the desktop.
 /// The shell's surface is gone from the first page flip on.
@@ -396,56 +479,8 @@ fn only_the_login_after_a_login_screen_is_told() {
 #[ignore = "needs a GPU"]
 #[cfg(debug_assertions)]
 fn gpu_arrival_rises_over_the_desktop() {
-    use crate::render;
-    use smithay::{
-        backend::{
-            allocator::Fourcc,
-            renderer::{
-                Bind, ExportMem, Offscreen, Renderer,
-                damage::OutputDamageTracker,
-                gles::{GlesRenderer, GlesTexture},
-            },
-        },
-        utils::{Buffer, Physical, Rectangle, Size, Transform},
-    };
     const PAPER: u32 = 0xff_20_40_60; // what the test client draws
-    let frame = |renderer: &mut GlesRenderer, h: &Harness, m: usize, scale: f64| {
-        let logical = h.server.state.windows.monitor(m).layout.output();
-        let px = |v: i32| (f64::from(v) * scale).round() as i32;
-        let (w, h_px) = (px(logical.w), px(logical.h));
-        let mut target: GlesTexture = renderer
-            .create_buffer(Fourcc::Abgr8888, (w, h_px).into())
-            .expect("a buffer");
-        let elements = render::monitor_elements(&h.server.state, renderer, m, scale);
-        let mut framebuffer = renderer.bind(&mut target).expect("bind");
-        OutputDamageTracker::new(
-            Size::<i32, Physical>::from((w, h_px)),
-            scale,
-            Transform::Normal,
-        )
-        .render_output(
-            renderer,
-            &mut framebuffer,
-            0,
-            &elements,
-            [1.0, 0.0, 1.0, 1.0],
-        )
-        .expect("render");
-        let area = Rectangle::from_size(Size::<i32, Buffer>::from((w, h_px)));
-        let copy = renderer
-            .copy_framebuffer(&framebuffer, area, Fourcc::Abgr8888)
-            .expect("copy");
-        let pixels = renderer.map_texture(&copy).expect("map").to_vec();
-        // One colour a row, everywhere: its colour.
-        pixels
-            .chunks((w * 4) as usize)
-            .map(|row| {
-                let first = [row[0], row[1], row[2]];
-                assert!(row.chunks(4).all(|p| p[..3] == first), "a whole row");
-                first
-            })
-            .collect::<Vec<_>>()
-    };
+    let frame = rows;
     for scale in [1.0, 1.5, 2.0] {
         let outputs = [("A", (1200, 900), scale), ("B", (900, 1200), scale)];
         let (harness, mut shell) = handed_over(Harness::new_with_outputs(&outputs));
@@ -472,7 +507,6 @@ fn gpu_arrival_rises_over_the_desktop() {
         });
         let client = keep[0].recv().unwrap();
         let mut renderer = super::gpu::renderer();
-        let _ = renderer.context_id();
         let (paper, desktop) = ([0x20, 0x40, 0x60], [0xc0, 0xc0, 0xc0]);
         for m in 0..2 {
             harness.server.state.frame_started();

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Calendar's window (owner, 2026-12-22: designs 66 and 67; docs/design.md "CALENDAR"):
-//! a toolbar (new event, the views, search), the sidebar (a small month, the calendars)
-//! and the page. Under Sash's own bar, like Files and Software.
+//! its things in the window's bar (new event, the views, search, the menu; design 89), the
+//! sidebar (a small month, the calendars) and the page.
 //!
 //! This file holds the state, what a press or a key does, and moving by dragging. What
-//! things look like is in `frame` (the toolbar, sidebar and heading), `hours` (Day and
+//! things look like is in `frame` (the bar, sidebar and heading), `hours` (Day and
 //! Week), `month` (Month and Year), `lists` (Schedule, Search, Your calendars, the first
 //! start), `cards` (what opens over the page) and `parts` (what they are made of).
 //!
@@ -37,6 +37,7 @@ use sash_ui::{
     controls::Icons,
     sidebar::{Sidebar, SidebarMode},
     tree::{Align, FieldEdit, Paint},
+    window_bar::{self, HEIGHT as BAR},
 };
 
 use crate::{
@@ -49,10 +50,9 @@ use crate::{
     },
 };
 
-pub const WINDOW: (u32, u32) = (1500, 1000);
+pub const WINDOW: (u32, u32) = (1500, 978);
 pub const MIN_WINDOW: (u32, u32) = (420, 300);
 const WINDOW_RADIUS: u32 = 13;
-const TOOLBAR: i32 = 55;
 const SIDEBAR: i32 = 233;
 /// The page's least width beside the sidebar: a week of three days (design 67's narrow
 /// window, 720 wide, has no sidebar).
@@ -96,7 +96,7 @@ pub enum View {
 }
 
 impl View {
-    /// The ones in the toolbar, as Ctrl+1 to Ctrl+4 (Year: Ctrl+5).
+    /// The ones in the bar, as Ctrl+1 to Ctrl+4 (Year: Ctrl+5).
     const SHOWN: [View; 4] = [View::Day, View::Week, View::Month, View::Schedule];
 
     fn name(self) -> &'static str {
@@ -115,6 +115,8 @@ impl View {
 /// What a control does (and how it is found again after the page is built again).
 #[derive(Clone, PartialEq)]
 enum Target {
+    /// The three dots in the bar.
+    Menu,
     Sidebar,
     New,
     View(View),
@@ -220,12 +222,20 @@ enum What {
     /// The month the picker shows.
     Pick(PickFor, Date),
     List(ListOf),
+    /// The app's menu, or the views where the bar has one button for them.
+    BarMenu(BarMenu),
     /// The menu on an event, where it was asked for (None: at the event).
     Menu(EventKey, Option<(i32, i32)>),
     Which(Change),
     /// The ways to add a calendar.
     Add,
     Calendar(CalendarEdit),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarMenu {
+    App,
+    Views,
 }
 
 /// A change to a repeating event that waits for "this one" or "all".
@@ -339,6 +349,12 @@ pub struct CalendarApp {
     blur: bool,
     scale: f32,
     size: (i32, i32),
+    /// Where the window's bar is, what in it is Calendar's, and what did not fit.
+    bar: window_bar::Place,
+    /// The bar has room for the search field all the time.
+    search_docked: bool,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Target>>,
     /// Seconds since 1970, fixed (tests).
     clock: Option<i64>,
     store: Store,
@@ -405,7 +421,6 @@ impl CalendarApp {
     /// The calendars in `folder` (None: in memory only), on the clock of `here`, at the
     /// time `clock` (None: now).
     pub fn new(folder: Option<PathBuf>, here: Here, clock: Option<i64>) -> Self {
-        sash_ui::tree::use_dm_sans();
         let theme = Theme::dark();
         let ui = Ui::new(Node::stack().named("Calendar"), theme, Surface::Chrome);
         let store = Store::open(folder, here);
@@ -425,6 +440,10 @@ impl CalendarApp {
             blur: false,
             scale: 1.0,
             size: (WINDOW.0 as i32, WINDOW.1 as i32),
+            bar: window_bar::Place::default(),
+            search_docked: true,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
             clock,
             store,
             syncs: HashMap::new(),
@@ -462,7 +481,7 @@ impl CalendarApp {
             app_id: "sash-calendar".into(),
             size: WINDOW,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         self.blur = ctl.has_blur();
         let waker = ctl.waker();
@@ -634,6 +653,20 @@ impl CalendarApp {
         self.rebuild();
     }
 
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is Calendar's (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.ui.set_scale(scale);
@@ -749,9 +782,12 @@ impl CalendarApp {
             self.ui.remove(c);
         }
         let main = self.ui.add(root, fill(Node::column()));
+        let bar = self.build_bar(main);
         self.build_main(main);
         // Laid out now: what lies over the page is placed by what it opened from.
         self.ui.end_batch();
+        let covered = !self.over.is_empty() || self.sidebar.mode() == SidebarMode::Over;
+        self.bar_items = bar.items(&self.ui, self.bar, covered);
         if let Some(minute) = self.reveal {
             let hour = self.areas.iter().find_map(|a| match a {
                 Area::Hours { hour, .. } => Some(*hour),
@@ -804,7 +840,9 @@ impl CalendarApp {
             "a press was lost in building the page"
         );
         if let Some(t) = self.focus_after.take().or(focused) {
-            self.ui.refocus(self.node_of(&t));
+            // What was in the bar may be behind the three dots now.
+            let menu = || self.node_of(&Target::Menu).filter(|_| self.over.is_empty());
+            self.ui.refocus(self.node_of(&t).or_else(menu));
         }
     }
 
@@ -818,8 +856,6 @@ impl CalendarApp {
     }
 
     fn build_main(&mut self, main: NodeId) {
-        self.build_toolbar(main);
-        self.ui.add(main, parts::hairline());
         let area = self.ui.add(main, fill(Node::stack()).align(Align::Start));
         let body = self.ui.add(area, fill(Node::row()));
         if self.sidebar.docked() {
@@ -969,6 +1005,21 @@ impl CalendarApp {
             Some(What::Details(k) | What::Menu(k, _)) => Some(k.clone()),
             Some(_) => None,
             None => self.selected.clone(),
+        }
+    }
+
+    /// A menu under the bar; the keyboard starts at its first row.
+    fn open_bar_menu(&mut self, which: BarMenu) {
+        let (from, first) = match which {
+            BarMenu::App => (Target::Menu, self.bar_menu(which)),
+            BarMenu::Views => (Target::List(ListOf::Views), self.bar_menu(which)),
+        };
+        let first = first.into_iter().find_map(|e| match e {
+            window_bar::Entry::Row(r) if !r.disabled => Some(r.action),
+            _ => None,
+        });
+        if let Some(first) = first {
+            self.open(from, What::BarMenu(which), first);
         }
     }
 
@@ -1520,8 +1571,17 @@ impl CalendarApp {
         ) {
             self.sidebar.close_over();
         }
-        let from = target.clone();
+        // A row of a menu under the bar: the menu goes first.
+        let mut from = target.clone();
+        if matches!(self.over.last(), Some(o) if matches!(o.what, What::BarMenu(_)))
+            && let Some(menu) = self.over.pop()
+        {
+            from = menu.from;
+            self.focus_after = Some(from.clone());
+        }
         match target {
+            Target::Menu => self.open_bar_menu(BarMenu::App),
+            Target::List(ListOf::Views) => self.open_bar_menu(BarMenu::Views),
             Target::Sidebar => return self.toggle_sidebar(),
             Target::New => self.new_event_somewhere(),
             Target::View(v) => {
@@ -1529,6 +1589,8 @@ impl CalendarApp {
                 self.go(v, self.day);
             }
             Target::Search => {}
+            // Again: back to where the search began.
+            Target::OpenSearch if self.view == View::Search => self.go(self.before, self.day),
             Target::OpenSearch => {
                 self.go(View::Search, self.day);
                 self.focus_after = Some(Target::Search);
@@ -1884,11 +1946,8 @@ impl CalendarApp {
         };
         self.focus_after = Some(from);
         match list {
-            ListOf::Views => {
-                if let Some(v) = View::SHOWN.get(i) {
-                    self.go(*v, self.day);
-                }
-            }
+            // (Its rows are `BarMenu::Views`.)
+            ListOf::Views => {}
             ListOf::Calendar => {
                 let id = self.writable().get(i).map(|c| c.0.clone());
                 if let (Some(e), Some(id)) = (&mut self.editing, id) {
@@ -2346,7 +2405,11 @@ impl CalendarApp {
             Input::Pointer(Pointer::Press { x, y })
                 if free
                     && self.sidebar.mode() == SidebarMode::Over
-                    && (*x >= f64::from(SIDEBAR + 1)) == (*y >= f64::from(TOOLBAR + 1)) =>
+                    && if *y >= f64::from(BAR) {
+                        *x >= f64::from(SIDEBAR + 1)
+                    } else {
+                        self.ui.hit(*x, *y).is_none()
+                    } =>
             {
                 self.sidebar.close_over();
                 self.focus_after = Some(Target::Sidebar);
@@ -2432,6 +2495,9 @@ impl CalendarApp {
             'n' => self.press(Target::New),
             't' => self.press(Target::Today),
             'f' => {
+                if self.sidebar.close_over() {
+                    self.rebuild();
+                }
                 if self.node_of(&Target::Search).is_none() {
                     self.press(Target::OpenSearch);
                 }
@@ -2500,7 +2566,8 @@ impl CalendarApp {
                 if self.search == text {
                     return;
                 }
-                if text.trim().is_empty() && self.view == View::Search && self.search_docked() {
+                // Going to a page empties the search: its text after that.
+                if text.trim().is_empty() && self.view == View::Search && self.search_docked {
                     self.go(self.before, self.day);
                 } else if self.view != View::Search {
                     self.go(View::Search, self.day);
@@ -2555,6 +2622,7 @@ impl CalendarApp {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 }
@@ -2580,6 +2648,11 @@ impl App for CalendarApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { surface } if Some(surface) == self.surface => ctl.quit(),
             Event::Input { input, now, .. } => {

@@ -45,6 +45,7 @@ mod decorations;
 mod display_mode;
 mod dmabuf;
 mod emoji;
+mod farewell;
 mod file_chooser;
 mod files;
 mod focus;
@@ -60,6 +61,7 @@ mod idle;
 mod image_capture;
 mod kde_decoration;
 mod keybinds;
+mod launch;
 mod layer_shell;
 mod layout;
 mod limits;
@@ -68,6 +70,7 @@ mod monitors;
 mod motion;
 mod night_light;
 mod output;
+mod plain;
 mod pointer_lock;
 mod popups;
 mod programs;
@@ -89,6 +92,7 @@ mod shell_process;
 mod show_desktop;
 mod signals;
 mod software;
+mod stall;
 mod state;
 mod surface;
 mod surface_hints;
@@ -97,6 +101,7 @@ mod syncobj;
 #[cfg(debug_assertions)]
 mod synthetic;
 mod system_monitor;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod text_editor;
@@ -104,7 +109,9 @@ mod text_input;
 mod titles;
 mod traffic;
 mod trust;
+mod window_bar;
 mod window_list;
+mod window_menu;
 mod windows;
 mod workspace;
 mod workspace_switcher;
@@ -423,7 +430,11 @@ fn run(
 
     if server.state.fatal.is_none() {
         // (Something fatal before the loop runs would be lost: `run` forgets a stop.)
-        event_loop.run(None, &mut server, Server::flush)?;
+        stall::watch(&event_loop.handle());
+        event_loop.run(None, &mut server, |server| {
+            server.flush();
+            stall::turn_ended();
+        })?;
     }
     // The login screen is done: the session that starts next takes the display as it is.
     // Every other way out restores the console.

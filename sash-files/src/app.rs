@@ -15,6 +15,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::Ordering,
     time::Duration,
 };
 
@@ -24,93 +25,74 @@ use sash_ui::{
     UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     icon::{IconLoader, loader::SymbolIcon},
+    scroll::Go,
     sidebar::{Sidebar, SidebarMode},
-    theme::{Overlay, Surface, TextLevel, Theme},
-    tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
+    theme::{Surface, Theme},
+    tree::{Align, Insets, Node, NodeId, Paint, Size},
+    window_bar,
 };
 
 mod actions;
+mod ask;
+mod band;
+mod choose;
 mod devices;
 mod favourites;
+mod find;
+mod menus;
 pub mod path_bar;
+mod pill;
+mod props;
 mod tabs;
+mod view;
 pub use tabs::MAX_TABS;
 
-/// A menu row: label, action, checked (a sort choice), enabled.
-type MenuOption = (&'static str, MenuAction, Option<bool>, bool);
 use actions::Undo;
-pub use actions::{Clip, MenuKind, Message, UNDO_KEPT};
+pub use actions::{Clip, Message, UNDO_KEPT};
 pub use favourites::INSERT_BAND;
+use menus::Menu;
+pub use menus::MenuKind;
+use pill::Work;
+use props::Props;
+/// A thumbnail made: its pixels and their size.
+type Picture = (Rc<Vec<u8>>, (u32, u32));
 
 use crate::{
-    format,
-    io::{self, Io, Item, Reply, Request, ThumbKey, ThumbPicture},
+    io::{self, Io, Item, Reply, Request, ThumbKey},
     listing::{self, Kind, SortBy},
     mime,
+    notices::{self, Board, Say},
     places::{self, Usage},
     remember::{self, Remembered},
+    views::{self, FolderView, Views},
 };
 
 /// docs/design.md, "FILES" (logical px).
 pub const WINDOW: (u32, u32) = (1500, 947);
-/// The toolbar's eight buttons (362 with their gaps and padding) and a path bar of 144
-/// (the menus' minimum width); the tab row, the toolbar, the status line, a heading and
-/// one grid cell high (owner, 2026-12-19: apps shrink further with the sidebar
-/// collapsed).
 pub const MIN_WINDOW: (u32, u32) = (506, 340);
 const WINDOW_RADIUS: u32 = 13;
-const TOOLBAR: i32 = 55;
-const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const SIDEBAR: i32 = 233;
-/// The narrowest folder beside the docked sidebar (PROPOSAL: 377, the menus' widest);
-/// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
-const PAGE_MIN: i32 = 377;
+/// The narrowest page beside the places: under 720 in all they go behind a button.
+const PAGE_MIN: i32 = 720 - SIDEBAR;
 const ROW: i32 = 34;
-const STATUS: i32 = 34;
 const DETAILS: i32 = 280;
-const DETAILS_PADDING: i32 = 21;
-/// The narrowest the folder gets beside the details pane (PROPOSAL: the minimum
-/// tile's width); narrower, the pane is not shown.
-const NARROW_CONTENT: i32 = 233;
-/// The narrowest the list's names get beside the details pane (PROPOSAL: the menus'
-/// minimum width).
-const LIST_NAME_MIN: i32 = 144;
-const PREVIEW: i32 = 212;
-const PREVIEW_ICON: i32 = 89;
-const GAP: i32 = 8;
-const CELL_MIN: i32 = 134;
-const CELL_ICON: i32 = 64;
-const CELL_RADIUS: f32 = 13.0;
-const CELL_PADDING: (i32, i32, i32) = (13, 8, 10);
-const NAME_LINE: i32 = 17;
-const HEADING: i32 = 13 + NAME_LINE + 5;
-const LIST_HEADER: i32 = 44;
-const LIST_ICON: i32 = 21;
-const MODIFIED_WIDTH: i32 = 170;
-const SIZE_WIDTH: i32 = 90;
-const THUMB: (i32, i32) = (64, 46);
-const THUMB_RADIUS: f32 = 4.0;
-/// The drag picture (docs/design.md, "FILES", PROPOSAL): the grid's picture with the
-/// count badge's top right this far beyond its top right (the grid's gap)...
-const DRAG_BADGE_OUT: i32 = GAP;
-/// ...and the badge as Software's Updates count: 19 high, radius 10, padding 0 5.
-const BADGE_HEIGHT: i32 = 19;
-const BADGE_RADIUS: f32 = 10.0;
-const BADGE_PADDING: i32 = 5;
-const SORT_GLYPH: i32 = 13;
-const USAGE_BAR: i32 = 3;
+/// The narrowest the files get beside Details (docs/design.md: a page of 377).
+const NARROW_CONTENT: i32 = 377;
+/// The gap between folders and files, and a wheel's step.
+const GAP: i32 = 13;
 /// docs/design.md, "FILES" (PROPOSAL values).
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 pub const SCROLL_LINE: i32 = 34;
 pub const THUMBS_KEPT: usize = 256;
 const CRUMBS_SHOWN: usize = 4;
 const HISTORY: usize = 100;
-const MENU_MIN: i32 = 144;
-const MENU_MAX: i32 = 377;
-const MENU_PADDING: i32 = 8;
-const HINT: &str = "Ctrl or Shift click to select more";
+/// What a search takes at most.
+const SEARCH_CHARS: usize = 255;
+/// The timer that lets a job's pill show (only work that takes longer than this).
+const WORK_TIMER: u64 = u64::MAX - 1;
+const WORK_AFTER: Duration = Duration::from_millis(500);
 
 /// What the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,28 +104,35 @@ pub enum Place {
 /// What a widget does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
+    /// A control of the dialog over the window (ask.rs).
+    Ask(ask::Asked),
     Back,
     Forward,
     Crumb(PathBuf),
-    /// The path bar: a press on it (not on a crumb) or Enter makes it a text field.
+    /// The room after the path, and its last part: a press or Enter makes it a text field.
     PathBar,
+    Here,
     /// The path bar's text field.
     PathField,
     Search,
     SearchField,
-    Grid,
-    List,
+    StopSearch,
+    /// "Look in all of Home", where a search found nothing.
+    SearchHome,
+    /// The button that shows the other view.
+    View,
     Details,
     Menu,
     Go(Place),
     Item(usize),
     Sort(SortBy),
-    Open,
     /// The item being renamed's text field.
     RenameField,
-    /// The details pane's menu button (the selection's menu).
-    ItemMenu,
-    /// The message row's buttons.
+    /// An empty folder's button.
+    NewFolder,
+    /// The pill's buttons.
+    EmptyTrash,
+    Dismiss,
     Undo,
     Cancel,
     ConfirmYes,
@@ -161,39 +150,13 @@ enum Target {
     Favourite(usize),
 }
 
-/// A line of the content: a heading, a row of grid cells, or a list row.
+/// A line of the content: a row of icons, a list row, or the gap between the folders
+/// and the files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    Heading { folders: bool, count: usize },
+    Gap,
     Cells { start: usize, end: usize },
     Row(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuAction {
-    Sort(SortBy),
-    Ascending(bool),
-    Open,
-    OpenInTab,
-    Cut,
-    Copy,
-    Paste,
-    Rename,
-    Trash,
-    NewFolder,
-    Restore,
-    DeleteForGood,
-    EmptyTrash,
-    AddFavourite,
-    FavouriteUp(usize),
-    FavouriteDown(usize),
-    RemoveFavourite(usize),
-}
-
-struct Menu {
-    ui: Ui,
-    surface: SurfaceId,
-    rows: Vec<(NodeId, MenuAction)>,
 }
 
 /// The first of a file type's icon names the theme has, else the theme's fallback.
@@ -289,6 +252,8 @@ pub struct FilesApp {
     pub shown: Vec<usize>,
     pub loading: bool,
     pub failed: bool,
+    /// The folder is not there any more (else it could not be read).
+    gone: bool,
     truncated: bool,
     generation: u64,
     /// Into `shown`.
@@ -297,14 +262,28 @@ pub struct FilesApp {
     anchor: Option<usize>,
     pub top: usize,
     scrolled: i32,
+    /// How the list gets to `top` when it is built next (a key glides).
+    go: Go,
+    /// The item `follow` brought into sight last.
+    followed: Option<usize>,
     pub remembered: Remembered,
     /// The sidebar: docked, hidden or over the folder (docs/plan.md, "Collapsible
     /// sidebars"); hidden by hand is remembered with the view.
     pub sidebar: Sidebar,
     state_path: Option<PathBuf>,
+    /// Each folder's own view (views.rs), and what a folder without one shows.
+    views: Views,
+    standard_view: FolderView,
     pub search_open: bool,
     search: String,
     search_field: Option<NodeId>,
+    /// The search (find.rs): the folder's own items while results show, where it looks
+    /// when not here, its number, whether it runs, whether it stopped at a cap.
+    folder_items: Option<Vec<Item>>,
+    search_root: Option<PathBuf>,
+    search_generation: u64,
+    search_running: bool,
+    search_capped: bool,
     /// The path bar is a text field (path_bar.rs): what is typed in it, whether all of
     /// it is selected, the field, and whether the message row shows its error.
     path_open: bool,
@@ -313,12 +292,19 @@ pub struct FilesApp {
     path_field: Option<NodeId>,
     path_error: bool,
     targets: Vec<(NodeId, Target)>,
+    /// Where the window's bar is, what in it is Files', and what did not fit in it.
+    bar: window_bar::Place,
+    built_bar: Option<window_bar::Built<Target>>,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Target>>,
     menu_button: Option<NodeId>,
     menu: Option<Menu>,
+    /// The Properties windows, the oldest first.
+    props: Vec<Props>,
     last_press: Option<(usize, Duration)>,
     pub modifiers: Modifiers,
     io: Option<Io>,
-    thumbs: HashMap<ThumbKey, Option<Rc<Vec<u8>>>>,
+    thumbs: HashMap<ThumbKey, Option<Picture>>,
     thumb_order: VecDeque<ThumbKey>,
     thumbs_asked: HashSet<ThumbKey>,
     dimensions: HashMap<PathBuf, (u32, u32)>,
@@ -333,32 +319,59 @@ pub struct FilesApp {
     /// Tests: what would go through sash-wm to Gallery and the Text Editor (as if
     /// sash-wm offered both), recorded instead.
     pub through_sash_wm: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
-    opening: HashMap<u64, usize>,
+    opening: HashMap<u64, Start>,
     next_tag: u64,
     focus_after: Option<Target>,
     /// The keyboard was used last (the focus ring shows), else the pointer.
     ring: bool,
     /// What tests saw opened (path) and with which token.
     pub opened: Vec<(PathBuf, Option<String>)>,
+    /// And with which app named (its desktop id), of the files.
+    pub opened_with: Vec<Option<String>>,
+    /// Tests: when everything was made.
+    pub created_for_tests: Option<i64>,
     /// Opening goes through the app (false in tests: recorded only).
     pub launch: bool,
     /// Tests without the disk thread: folders are read at once, on this thread.
     pub inline: bool,
+    /// What is asked over the window (ask.rs), and a folder being chosen.
+    asks: ask::Asks,
+    choosing: Option<choose::Choosing>,
+    /// Folders read, where a crash may have left something half-made.
+    sweeper: Option<std::sync::mpsc::Sender<PathBuf>>,
+    swept: Option<PathBuf>,
     // F2: file operations (actions.rs).
     undo: Vec<Undo>,
     clip: Option<Clip>,
     /// The clipboard changed and the session's selection should follow.
     clip_changed: bool,
     message: Message,
-    /// A job runs on the operations thread.
-    busy: bool,
+    /// The jobs on the operations thread (the first one runs), and what the pill says of
+    /// it.
+    work: VecDeque<Work>,
+    /// Where work is said while nobody looks, and what it says there now.
+    board: Option<Box<dyn Board>>,
+    noticed: Option<(Say, std::time::Instant)>,
+    /// The window has the keyboard; it was closed while work goes on.
+    front: bool,
+    closing: bool,
     renaming: Option<usize>,
     rename_text: String,
     rename_field: Option<NodeId>,
+    /// Nothing typed yet: the part before the last dot is selected.
+    rename_fresh: bool,
     /// Paths to select once the folder has been read again.
     pending_select: Vec<PathBuf>,
     content_node: Option<NodeId>,
-    item_menu_button: Option<NodeId>,
+    /// The pill's place: a press on it never reaches the file under it.
+    pill_node: Option<NodeId>,
+    /// The box drawn on empty space (band.rs).
+    band: Option<band::Band>,
+    /// Where the pointer is, and the drive it is on (its Eject shows).
+    pointer: Option<(f64, f64)>,
+    drive_hot: Option<usize>,
+    /// The newest event's time (fades start from it).
+    now: Duration,
     /// A press on an item (where, which), until it moves far enough to drag.
     press: Option<(f64, f64, usize)>,
     /// The paths of a drag Files started, until it ends.
@@ -373,12 +386,34 @@ pub struct FilesApp {
     // F3: tabs (tabs.rs); the shown tab's state is in the fields above.
     tabs: Vec<tabs::Tab>,
     active_tab: usize,
+    tab: tabs::TabState,
+    /// The view of a tab shown again (a folder's own is the last one given to it).
+    pending_view: Option<FolderView>,
+    /// Something was done in the window; its last tab was closed.
+    used: bool,
+    close_asked: bool,
     /// Where a tab shown again was scrolled, until its listing arrives.
     pending_top: Option<usize>,
     // F3: other drives (devices.rs).
     devices: devices::DeviceState,
     // The Favourites (favourites.rs).
     favs: favourites::FavState,
+}
+
+/// What an activation token was asked for.
+enum Start {
+    /// A file, with the app of this desktop id or its type's.
+    File(Item, Option<String>),
+    /// A terminal at a folder.
+    Terminal(PathBuf),
+}
+
+/// Whether (x, y) is in `r`.
+fn within(r: Rect, x: f64, y: f64) -> bool {
+    x >= f64::from(r.x)
+        && y >= f64::from(r.y)
+        && x < f64::from(r.x + r.w)
+        && y < f64::from(r.y + r.h)
 }
 
 /// Where `path` is shown: the folder to open and what to select in it. A folder is
@@ -438,7 +473,7 @@ fn vline() -> Node {
         .fill(Paint::Hairline)
 }
 
-fn space(height: i32) -> Node {
+pub(crate) fn space(height: i32) -> Node {
     Node::row()
         .height(Size::Fixed(height))
         .width(Size::Fixed(1))
@@ -455,11 +490,20 @@ impl FilesApp {
     /// `state_path`.
     pub fn new(home: Option<PathBuf>, place: Place, state_path: Option<PathBuf>) -> Self {
         let theme = Theme::dark();
-        let ui = Ui::new(Node::column().named("Files"), theme, Surface::Chrome);
+        let mut ui = Ui::new(Node::column().named("Files"), theme, Surface::Chrome);
+        ui.set_glass_kind(sash_theme::Glass::App);
         let remembered = state_path
             .as_deref()
             .map(Remembered::load)
             .unwrap_or_default();
+        let views = state_path
+            .as_deref()
+            .map_or_else(Views::none, |p| Views::load(&p.with_file_name(views::FILE)));
+        let standard_view = FolderView {
+            grid: remembered.grid,
+            sort: remembered.sort,
+            ascending: remembered.ascending,
+        };
         let mut favs = favourites::FavState::default();
         let mut trash = None;
         if let Some(home) = &home {
@@ -501,6 +545,7 @@ impl FilesApp {
             shown: Vec::new(),
             loading: true,
             failed: false,
+            gone: false,
             truncated: false,
             generation: 0,
             selected: BTreeSet::new(),
@@ -508,20 +553,34 @@ impl FilesApp {
             anchor: None,
             top: 0,
             scrolled: 0,
+            go: Go::Keep,
+            followed: None,
             sidebar: Sidebar::hidden_by_hand_from(!remembered.sidebar),
             remembered,
             state_path,
+            views,
+            standard_view,
             search_open: false,
             search: String::new(),
             search_field: None,
+            folder_items: None,
+            search_root: None,
+            search_generation: 0,
+            search_running: false,
+            search_capped: false,
             path_open: false,
             path_typed: String::new(),
             path_all: false,
             path_field: None,
             path_error: false,
             targets: Vec::new(),
+            bar: window_bar::Place::default(),
+            built_bar: None,
+            bar_items: Vec::new(),
+            moved: Vec::new(),
             menu_button: None,
             menu: None,
+            props: Vec::new(),
             last_press: None,
             modifiers: Modifiers::default(),
             io: None,
@@ -540,19 +599,34 @@ impl FilesApp {
             focus_after: None,
             ring: false,
             opened: Vec::new(),
+            opened_with: Vec::new(),
+            created_for_tests: None,
             launch: true,
             inline: false,
             undo: Vec::new(),
             clip: None,
             clip_changed: false,
             message: Message::Idle,
-            busy: false,
+            work: VecDeque::new(),
+            asks: ask::Asks::default(),
+            choosing: None,
+            sweeper: None,
+            swept: None,
+            board: None,
+            noticed: None,
+            front: true,
+            closing: false,
             renaming: None,
             rename_text: String::new(),
             rename_field: None,
+            rename_fresh: false,
             pending_select: Vec::new(),
             content_node: None,
-            item_menu_button: None,
+            pill_node: None,
+            band: None,
+            pointer: None,
+            drive_hot: None,
+            now: Duration::ZERO,
             press: None,
             dragging: None,
             drop_target: None,
@@ -560,11 +634,16 @@ impl FilesApp {
             clear_session: false,
             tabs: Vec::new(),
             active_tab: 0,
+            tab: tabs::TabState::default(),
+            pending_view: None,
+            used: false,
+            close_asked: false,
             pending_top: None,
             devices: devices::DeviceState::default(),
             favs,
         };
         app.tabs.push(tabs::Tab::at(app.place.clone()));
+        app.folder_view();
         app.reread_favourites();
         app.rebuild();
         app
@@ -572,18 +651,22 @@ impl FilesApp {
 
     /// Opens the window and starts the disk work.
     pub fn start(&mut self, ctl: &mut Ctl) {
-        self.surface = Some(ctl.create_window(WindowSpec {
-            title: "Files".into(),
-            app_id: "sash-files".into(),
-            size: WINDOW,
-            min_size: MIN_WINDOW,
-            own_bar: false,
-        }));
+        self.open_window(ctl);
         ctl.accept_drops(&[crate::uri::URI_LIST]);
         let waker = ctl.waker();
         let drives_waker = waker.clone();
         let favourites_waker = waker.clone();
-        self.io = Some(Io::start(move |tag| waker.wake(tag)));
+        self.io = Some(Io::start(
+            move |tag| waker.wake(tag),
+            Some(crate::archive::run),
+        ));
+        if self.board.is_none()
+            && let Some(io) = &self.io
+        {
+            let cancel = io.cancel.clone();
+            let bus = notices::Bus::start(move || cancel.store(true, Ordering::Relaxed));
+            self.board = bus.map(|b| Box::new(b) as Box<dyn Board>);
+        }
         self.start_drives(move || drives_waker.wake(crate::drives::DRIVES_WAKE));
         self.watch_favourites(favourites_waker);
         self.blur = ctl.has_blur();
@@ -594,6 +677,23 @@ impl FilesApp {
                 path: PathBuf::from("/"),
             });
         }
+    }
+
+    fn open_window(&mut self, ctl: &mut Ctl) {
+        self.surface = Some(ctl.create_window(WindowSpec {
+            title: "Files".into(),
+            app_id: "sash-files".into(),
+            size: WINDOW,
+            min_size: MIN_WINDOW,
+            fills_bar: true,
+        }));
+    }
+
+    /// Hidden files show, or not, in every folder (Ctrl+H).
+    pub fn toggle_hidden(&mut self) {
+        self.remembered.hidden = !self.remembered.hidden;
+        self.save_view();
+        self.reload();
     }
 
     // ---- State -------------------------------------------------------------------
@@ -611,6 +711,7 @@ impl FilesApp {
             Place::Folder(dir) => Request::Folder {
                 generation: self.generation,
                 dir: dir.clone(),
+                hidden: self.remembered.hidden,
             },
             Place::Recent => Request::Recent {
                 generation: self.generation,
@@ -632,26 +733,55 @@ impl FilesApp {
     /// A listing arrived (tests call it with a reply of `io::serve`). The selection and
     /// the cursor stay on the same names when the same place is read again.
     pub fn listed(&mut self, reply: Reply) {
-        let Reply::Listed {
-            generation,
-            items,
-            truncated,
-            failed,
-        } = reply
-        else {
-            if let Reply::Usage { path, usage } = reply {
+        let (generation, items, truncated, failed) = match reply {
+            Reply::Listed {
+                generation,
+                items,
+                truncated,
+                failed,
+            } => (generation, items, truncated, failed),
+            Reply::Usage { path, usage } => {
                 if path == Path::new("/") {
                     self.usage = usage;
                 } else {
                     self.drive_usage(path, usage);
                 }
                 self.rebuild();
+                return;
             }
-            return;
+            Reply::Found {
+                generation,
+                items,
+                first,
+                done,
+                capped,
+            } => {
+                self.found(generation, items, first, done, capped);
+                return;
+            }
         };
         if generation != self.generation {
             return;
         }
+        self.loading = false;
+        self.failed = failed;
+        self.gone = failed
+            && matches!(&self.place, Place::Folder(dir) if std::fs::symlink_metadata(dir)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+        self.truncated = truncated;
+        if self.searching() {
+            // Results show: the folder waits behind them and is searched again.
+            self.folder_items = Some(items);
+            self.search_again();
+            return;
+        }
+        self.take_items(items);
+        self.sweep();
+    }
+
+    /// Other items to show. The selection and the cursor stay on the same names; what
+    /// an operation made is selected instead.
+    fn take_items(&mut self, items: Vec<Item>) {
         let pending = std::mem::take(&mut self.pending_select);
         let keep: HashSet<PathBuf> = if pending.is_empty() {
             self.selected
@@ -668,10 +798,13 @@ impl FilesApp {
         } else {
             pending.first().cloned()
         };
+        // A name being changed stays with its file (the folder is read again when the
+        // window gets the keyboard).
+        let renamed = self
+            .renaming
+            .and_then(|i| self.item(i))
+            .map(|it| it.path.clone());
         self.all = items;
-        self.loading = false;
-        self.failed = failed;
-        self.truncated = truncated;
         self.reshow();
         self.selected = self
             .shown
@@ -680,9 +813,12 @@ impl FilesApp {
             .filter(|&(_, &a)| keep.contains(&self.all[a].path))
             .map(|(i, _)| i)
             .collect();
-        self.cursor = cursor.and_then(|c| self.shown.iter().position(|&a| self.all[a].path == c));
+        let find = |p: PathBuf| self.shown.iter().position(|&a| self.all[a].path == p);
+        self.cursor = cursor.and_then(find);
+        self.renaming = renamed.and_then(find);
         if let Some(top) = self.pending_top.take() {
             self.top = top;
+            self.go = Go::Jump;
         }
         self.clamp_top();
         if !pending.is_empty() {
@@ -692,13 +828,11 @@ impl FilesApp {
         self.rebuild();
     }
 
-    /// Sorts and filters `all` into `shown` (the selection is cleared).
+    /// Sorts `all` into `shown` (the selection is cleared).
     fn reshow(&mut self) {
         let (by, ascending) = (self.remembered.sort, self.remembered.ascending);
         let all = &self.all;
-        let mut shown: Vec<usize> = (0..all.len())
-            .filter(|&i| listing::matches(&all[i].entry.name, &self.search))
-            .collect();
+        let mut shown: Vec<usize> = (0..all.len()).collect();
         shown.sort_by(|&a, &b| listing::compare(&all[a].entry, &all[b].entry, by, ascending));
         self.shown = shown;
         self.selected.clear();
@@ -710,9 +844,49 @@ impl FilesApp {
         self.shown.get(shown).map(|&a| &self.all[a])
     }
 
+    /// The folder shown as its view is remembered by: its path; Recent has none.
+    fn view_key(&self) -> &Path {
+        match &self.place {
+            Place::Folder(dir) => dir,
+            Place::Recent => Path::new(""),
+        }
+    }
+
+    /// The view and the sorting of the folder being entered.
+    fn folder_view(&mut self) {
+        let v = self
+            .views
+            .get(self.view_key())
+            .unwrap_or(self.standard_view);
+        let v = self.pending_view.take().unwrap_or(v);
+        self.remembered.grid = v.grid;
+        self.remembered.sort = v.sort;
+        self.remembered.ascending = v.ascending;
+    }
+
+    /// The view or the sorting was changed: this folder's from now on.
+    fn save_folder_view(&mut self) {
+        let view = FolderView {
+            grid: self.remembered.grid,
+            sort: self.remembered.sort,
+            ascending: self.remembered.ascending,
+        };
+        let key = self.view_key().to_path_buf();
+        if let Err(err) = self.views.set(&key, view) {
+            eprintln!("sash-files: the view was not saved: {}", err.kind());
+        }
+    }
+
+    /// What the window remembers for every folder: Details, the places, hidden files.
     fn save_view(&self) {
+        let kept = Remembered {
+            grid: self.standard_view.grid,
+            sort: self.standard_view.sort,
+            ascending: self.standard_view.ascending,
+            ..self.remembered
+        };
         if let Some(path) = &self.state_path
-            && let Err(err) = self.remembered.save(path)
+            && let Err(err) = kept.save(path)
         {
             eprintln!("sash-files: the view was not saved: {}", err.kind());
         }
@@ -813,6 +987,7 @@ impl FilesApp {
         self.place = Place::Folder(folder);
         self.pending_select = select;
         self.tabs[self.active_tab] = tabs::Tab::at(self.place.clone());
+        self.folder_view();
         self.rebuild();
         self
     }
@@ -825,51 +1000,40 @@ impl FilesApp {
         self.cursor = None;
         self.anchor = None;
         self.top = 0;
-        self.search.clear();
+        self.go = Go::Jump;
+        self.end_search();
         self.search_open = false;
+        self.renaming = None;
+        self.band = None;
         self.failed = false;
+        self.gone = false;
         self.truncated = false;
+        self.told();
+        self.folder_view();
         self.load();
     }
 
     // ---- Geometry ----------------------------------------------------------------
 
-    /// Whether the window is wide enough for the sidebar, the folder (at least a
-    /// minimum tile, 233) and the details pane.
+    /// Whether the window is wide enough for the places, the files and Details.
     fn details_fit(&self) -> bool {
-        self.size.0 >= self.side_width() + self.narrow_content() + 1 + DETAILS
+        self.size.0 >= self.side_width() + NARROW_CONTENT + DETAILS
     }
 
-    /// The narrowest the folder gets beside the details pane: a minimum tile, and in
-    /// the list its header's fixed part (padding, Modified and Size) with names of at
-    /// least LIST_NAME_MIN (with the sidebar hidden the list could otherwise get
-    /// narrower than its own columns).
-    fn narrow_content(&self) -> i32 {
-        if self.remembered.grid {
-            NARROW_CONTENT
-        } else {
-            NARROW_CONTENT.max(47 + 13 + 2 * 13 + MODIFIED_WIDTH + SIZE_WIDTH + LIST_NAME_MIN)
-        }
-    }
-
-    /// The width the sidebar takes from the folder: its own and its edge line while
-    /// docked; none hidden or over the folder.
+    /// The width the places take from the page: their own while docked, none hidden or
+    /// over the page.
     fn side_width(&self) -> i32 {
-        if self.sidebar.docked() {
-            SIDEBAR + 1
-        } else {
-            0
-        }
+        if self.sidebar.docked() { SIDEBAR } else { 0 }
     }
 
     /// Whether a press at (x, y) lands on the window beside the sidebar shown over the
-    /// folder (below the toolbar, right of the sidebar).
+    /// folder (below the bar, right of the places).
     fn beside_over(&self, x: f64, y: f64) -> bool {
-        x >= f64::from(SIDEBAR + 1) && y >= f64::from(tabs::TAB_ROW + TOOLBAR + 1)
+        x >= f64::from(SIDEBAR) && y >= f64::from(view::BAR)
     }
 
-    /// The sidebar's toggle button and Ctrl+B: hides or shows it (the user's choice,
-    /// remembered), or in a narrow window shows it over the folder; shown over the
+    /// The places' button, "Hide places" in the menu, and Ctrl+B: hides or shows them
+    /// (the user's choice, remembered), or in a narrow window shows it over the folder; shown over the
     /// folder, the focus goes to it, else it stays where it was (on the toggle when it
     /// was in the sidebar).
     pub fn toggle_sidebar(&mut self) {
@@ -930,38 +1094,30 @@ impl FilesApp {
         self.remembered.details && self.details_fit()
     }
 
+    /// The files' place on the page: beside Details, under the tabs.
     fn content_size(&self) -> (i32, i32) {
-        let details = if self.details_shown() { 1 + DETAILS } else { 0 };
+        let details = if self.details_shown() { DETAILS } else { 0 };
         let w = self.size.0 - self.side_width() - details;
-        let h = self.size.1 - tabs::TAB_ROW - TOOLBAR - 1 - 1 - STATUS;
+        let h = self.size.1 - view::BAR - self.tab_row();
         (w.max(1), h.max(1))
     }
 
-    fn cell_min(&self) -> i32 {
-        CELL_MIN
+    /// Whether the files show as icons (what a search found is always a list).
+    pub fn grid(&self) -> bool {
+        self.remembered.grid && !self.searching()
     }
 
-    fn cell_icon(&self) -> i32 {
-        CELL_ICON
-    }
-
-    /// The grid's columns and each cell's width.
+    /// The icons' columns and each cell's width.
     pub fn columns(&self) -> (usize, i32) {
-        let inner = (self.content_size().0 - 2 * 13).max(1);
-        let cols = ((inner + GAP) / (self.cell_min() + GAP)).max(1);
-        let width = (inner - GAP * (cols - 1)) / cols;
-        (cols as usize, width.max(1))
-    }
-
-    fn cell_height(&self) -> i32 {
-        let (top, _, bottom) = CELL_PADDING;
-        top + self.cell_icon() + GAP + 2 * NAME_LINE + GAP + NAME_LINE + bottom
+        let inner = (self.content_size().0 - 2 * view::GRID_SIDE).max(1);
+        let cols = (inner / view::CELL.0).max(1);
+        (cols as usize, inner / cols)
     }
 
     /// Every line of the content, in order.
     pub fn lines(&self) -> Vec<Line> {
         let n = self.shown.len();
-        if !self.remembered.grid {
+        if !self.grid() {
             return (0..n).map(Line::Row).collect();
         }
         let folders = self
@@ -971,14 +1127,13 @@ impl FilesApp {
             .count();
         let (cols, _) = self.columns();
         let mut out = Vec::new();
-        for (start, end, is_folders) in [(0, folders, true), (folders, n, false)] {
+        for (start, end) in [(0, folders), (folders, n)] {
             if start == end {
                 continue;
             }
-            out.push(Line::Heading {
-                folders: is_folders,
-                count: end - start,
-            });
+            if !out.is_empty() {
+                out.push(Line::Gap);
+            }
             let mut at = start;
             while at < end {
                 let stop = (at + cols).min(end);
@@ -994,19 +1149,24 @@ impl FilesApp {
 
     fn line_height(&self, line: Line) -> i32 {
         match line {
-            Line::Heading { .. } => HEADING,
-            Line::Cells { .. } => self.cell_height() + GAP,
+            Line::Gap => GAP,
+            Line::Cells { .. } => view::CELL.1 + view::CELL_GAP,
             Line::Row(_) => ROW,
         }
     }
 
-    fn available(&self) -> i32 {
-        let h = self.content_size().1 - 13;
-        if self.remembered.grid {
-            h
+    /// The height the lines are drawn in, and how much of it is clear of the pill.
+    fn drawn_height(&self) -> i32 {
+        let top = if self.grid() {
+            view::GRID_TOP
         } else {
-            h - LIST_HEADER - 1 - 5
-        }
+            view::LIST_TOP + view::LIST_HEADER
+        };
+        self.content_size().1 - top
+    }
+
+    fn available(&self) -> i32 {
+        self.drawn_height() - view::ROOM
     }
 
     /// How many lines from `top` fit (at least one).
@@ -1022,9 +1182,9 @@ impl FilesApp {
             used += h;
             n += 1;
         }
-        // A heading alone shows nothing: its first line comes too (cut if need be).
-        let heading_first = matches!(lines.get(top), Some(Line::Heading { .. }));
-        let least = if heading_first { 2 } else { 1 };
+        // The gap alone shows nothing: the line after it comes too (cut if need be).
+        let gap_first = matches!(lines.get(top), Some(Line::Gap));
+        let least = if gap_first { 2 } else { 1 };
         n.max(least).min(lines.len().saturating_sub(top).max(1))
     }
 
@@ -1032,12 +1192,16 @@ impl FilesApp {
         lines.iter().position(|l| match *l {
             Line::Cells { start, end } => (start..end).contains(&index),
             Line::Row(i) => i == index,
-            Line::Heading { .. } => false,
+            Line::Gap => false,
         })
     }
 
     fn clamp_top(&mut self) {
-        let lines = self.lines();
+        self.top = self.top.min(self.last_top(&self.lines()));
+    }
+
+    /// The last line that can be at the top.
+    fn last_top(&self, lines: &[Line]) -> usize {
         // The last screen ends at the last line.
         let mut last_top = lines.len();
         let mut used = 0;
@@ -1049,7 +1213,7 @@ impl FilesApp {
             used += h;
             last_top -= 1;
         }
-        self.top = self.top.min(last_top);
+        last_top
     }
 
     /// Scrolls so the cursor's line shows.
@@ -1062,12 +1226,7 @@ impl FilesApp {
             return;
         };
         if line < self.top {
-            // A heading just above the cursor's first line shows with it.
-            self.top = if line > 0 && matches!(lines[line - 1], Line::Heading { .. }) {
-                line - 1
-            } else {
-                line
-            };
+            self.top = line;
         }
         while line >= self.top + self.fitting(&lines, self.top) {
             self.top += 1;
@@ -1075,19 +1234,30 @@ impl FilesApp {
     }
 
     pub fn scroll(&mut self, dy: i32) {
+        if self.ui.follow_rows(view::ITEMS, dy, SCROLL_LINE) {
+            self.settle_rows();
+            return;
+        }
         self.scrolled += dy;
         let steps = self.scrolled / SCROLL_LINE;
         if steps == 0 {
             return;
         }
         self.scrolled -= steps * SCROLL_LINE;
-        self.top = if steps < 0 {
-            self.top.saturating_sub(steps.unsigned_abs() as usize)
-        } else {
-            self.top + steps as usize
-        };
-        self.clamp_top();
-        self.rebuild();
+        self.ui.roll_rows(view::ITEMS, steps as isize);
+        self.settle_rows();
+    }
+
+    /// `top` follows what scrolled; the lines that came to show are built, the ones
+    /// behind a glide that is over go.
+    fn settle_rows(&mut self) {
+        if let Some(top) = self.ui.row_at_top(view::ITEMS) {
+            self.top = top;
+        }
+        if self.ui.rows_stale(view::ITEMS) {
+            self.rebuild();
+            self.ui.point_again();
+        }
     }
 
     // ---- Selection and keys --------------------------------------------------------
@@ -1095,6 +1265,7 @@ impl FilesApp {
     /// A press on item `index` at `now` (with the held modifiers).
     pub fn press_item(&mut self, index: usize, now: Duration, ctl: Option<&mut Ctl>) {
         self.collapse = None;
+        self.told();
         let double = self
             .last_press
             .is_some_and(|(i, at)| i == index && now.saturating_sub(at) <= DOUBLE_CLICK);
@@ -1138,6 +1309,7 @@ impl FilesApp {
             return;
         }
         let to = to.min(self.shown.len() - 1);
+        self.told();
         if self.modifiers.shift {
             let anchor = self.anchor.or(self.cursor).unwrap_or(to);
             self.selected = (anchor.min(to)..=anchor.max(to)).collect();
@@ -1148,6 +1320,7 @@ impl FilesApp {
         }
         self.cursor = Some(to);
         self.reveal();
+        self.go = Go::Glide;
         self.focus_after = Some(Target::Item(to));
         self.rebuild();
     }
@@ -1177,8 +1350,8 @@ impl FilesApp {
             Key::End => n - 1,
             Key::PageDown => page(true),
             Key::PageUp => page(false),
-            Key::Left if self.remembered.grid => at.saturating_sub(1),
-            Key::Right if self.remembered.grid => (at + 1).min(n - 1),
+            Key::Left if self.grid() => at.saturating_sub(1),
+            Key::Right if self.grid() => (at + 1).min(n - 1),
             Key::Up | Key::Down => {
                 let line = self.line_of(&lines, at)?;
                 let forward = key == Key::Down;
@@ -1195,7 +1368,7 @@ impl FilesApp {
                         }
                         next - 1
                     };
-                    if !matches!(lines[next], Line::Heading { .. }) {
+                    if lines[next] != Line::Gap {
                         break;
                     }
                 }
@@ -1216,7 +1389,7 @@ impl FilesApp {
             match lines.get(t) {
                 Some(Line::Cells { start, end }) => return (start + column).min(end - 1),
                 Some(Line::Row(i)) => return *i,
-                Some(Line::Heading { .. }) => {
+                Some(Line::Gap) => {
                     if forward {
                         t += 1;
                     } else if t == 0 {
@@ -1231,6 +1404,7 @@ impl FilesApp {
     }
 
     pub fn select_all(&mut self) {
+        self.told();
         self.selected = (0..self.shown.len()).collect();
         self.rebuild();
     }
@@ -1245,51 +1419,142 @@ impl FilesApp {
             self.go(Place::Folder(item.path));
             return;
         }
-        // A file the Text Editor opens goes to it through sash-wm (CLAUDE.md, "Text
-        // Editor"): it is started there, with its own role, and brought forward.
-        if let Some((gallery, editor)) = self.through_sash_wm.take() {
+        self.open_file(item, None, ctl);
+    }
+
+    /// The items Open acts on: the chosen ones, else the one the cursor is on.
+    fn chosen_items(&self) -> Vec<Item> {
+        let mut indices: Vec<usize> = self.selected.iter().copied().collect();
+        if indices.is_empty() {
+            indices.extend(self.cursor);
+        }
+        indices
+            .into_iter()
+            .filter_map(|i| self.item(i).cloned())
+            .collect()
+    }
+
+    /// Opens what is chosen, files with the app `with` (its desktop id) if one is named:
+    /// one folder here, of several each in a tab of its own.
+    fn open_chosen(&mut self, with: Option<&str>, mut ctl: Option<&mut Ctl>) {
+        let items = self.chosen_items();
+        let one = items.len() == 1;
+        for item in items.into_iter().take(menus::MAX_OPENED) {
+            match item.entry.kind {
+                Kind::Folder if one => self.go(Place::Folder(item.path)),
+                Kind::Folder => self.open_behind(Place::Folder(item.path)),
+                _ => self.open_file(item, with, ctl.as_deref_mut()),
+            }
+        }
+    }
+
+    /// The app a file opens with: `with`, else its type's.
+    fn app_for(&mut self, mime: &str, with: Option<&str>) -> Option<usize> {
+        let lists = self.lists();
+        let apps = self.apps();
+        match with {
+            Some(id) => apps.by_id(id),
+            None => sash_ui::recent_files::default_app(apps, mime, &lists),
+        }
+    }
+
+    fn open_file(&mut self, item: Item, with: Option<&str>, mut ctl: Option<&mut Ctl>) {
+        // An archive opens by being taken apart where it is, unless an app is named.
+        if with.is_none() && menus::is_archive(&item) && !self.in_trash() {
+            self.extract(vec![item.path], None);
+            return;
+        }
+        let app = self.app_for(&item.mime, with);
+        let apps = self.apps();
+        // The Text Editor and Gallery get theirs through sash-wm (CLAUDE.md, "Text Editor"
+        // and "Gallery"): started there, with their own role, and brought forward.
+        let to_editor = app.is_some() && app == apps.text_editor;
+        let to_gallery = app.is_some() && app == apps.gallery;
+        if let Some((gallery, editor)) = &mut self.through_sash_wm {
             // Tests: as if sash-wm offered both.
-            let (mut gallery, mut editor) = (gallery, editor);
-            let routed = if self.editor_opens(&item.mime) {
-                editor.push(item.path.clone());
-                true
-            } else if self.gallery_opens(&item.mime) {
-                gallery.push(item.path.clone());
-                true
-            } else {
-                false
-            };
-            self.through_sash_wm = Some((gallery, editor));
-            if routed {
+            if to_editor {
+                editor.push(item.path);
+                return;
+            }
+            if to_gallery {
+                gallery.push(item.path);
                 return;
             }
         }
-        let can = ctl.as_deref().is_some_and(Ctl::has_text_editor);
-        if can
-            && let Some(path) = item.path.to_str()
-            && self.editor_opens(&item.mime)
-            && let Some(ctl) = ctl
-        {
-            ctl.open_in_text_editor(path);
-            return;
-        }
-        // A picture or video Gallery shows goes to it the same way (CLAUDE.md,
-        // "Gallery").
-        let can = ctl.as_deref().is_some_and(Ctl::has_gallery);
-        if can
-            && let Some(path) = item.path.to_str()
-            && self.gallery_opens(&item.mime)
-            && let Some(ctl) = ctl
-        {
-            ctl.open_in_gallery(path);
-            return;
+        if let (Some(path), Some(ctl)) = (item.path.to_str(), ctl.as_deref_mut()) {
+            if to_editor && ctl.has_text_editor() {
+                ctl.open_in_text_editor(path);
+                return;
+            }
+            if to_gallery && ctl.has_gallery() {
+                ctl.open_in_gallery(path);
+                return;
+            }
         }
         self.next_tag += 1;
-        self.opening.insert(self.next_tag, index);
         match ctl {
-            Some(ctl) => ctl.token(self.next_tag, self.surface),
-            None => self.opened.push((item.path, None)),
+            Some(ctl) => {
+                let start = Start::File(item, with.map(str::to_owned));
+                self.opening.insert(self.next_tag, start);
+                ctl.token(self.next_tag, self.surface);
+            }
+            None => {
+                self.opened.push((item.path, None));
+                self.opened_with.push(with.map(str::to_owned));
+            }
         }
+    }
+
+    /// The app that starts a terminal.
+    fn terminal(&mut self) -> Option<usize> {
+        let apps = self.apps();
+        let terminal = |i: &usize| {
+            let kinds = &apps.entries[*i].categories;
+            kinds.iter().any(|c| c == "TerminalEmulator")
+        };
+        apps.listed().into_iter().find(terminal)
+    }
+
+    /// Opens a terminal at `dir`.
+    fn open_terminal(&mut self, dir: PathBuf, ctl: Option<&mut Ctl>) {
+        self.next_tag += 1;
+        match ctl {
+            Some(ctl) => {
+                self.opening.insert(self.next_tag, Start::Terminal(dir));
+                ctl.token(self.next_tag, self.surface);
+            }
+            None => self.opened.push((dir, None)),
+        }
+    }
+
+    /// The apps that open every one of the types, and the usual one (first) when it is the
+    /// same for all.
+    fn openers(&mut self, mimes: &[String]) -> (Option<usize>, Vec<usize>) {
+        let usual = mimes
+            .iter()
+            .map(|m| self.app_for(m, None))
+            .reduce(|a, b| a.filter(|_| a == b))
+            .flatten();
+        let mut wanted = Vec::new();
+        for mime in mimes {
+            let mut names = sash_ui::recent_files::mime_names(mime);
+            if mime.starts_with("text/") {
+                names.push("text/plain".to_owned());
+            }
+            wanted.push(names);
+        }
+        let apps = self.apps();
+        let opens = |i: &usize| {
+            let types = &apps.entries[*i].mime_types;
+            !wanted.is_empty()
+                && wanted
+                    .iter()
+                    .all(|names| types.iter().any(|t| names.contains(t)))
+        };
+        let others = apps.listed().into_iter().filter(|i| Some(*i) != usual);
+        let mut out: Vec<usize> = usual.into_iter().collect();
+        out.extend(others.filter(opens));
+        (usual, out)
     }
 
     /// The installed apps, read again when older than `APPS_FRESH`, with the Text
@@ -1316,22 +1581,6 @@ impl FilesApp {
             .unwrap_or_else(sash_ui::recent_files::mimeapps_lists)
     }
 
-    /// Whether the default app for `mime` is the Text Editor.
-    fn editor_opens(&mut self, mime: &str) -> bool {
-        let lists = self.lists();
-        let apps = self.apps();
-        apps.text_editor.is_some()
-            && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.text_editor
-    }
-
-    /// Whether the default app for `mime` is Gallery.
-    fn gallery_opens(&mut self, mime: &str) -> bool {
-        let lists = self.lists();
-        let apps = self.apps();
-        apps.gallery.is_some()
-            && sash_ui::recent_files::default_app(apps, mime, &lists) == apps.gallery
-    }
-
     /// Fixed apps and mimeapps lists (tests: no machine's apps or the user's lists).
     pub fn with_apps(mut self, apps: sash_ui::apps::Apps, lists: Vec<PathBuf>) -> Self {
         self.apps = Some(apps);
@@ -1342,14 +1591,28 @@ impl FilesApp {
 
     /// The token for an open arrived: starts the app.
     fn token(&mut self, tag: u64, token: String) {
-        let Some(index) = self.opening.remove(&tag) else {
+        let Some(start) = self.opening.remove(&tag) else {
             return;
         };
-        let Some(item) = self.item(index).cloned() else {
-            return;
+        let (item, with) = match start {
+            Start::File(item, with) => (item, with),
+            Start::Terminal(dir) => {
+                if !self.launch {
+                    self.opened.push((dir, Some(token)));
+                    return;
+                }
+                let app = self.terminal();
+                let entry = app.map(|i| self.apps().entries[i].clone());
+                if let (Some(mut entry), Some(dir)) = (entry, dir.to_str()) {
+                    entry.path = Some(dir.to_owned());
+                    sash_ui::apps::launch(&entry, Some(&token));
+                }
+                return;
+            }
         };
         if !self.launch {
             self.opened.push((item.path, Some(token)));
+            self.opened_with.push(with);
             return;
         }
         let Some(path) = item.path.to_str() else {
@@ -1357,10 +1620,9 @@ impl FilesApp {
             // (known limit).
             return;
         };
-        let lists = self.lists();
-        let apps = self.apps();
-        if let Some(app) = sash_ui::recent_files::default_app(apps, &item.mime, &lists) {
-            sash_ui::apps::launch_with(&apps.entries[app], &[path], Some(&token));
+        if let Some(app) = self.app_for(&item.mime, with.as_deref()) {
+            let entry = &self.apps().entries[app];
+            sash_ui::apps::launch_with(entry, &[path], Some(&token));
         }
     }
 
@@ -1407,6 +1669,11 @@ impl FilesApp {
         }
     }
 
+    /// The window as if the compositor had made it.
+    pub fn set_surface_for_tests(&mut self, surface: SurfaceId) {
+        self.surface = Some(surface);
+    }
+
     /// Sets a setting as sash-wm would send it (tests: the light theme).
     pub fn set_value_for_tests(&mut self, key: &str, value: &str) {
         self.values.insert(key.to_owned(), value.to_owned());
@@ -1436,6 +1703,20 @@ impl FilesApp {
         self.rebuild();
     }
 
+    /// The window's bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is Files' (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.pixel_scale = scale;
@@ -1458,10 +1739,6 @@ impl FilesApp {
         )
     }
 
-    fn named_icon(&self, names: &[&str]) -> Rc<dyn IconSource> {
-        named_icon(&self.loader, names)
-    }
-
     fn target(&self, node: NodeId) -> Option<Target> {
         self.targets
             .iter()
@@ -1482,13 +1759,26 @@ impl FilesApp {
         self.ui.begin_batch();
         self.rebuild_now();
         self.ui.end_batch();
+        self.slide_row();
+        // What lies over the page takes the whole row: a press there closes it.
+        let covered = self.sidebar.mode() == SidebarMode::Over;
+        if let Some(built) = self.built_bar.take() {
+            self.bar_items = built.items(&self.ui, self.bar, covered);
+        }
     }
 
     fn rebuild_now(&mut self) {
+        let password = self.keep_password();
         let focused = self.ui.focused();
         let focused_target = focused.and_then(|f| self.target(f));
         let search_focused = focused.is_some() && focused == self.search_field;
         let path_focused = focused.is_some() && focused == self.path_field;
+        // The caret and the selection of the field that is typed in.
+        let edit = focused
+            .filter(|_| {
+                search_focused || path_focused || matches!(focused_target, Some(Target::Ask(_)))
+            })
+            .and_then(|f| self.ui.field_edit(f));
         self.keep_path_field();
         self.targets.clear();
         self.search_field = None;
@@ -1496,7 +1786,7 @@ impl FilesApp {
         self.menu_button = None;
         self.rename_field = None;
         self.content_node = None;
-        self.item_menu_button = None;
+        self.pill_node = None;
         let root = self.ui.root();
         let children = self
             .ui
@@ -1507,13 +1797,21 @@ impl FilesApp {
         for c in children {
             self.ui.remove(c);
         }
+        // A question over all of it: the window waits under it.
+        let window = root;
+        let root = if self.asking() {
+            let all = Node::stack().width(Size::Flex(1)).height(Size::Flex(1));
+            let all = self.ui.add(root, all.align(Align::Start));
+            let page = Node::column().width(Size::Flex(1)).height(Size::Flex(1));
+            self.ui.add(all, page)
+        } else {
+            root
+        };
         // The sidebar first (from the window's width alone), then the details pane
         // from what is left.
         self.sidebar
-            .set_fits(Sidebar::fits(self.size.0, SIDEBAR + 1, PAGE_MIN));
-        self.build_tabs(root);
-        self.build_toolbar(root);
-        self.ui.add(root, hairline());
+            .set_fits(Sidebar::fits(self.size.0, SIDEBAR, PAGE_MIN));
+        self.build_bar(root);
         // The body, and the sidebar over it when a narrow window shows it there.
         let area = self.ui.add(
             root,
@@ -1527,13 +1825,8 @@ impl FilesApp {
             .add(area, Node::row().width(Size::Flex(1)).height(Size::Flex(1)));
         if self.sidebar.docked() {
             self.build_sidebar(body);
-            self.ui.add(body, vline());
         }
-        self.build_content(body);
-        if self.details_shown() {
-            self.ui.add(body, vline());
-            self.build_details(body);
-        }
+        self.build_page(body);
         if self.sidebar.mode() == SidebarMode::Over {
             // The folder waits under it: a press there closes it (`beside_over`).
             self.ui.set_inert(body, true);
@@ -1548,8 +1841,15 @@ impl FilesApp {
             self.build_sidebar(over);
             self.ui.add(over, vline());
         }
-        self.ui.add(root, hairline());
-        self.build_status(root);
+        self.build_held_tab(area);
+        if root != window
+            && let Some(all) = self.ui.tree().get(root).and_then(Node::parent)
+        {
+            self.ui.set_inert(root, true);
+            self.build_ask(all, password.as_ref());
+        }
+        drop(password);
+        let was = focused_target.clone();
         let want = self.focus_after.take().or(if search_focused {
             Some(Target::SearchField)
         } else if path_focused {
@@ -1564,1294 +1864,20 @@ impl FilesApp {
                 Target::RenameField => self.rename_field,
                 _ => self.node_of(&t),
             };
-            if self.ring {
+            // A dialog's fields show the keyboard by the box around them.
+            let boxed = matches!(t, Target::Ask(ask::Asked::Name | ask::Asked::Password));
+            if self.ring && !boxed {
                 self.ui.set_focus(node);
             } else {
                 self.ui.focus_quietly(node);
             }
-        }
-    }
-
-    fn tool_button(
-        &mut self,
-        parent: NodeId,
-        symbol: Symbol,
-        name: &'static str,
-        target: Target,
-        chosen: bool,
-        enabled: bool,
-    ) -> NodeId {
-        let mut node = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .radius(RADIUS)
-            .fill(Paint::Overlay(if chosen {
-                Overlay::Strong
-            } else {
-                Overlay::Pressed
-            }))
-            .pressable(name)
-            .disabled(!enabled);
-        if chosen {
-            node = node
-                .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-                .checked(true);
-        }
-        let id = self.ui.add(parent, node);
-        let level = if chosen
-            || enabled && !matches!(target, Target::Grid | Target::List | Target::Details)
-        {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
-        };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
-        self.targets.push((id, target));
-        id
-    }
-
-    fn build_toolbar(&mut self, root: NodeId) {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(GAP)
-                .align(Align::Center),
-        );
-        // The sidebar's toggle, first in the row (shown or not, it stays here).
-        let shown = self.sidebar.shown();
-        let name = self.sidebar.button_name();
-        let toggle = self.tool_button(bar, Symbol::Sidebar, name, Target::Sidebar, shown, true);
-        self.ui.set_checked(toggle, shown);
-        let can_back = !self.back.is_empty();
-        let can_forward = !self.forward.is_empty();
-        self.tool_button(bar, Symbol::Back, "Back", Target::Back, false, can_back);
-        self.tool_button(
-            bar,
-            Symbol::Forward,
-            "Forward",
-            Target::Forward,
-            false,
-            can_forward,
-        );
-        if self.search_open {
-            let field = self.ui.add(
-                bar,
-                Node::text_field("Search this folder", Some(self.symbol(Symbol::Search))).small(),
-            );
-            if !self.search.is_empty() {
-                let text = self.search.clone();
-                self.ui.set_field_text(field, &text);
-            }
-            self.search_field = Some(field);
-            self.targets.push((field, Target::SearchField));
-        } else if self.path_open {
-            self.build_path_field(bar);
-        } else {
-            self.build_path(bar);
-        }
-        self.tool_button(
-            bar,
-            Symbol::Search,
-            "Search",
-            Target::Search,
-            self.search_open,
-            true,
-        );
-        let grid = self.remembered.grid;
-        self.tool_button(bar, Symbol::List, "List view", Target::List, !grid, true);
-        self.tool_button(bar, Symbol::Apps, "Grid view", Target::Grid, grid, true);
-        let details = self.details_shown();
-        // Too narrow for the folder and the pane: the pane waits (shown unavailable).
-        let fits = self.details_fit();
-        self.tool_button(
-            bar,
-            Symbol::DetailsPane,
-            "Details pane",
-            Target::Details,
-            details,
-            fits,
-        );
-        let menu = self.tool_button(
-            bar,
-            Symbol::More,
-            "Folder actions",
-            Target::Menu,
-            false,
-            true,
-        );
-        self.menu_button = Some(menu);
-    }
-
-    /// The crumbs of the current place: (label, the folder it opens; None for the
-    /// current one or a label only).
-    pub fn crumbs(&self) -> Vec<(sash_ui::Text, Option<PathBuf>)> {
-        let dir = match &self.place {
-            Place::Recent => return vec![("Recent".into(), None)],
-            Place::Folder(dir) => dir,
-        };
-        let mut out: Vec<(sash_ui::Text, PathBuf)> = Vec::new();
-        let (root_label, root, rest): (&'static str, PathBuf, &Path) =
-            match (&self.trash, &self.home) {
-                (Some(trash), _) if dir.starts_with(trash) => (
-                    "Trash",
-                    trash.clone(),
-                    dir.strip_prefix(trash).unwrap_or(dir),
-                ),
-                (_, Some(home)) if dir.starts_with(home) => {
-                    ("Home", home.clone(), dir.strip_prefix(home).unwrap_or(dir))
-                }
-                _ => (
-                    "System",
-                    PathBuf::from("/"),
-                    dir.strip_prefix("/").unwrap_or(dir),
-                ),
-            };
-        out.push((root_label.into(), root.clone()));
-        let mut at = root;
-        for part in rest.iter() {
-            at = at.join(part);
-            let text = ClientText::new(std::os::unix::ffi::OsStrExt::as_bytes(part));
-            out.push((text.into(), at.clone()));
-        }
-        let mut crumbs: Vec<(sash_ui::Text, Option<PathBuf>)> =
-            out.into_iter().map(|(t, p)| (t, Some(p))).collect();
-        if let Some(last) = crumbs.last_mut() {
-            last.1 = None;
-        }
-        if crumbs.len() > CRUMBS_SHOWN + 1 {
-            let cut = crumbs.len() - (CRUMBS_SHOWN + 1);
-            let to = crumbs[cut]
-                .1
-                .clone()
-                .and_then(|p| p.parent().map(Path::to_path_buf));
-            crumbs.drain(..cut);
-            crumbs.insert(0, ("…".into(), to));
-        }
-        crumbs
-    }
-
-    fn build_path(&mut self, bar: NodeId) {
-        let path = self.ui.add(
-            bar,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(GAP)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                // A press on it (not on a crumb), Enter or Ctrl+L: a field to type a
-                // path in (path_bar.rs).
-                .pressable("Path"),
-        );
-        self.targets.push((path, Target::PathBar));
-        let crumbs = self.crumbs();
-        let n = crumbs.len();
-        for (i, (label, to)) in crumbs.into_iter().enumerate() {
-            if i > 0 {
-                self.ui.add(
-                    path,
-                    Node::icon(self.symbol(Symbol::ChevronRight))
-                        .icon_size(SORT_GLYPH)
-                        .level(TextLevel::Tertiary),
-                );
-            }
-            let last = i + 1 == n;
-            match to {
-                Some(to) => {
-                    let crumb = self.ui.add(
-                        path,
-                        Node::row()
-                            .height(Size::Fixed(BUTTON))
-                            .align(Align::Center)
-                            .radius(RADIUS)
-                            .pressable(label.clone()),
-                    );
-                    self.ui.add(
-                        crumb,
-                        Node::label(label)
-                            .text_style(TextStyle::SMALL)
-                            .level(TextLevel::Secondary),
-                    );
-                    self.targets.push((crumb, Target::Crumb(to)));
-                }
-                None => {
-                    let style = if last {
-                        TextStyle::HEADER
-                    } else {
-                        TextStyle::SMALL
-                    };
-                    self.ui.add(path, Node::label(label).text_style(style));
-                }
+            let same = (search_focused && t == Target::SearchField)
+                || (path_focused && t == Target::PathField)
+                || (matches!(t, Target::Ask(_)) && was.as_ref() == Some(&t));
+            if let (Some(node), Some(edit), true) = (node, edit, same) {
+                self.ui.set_field_edit(node, edit);
             }
         }
-    }
-
-    /// A sidebar row; `missing` (a favourite whose folder is gone): the label at the
-    /// tertiary level and "Missing" after it.
-    fn side_row(
-        &mut self,
-        parent: NodeId,
-        symbol: Symbol,
-        label: impl Into<sash_ui::Text>,
-        target: Target,
-        selected: bool,
-        missing: bool,
-    ) -> NodeId {
-        let label: sash_ui::Text = label.into();
-        // Its name says it is missing too (the row shows "Missing").
-        let name = match (&label, missing) {
-            (sash_ui::Text::Own(s), true) => format!("{s}, missing").into(),
-            (sash_ui::Text::Client(c), true) => c.suffixed(", missing").into(),
-            _ => label.clone(),
-        };
-        let selected = selected
-            || self.drop_target.is_some() && self.target_folder(&target) == self.drop_target;
-        let mut row = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(ROW))
-            .padding(insets(0, 10, 0, 10))
-            .spacing(10)
-            .align(Align::Center)
-            .radius(RADIUS)
-            .pressable(name)
-            .checked(selected);
-        if selected {
-            row = row.fill(Paint::Overlay(Overlay::Strong));
-        }
-        let id = self.ui.add(parent, row);
-        let level = if selected {
-            TextLevel::Primary
-        } else if missing {
-            TextLevel::Tertiary
-        } else {
-            TextLevel::Secondary
-        };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
-        self.ui.add(
-            id,
-            Node::label(label)
-                .text_style(TextStyle::LABEL)
-                .level(level)
-                .width(Size::Flex(1)),
-        );
-        if missing {
-            self.missing_mark(id);
-        }
-        self.targets.push((id, target));
-        id
-    }
-
-    /// The folder a sidebar target opens (a drop goes into it).
-    fn target_folder(&self, target: &Target) -> Option<PathBuf> {
-        match target {
-            Target::Go(Place::Folder(p)) | Target::Crumb(p) => Some(p.clone()),
-            Target::Favourite(i) => self
-                .favs
-                .shown
-                .get(*i)
-                .filter(|f| !f.missing)
-                .map(|f| f.path.clone()),
-            _ => None,
-        }
-    }
-
-    fn side_header(&mut self, parent: NodeId, text: &'static str, top: i32) {
-        let h = self
-            .ui
-            .add(parent, Node::row().padding(insets(top, 10, 6, 10)));
-        self.ui.add(
-            h,
-            Node::label(text)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Tertiary),
-        );
-    }
-
-    fn build_sidebar(&mut self, body: NodeId) {
-        let side = self.ui.add(
-            body,
-            Node::column()
-                .width(Size::Fixed(SIDEBAR))
-                .height(Size::Flex(1))
-                .padding(insets(5, 10, 13, 13))
-                // Scrolls when the window is too short.
-                .scrolls("files.sidebar")
-                .named("Places")
-                .group(),
-        );
-        self.side_header(side, "Favourites", 8);
-        self.build_favourites(side);
-        if self.recent_on() {
-            let recent = self.place == Place::Recent;
-            self.side_row(
-                side,
-                Symbol::Clock,
-                "Recent",
-                Target::Go(Place::Recent),
-                recent,
-                false,
-            );
-        }
-        self.side_header(side, "Devices", 16);
-        let system = Place::Folder(PathBuf::from("/"));
-        let selected = self.place == system;
-        let drive = self.ui.add(
-            side,
-            Node::column()
-                .width(Size::Flex(1))
-                .padding(insets(0, 10, 8, 0)),
-        );
-        self.side_row(
-            drive,
-            Symbol::Drive,
-            "System",
-            Target::Go(system),
-            selected,
-            false,
-        );
-        if let Some(usage) = self.usage {
-            self.usage_bar(drive, usage);
-        }
-        self.build_devices(side);
-        self.ui.add(side, Node::spacer());
-        if let Some(trash) = self.trash.clone() {
-            let place = Place::Folder(trash);
-            let selected = self.place == place;
-            self.side_row(
-                side,
-                Symbol::Trash,
-                "Trash",
-                Target::Go(place),
-                selected,
-                false,
-            );
-        }
-    }
-
-    fn build_content(&mut self, body: NodeId) {
-        let grid = self.remembered.grid;
-        let content = self.ui.add(
-            body,
-            Node::column()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .fill(Paint::Surface(Surface::Page))
-                .radius(0.0)
-                .padding(if grid {
-                    insets(0, 13, 13, 13)
-                } else {
-                    insets(0, 8, 13, 8)
-                }),
-        );
-        self.content_node = Some(content);
-        if !grid {
-            self.list_header(content);
-        }
-        let empty = if self.failed {
-            Some("This folder cannot be opened")
-        } else if !self.loading && self.shown.is_empty() {
-            Some(if self.search.is_empty() {
-                "This folder is empty"
-            } else {
-                "Nothing here matches"
-            })
-        } else {
-            None
-        };
-        if let Some(text) = empty {
-            let middle = self.ui.add(
-                content,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .height(Size::Flex(1))
-                    .align(Align::Center),
-            );
-            self.ui.add(middle, Node::spacer());
-            self.ui
-                .add(middle, Node::label(text).level(TextLevel::Secondary));
-            self.ui.add(middle, Node::spacer());
-            return;
-        }
-        let items = self.ui.add(
-            content,
-            Node::column()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
-                .named("Folder contents")
-                .group(),
-        );
-        let lines = self.lines();
-        let fit = self.fitting(&lines, self.top);
-        let shown: Vec<Line> = lines.iter().skip(self.top).take(fit).copied().collect();
-        for line in shown {
-            match line {
-                Line::Heading { folders, count } => self.heading(items, folders, count),
-                Line::Cells { start, end } => self.cells(items, start, end),
-                Line::Row(i) => self.row(items, i),
-            }
-        }
-    }
-
-    fn heading(&mut self, parent: NodeId, folders: bool, count: usize) {
-        let h = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(HEADING))
-                .padding(insets(13, 8, 5, 8))
-                .spacing(GAP)
-                .align(Align::End),
-        );
-        self.ui.add(
-            h,
-            Node::label(if folders { "Folders" } else { "Files" }).text_style(TextStyle::HEADER),
-        );
-        self.ui
-            .add(h, Node::label(count.to_string()).level(TextLevel::Tertiary));
-    }
-
-    /// What a cell or row says under or after the name.
-    fn detail(&self, item: &Item) -> String {
-        match item.entry.kind {
-            Kind::Folder => match item.count {
-                Some(n) if n > io::COUNT_CAP => format!("{}+ items", io::COUNT_CAP),
-                Some(n) => format::items(n),
-                None => String::new(),
-            },
-            Kind::File => format::size(item.entry.size),
-            Kind::Other => String::new(),
-        }
-    }
-
-    fn thumb(
-        &mut self,
-        path: &Path,
-        size: (i32, i32),
-    ) -> Option<Rc<dyn sash_ui::tree::PictureSource>> {
-        let key = ThumbKey {
-            path: path.to_path_buf(),
-            width: (size.0 as f32 * self.pixel_scale).round() as u32,
-            height: (size.1 as f32 * self.pixel_scale).round() as u32,
-        };
-        if let Some(found) = self.thumbs.get(&key) {
-            return found
-                .clone()
-                .map(|p| Rc::new(ThumbPicture::new(p, (key.width, key.height))) as Rc<_>);
-        }
-        if self.thumbs_asked.insert(key.clone())
-            && let Some(io) = &self.io
-        {
-            io.thumb(key);
-        }
-        None
-    }
-
-    /// A thumbnail came back (tests call it with `io`'s thumbnail).
-    pub fn thumbnail(&mut self, thumb: io::Thumb) {
-        if let Some(d) = thumb.dimensions {
-            self.dimensions.insert(thumb.key.path.clone(), d);
-        }
-        self.thumbs_asked.remove(&thumb.key);
-        self.thumbs
-            .insert(thumb.key.clone(), thumb.pixels.map(Rc::new));
-        self.thumb_order.push_back(thumb.key);
-        while self.thumb_order.len() > THUMBS_KEPT {
-            if let Some(old) = self.thumb_order.pop_front() {
-                self.thumbs.remove(&old);
-            }
-        }
-    }
-
-    /// The picture that follows the pointer in a drag of `count` items pressed on
-    /// `item` at `at` (window coordinates): the item's grid picture (the thumbnail, else
-    /// its type's icon, CELL_ICON) and, for two or more, the count on an accent badge
-    /// at its top right. The pointer keeps the place it held on the item's picture
-    /// (its middle when the press was off the picture).
-    pub fn drag_picture(
-        &mut self,
-        item: usize,
-        at: (f64, f64),
-        count: usize,
-    ) -> Option<sash_ui::app::DragIcon> {
-        let entry = self.item(item)?.clone();
-        let size = CELL_ICON + DRAG_BADGE_OUT;
-        let mut ui = Ui::new(
-            Node::stack().named("Drag picture"),
-            *self.ui.theme(),
-            Surface::Chrome,
-        );
-        let root = ui.root();
-        let holder = ui.add(
-            root,
-            Node::column()
-                .width(Size::Fixed(CELL_ICON + DRAG_BADGE_OUT))
-                .height(Size::Fixed(size))
-                .padding(insets(DRAG_BADGE_OUT, DRAG_BADGE_OUT, 0, 0))
-                .align(Align::Center),
-        );
-        let picture = io::has_thumbnail(&entry.mime)
-            .then(|| self.thumb(&entry.path, THUMB))
-            .flatten();
-        match picture {
-            Some(p) => {
-                let frame = ui.add(
-                    holder,
-                    Node::stack()
-                        .width(Size::Fixed(CELL_ICON))
-                        .height(Size::Fixed(CELL_ICON))
-                        .align(Align::Center),
-                );
-                ui.add(
-                    frame,
-                    Node::stack()
-                        .width(Size::Fixed(THUMB.0))
-                        .height(Size::Fixed(THUMB.1))
-                        .radius(THUMB_RADIUS)
-                        .picture(p),
-                );
-            }
-            None => {
-                ui.add(
-                    holder,
-                    Node::icon(self.type_icon(&entry)).icon_size(CELL_ICON),
-                );
-            }
-        }
-        if count > 1 {
-            let line = ui.add(
-                root,
-                Node::row()
-                    .width(Size::Fixed(size))
-                    .height(Size::Fixed(BADGE_HEIGHT)),
-            );
-            ui.add(line, Node::stack().width(Size::Flex(1)));
-            let badge = ui.add(
-                line,
-                Node::row()
-                    .height(Size::Fixed(BADGE_HEIGHT))
-                    .padding(insets(0, BADGE_PADDING, 0, BADGE_PADDING))
-                    .align(Align::Center)
-                    .radius(BADGE_RADIUS)
-                    .fill(Paint::Accent),
-            );
-            ui.add(
-                badge,
-                Node::label(count.to_string())
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::OnAccent),
-            );
-        }
-        // Where the press was on the item's picture, scaled to the drag picture.
-        let node = self.item_node(item)?;
-        let tree = self.ui.tree();
-        let held = tree.get(node)?;
-        let shown = held
-            .children()
-            .first()
-            .and_then(|c| tree.get(*c))
-            .map_or(held.rect(), |c| c.rect());
-        // Off the picture (a press on the name, a list row's text): its middle.
-        let inside = at.0 >= f64::from(shown.x)
-            && at.1 >= f64::from(shown.y)
-            && at.0 < f64::from(shown.x + shown.w)
-            && at.1 < f64::from(shown.y + shown.h);
-        let along = |p: f64, start: i32, len: i32| -> i32 {
-            let f = if inside {
-                ((p - f64::from(start)) / f64::from(len.max(1))).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            (f * f64::from(CELL_ICON)).round() as i32
-        };
-        let hotspot = (
-            along(at.0, shown.x, shown.w),
-            DRAG_BADGE_OUT + along(at.1, shown.y, shown.h),
-        );
-        let scale = f64::from(self.pixel_scale);
-        sash_ui::app::DragIcon::from_ui(&mut ui, (size, size), scale, hotspot)
-    }
-
-    fn cells(&mut self, parent: NodeId, start: usize, end: usize) {
-        let (_, width) = self.columns();
-        let height = self.cell_height();
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(height + GAP))
-                .padding(insets(0, 0, GAP, 0))
-                .spacing(GAP),
-        );
-        let icon_size = self.cell_icon();
-        for index in start..end {
-            let Some(item) = self.item(index).cloned() else {
-                continue;
-            };
-            let name = name_of(&item);
-            let selected =
-                self.selected.contains(&index) || self.drop_target.as_ref() == Some(&item.path);
-            let (top, side, bottom) = CELL_PADDING;
-            let mut cell = Node::column()
-                .width(Size::Fixed(width))
-                .height(Size::Fixed(height))
-                .padding(insets(top, side, bottom, side))
-                .spacing(GAP)
-                .align(Align::Center)
-                .radius(CELL_RADIUS)
-                .pressable(name.clone())
-                .checked(selected);
-            if selected {
-                cell = cell.fill(Paint::Overlay(Overlay::Strong));
-            }
-            let id = self.ui.add(row, cell);
-            self.targets.push((id, Target::Item(index)));
-            let picture = io::has_thumbnail(&item.mime)
-                .then(|| self.thumb(&item.path, THUMB))
-                .flatten();
-            match picture {
-                Some(p) => {
-                    let frame = self.ui.add(
-                        id,
-                        Node::stack()
-                            .width(Size::Fixed(icon_size))
-                            .height(Size::Fixed(icon_size))
-                            .align(Align::Center),
-                    );
-                    self.ui.add(
-                        frame,
-                        Node::stack()
-                            .width(Size::Fixed(THUMB.0))
-                            .height(Size::Fixed(THUMB.1))
-                            .radius(THUMB_RADIUS)
-                            .picture(p),
-                    );
-                }
-                None => {
-                    let icon = self.type_icon(&item);
-                    self.ui.add(id, Node::icon(icon).icon_size(icon_size));
-                }
-            }
-            if self.renaming == Some(index) {
-                self.rename_box(id);
-                let detail = self.detail(&item);
-                self.ui.add(
-                    id,
-                    Node::label(detail)
-                        .level(TextLevel::Secondary)
-                        .height(Size::Fixed(NAME_LINE)),
-                );
-                continue;
-            }
-            let lines = self.ui.wrap(&name, TextStyle::LABEL, width - 2 * side, 2);
-            let names = self.ui.add(
-                id,
-                Node::column()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(2 * NAME_LINE))
-                    .align(Align::Center),
-            );
-            for line in lines {
-                self.ui.add(
-                    names,
-                    Node::label(line)
-                        .text_style(TextStyle::LABEL)
-                        .height(Size::Fixed(NAME_LINE)),
-                );
-            }
-            let detail = self.detail(&item);
-            self.ui.add(
-                id,
-                Node::label(detail)
-                    .level(TextLevel::Secondary)
-                    .height(Size::Fixed(NAME_LINE)),
-            );
-        }
-    }
-
-    /// The rename field in an item's place (docs/design.md, "FILES": the compact text
-    /// field), holding the name as typed so far.
-    fn rename_box(&mut self, parent: NodeId) {
-        let field = self
-            .ui
-            .add(parent, Node::text_field("New name", None).small());
-        let text = self.rename_text.clone();
-        self.ui.set_field_text(field, &text);
-        self.rename_field = Some(field);
-        self.targets.push((field, Target::RenameField));
-    }
-
-    fn list_header(&mut self, parent: NodeId) {
-        let header = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(LIST_HEADER))
-                .padding(insets(0, 13, 0, 47))
-                .spacing(13)
-                .align(Align::Center),
-        );
-        for (by, label, width) in [
-            (SortBy::Name, "Name", Size::Flex(1)),
-            (SortBy::Modified, "Modified", Size::Fixed(MODIFIED_WIDTH)),
-            (SortBy::Size, "Size", Size::Fixed(SIZE_WIDTH)),
-        ] {
-            let name: &'static str = match by {
-                SortBy::Name => "Sort by name",
-                SortBy::Modified => "Sort by modified",
-                SortBy::Size => "Sort by size",
-            };
-            let cell = self.ui.add(
-                header,
-                Node::row()
-                    .width(width)
-                    .height(Size::Fixed(LIST_HEADER))
-                    .spacing(GAP)
-                    .align(Align::Center)
-                    .pressable(name)
-                    .checked(self.remembered.sort == by),
-            );
-            if by == SortBy::Size {
-                self.ui.add(cell, Node::spacer());
-            }
-            self.ui
-                .add(cell, Node::label(label).text_style(TextStyle::HEADER));
-            if self.remembered.sort == by {
-                let arrow = if self.remembered.ascending {
-                    Symbol::ArrowUp
-                } else {
-                    Symbol::ArrowDown
-                };
-                self.ui.add(
-                    cell,
-                    Node::icon(self.symbol(arrow))
-                        .icon_size(SORT_GLYPH)
-                        .level(TextLevel::Secondary),
-                );
-            }
-            self.targets.push((cell, Target::Sort(by)));
-        }
-        self.ui.add(parent, hairline());
-        self.ui.add(parent, space(5));
-    }
-
-    fn row(&mut self, parent: NodeId, index: usize) {
-        let Some(item) = self.item(index).cloned() else {
-            return;
-        };
-        let name = name_of(&item);
-        let selected =
-            self.selected.contains(&index) || self.drop_target.as_ref() == Some(&item.path);
-        let mut row = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(ROW))
-            .padding(insets(0, 13, 0, 13))
-            .spacing(13)
-            .align(Align::Center)
-            .radius(RADIUS)
-            .pressable(name.clone())
-            .checked(selected);
-        if selected {
-            row = row.fill(Paint::Overlay(Overlay::Strong));
-        }
-        let id = self.ui.add(parent, row);
-        self.targets.push((id, Target::Item(index)));
-        let icon = self.type_icon(&item);
-        self.ui.add(id, Node::icon(icon).icon_size(LIST_ICON));
-        if self.renaming == Some(index) {
-            self.rename_box(id);
-        } else {
-            self.ui.add(
-                id,
-                Node::label(name)
-                    .text_style(TextStyle::LABEL)
-                    .width(Size::Flex(1)),
-            );
-        }
-        let year = sash_ui::clock::now().map_or(0, |n| n.year);
-        self.ui.add(
-            id,
-            Node::label(format::date(item.entry.modified, year))
-                .level(TextLevel::Secondary)
-                .width(Size::Fixed(MODIFIED_WIDTH)),
-        );
-        let size = self.ui.add(
-            id,
-            Node::row()
-                .width(Size::Fixed(SIZE_WIDTH))
-                .align(Align::Center),
-        );
-        self.ui.add(size, Node::spacer());
-        let detail = self.detail(&item);
-        self.ui
-            .add(size, Node::label(detail).level(TextLevel::Secondary));
-    }
-
-    fn fact(&mut self, parent: NodeId, label: &'static str, value: impl Into<sash_ui::Text>) {
-        let row = self.ui.add(
-            parent,
-            Node::row()
-                .width(Size::Flex(1))
-                .padding(insets(8, 0, 8, 0))
-                .spacing(13)
-                .align(Align::Center),
-        );
-        self.ui
-            .add(row, Node::label(label).level(TextLevel::Secondary));
-        self.ui.add(row, Node::spacer());
-        self.ui.add(row, Node::label(value));
-    }
-
-    fn build_details(&mut self, body: NodeId) {
-        let pane = self.ui.add(
-            body,
-            Node::column()
-                .width(Size::Fixed(DETAILS))
-                .height(Size::Flex(1))
-                .padding(Insets::all(DETAILS_PADDING))
-                .scrolls("files.details")
-                .named("Details"),
-        );
-        let preview_w = DETAILS - 2 * DETAILS_PADDING;
-        let preview = self.ui.add(
-            pane,
-            Node::stack()
-                .width(Size::Fixed(preview_w))
-                .height(Size::Fixed(PREVIEW))
-                .align(Align::Center)
-                .radius(CELL_RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed)),
-        );
-        let single = if self.selected.len() == 1 {
-            self.selected.first().and_then(|&i| self.item(i).cloned())
-        } else if self.selected.is_empty() {
-            self.cursor.and_then(|i| self.item(i).cloned())
-        } else {
-            None
-        };
-        if self.selected.len() > 1 {
-            self.ui.add(
-                preview,
-                Node::icon(self.named_icon(&["folder"])).icon_size(PREVIEW_ICON),
-            );
-            self.ui.add(pane, space(16));
-            let n = self.selected.len();
-            self.ui.add(
-                pane,
-                Node::label(format!("{n} items selected")).text_style(TextStyle::SUBTITLE),
-            );
-            self.ui.add(pane, space(2));
-            let total: u64 = self
-                .selected
-                .iter()
-                .filter_map(|&i| self.item(i))
-                .filter(|it| it.entry.kind == Kind::File)
-                .map(|it| it.entry.size)
-                .sum();
-            self.ui.add(
-                pane,
-                Node::label(format::size(total)).level(TextLevel::Secondary),
-            );
-            return;
-        }
-        let Some(item) = single else {
-            // Nothing chosen: the place itself.
-            self.ui.add(
-                preview,
-                Node::icon(self.named_icon(&["folder"])).icon_size(PREVIEW_ICON),
-            );
-            self.ui.add(pane, space(16));
-            let title: sash_ui::Text = match &self.place {
-                Place::Recent => "Recent".into(),
-                Place::Folder(dir) => match self.crumbs().pop() {
-                    Some((label, _)) if dir.parent().is_some() => label,
-                    _ => "System".into(),
-                },
-            };
-            self.ui
-                .add(pane, Node::label(title).text_style(TextStyle::SUBTITLE));
-            self.ui.add(pane, space(2));
-            self.ui.add(
-                pane,
-                Node::label(format::items(self.shown.len())).level(TextLevel::Secondary),
-            );
-            return;
-        };
-        let picture = io::has_thumbnail(&item.mime)
-            .then(|| self.thumb(&item.path, (preview_w, PREVIEW)))
-            .flatten();
-        match picture {
-            Some(p) => {
-                self.ui.add(
-                    preview,
-                    Node::stack()
-                        .width(Size::Fixed(preview_w))
-                        .height(Size::Fixed(PREVIEW))
-                        .radius(CELL_RADIUS)
-                        .picture(p),
-                );
-            }
-            None => {
-                let icon = self.type_icon(&item);
-                self.ui
-                    .add(preview, Node::icon(icon).icon_size(PREVIEW_ICON));
-            }
-        }
-        self.ui.add(pane, space(16));
-        self.ui.add(
-            pane,
-            Node::label(name_of(&item)).text_style(TextStyle::SUBTITLE),
-        );
-        self.ui.add(pane, space(2));
-        let kind = match item.entry.kind {
-            Kind::Folder => "Folder".to_owned(),
-            _ => self
-                .mime
-                .as_ref()
-                .and_then(|m| m.describe(&item.mime))
-                .unwrap_or_else(|| "File".to_owned()),
-        };
-        let detail = self.detail(&item);
-        let line = if detail.is_empty() {
-            kind
-        } else {
-            format!("{kind}, {detail}")
-        };
-        self.ui.add(
-            pane,
-            Node::label(ClientText::from(line.as_str())).level(TextLevel::Secondary),
-        );
-        self.ui.add(pane, space(16));
-        self.ui.add(pane, hairline());
-        self.ui.add(pane, space(8));
-        let location = item
-            .path
-            .parent()
-            .map(|p| places::display(p, self.home.as_deref()))
-            .unwrap_or_default();
-        self.fact(pane, "Location", ClientText::from(location.as_str()));
-        let year = sash_ui::clock::now().map_or(0, |n| n.year);
-        self.fact(pane, "Modified", format::date(item.entry.modified, year));
-        if let Some((w, h)) = self.dimensions.get(&item.path) {
-            self.fact(pane, "Dimensions", format!("{w} x {h}"));
-        }
-        self.fact(pane, "Permissions", format::permissions(item.entry.mode));
-        self.fact(pane, "Owner", format::owner(item.entry.uid, self.me));
-        self.ui.add(pane, space(13));
-        let buttons = self.ui.add(
-            pane,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .spacing(GAP),
-        );
-        let open = self.ui.add(
-            buttons,
-            Node::button("Open")
-                .accent()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON)),
-        );
-        self.targets.push((open, Target::Open));
-        let menu = self.tool_button(
-            buttons,
-            Symbol::More,
-            "More actions",
-            Target::ItemMenu,
-            false,
-            true,
-        );
-        self.item_menu_button = Some(menu);
-    }
-
-    fn build_status(&mut self, root: NodeId) {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(STATUS))
-                .padding(insets(0, 21, 0, 21))
-                .spacing(GAP)
-                .align(Align::Center),
-        );
-        if self.message_row(bar) {
-            return;
-        }
-        let mut text = if self.truncated {
-            "Showing the first 100 000".to_owned()
-        } else {
-            format::items(self.shown.len())
-        };
-        if !self.selected.is_empty() {
-            text.push_str(&format!(", {} selected", self.selected.len()));
-            let total: u64 = self
-                .selected
-                .iter()
-                .filter_map(|&i| self.item(i))
-                .filter(|it| it.entry.kind == Kind::File)
-                .map(|it| it.entry.size)
-                .sum();
-            if total > 0 {
-                text.push_str(&format!(", {}", format::size(total)));
-            }
-        }
-        self.ui
-            .add(bar, Node::label(text).level(TextLevel::Secondary));
-        self.ui.add(bar, Node::spacer());
-        self.ui
-            .add(bar, Node::label(HINT).level(TextLevel::Tertiary));
-    }
-
-    /// The message row in the status bar (docs/design.md, "FILES", file operations);
-    /// false when there is no message (the folder's counts show).
-    fn message_row(&mut self, bar: NodeId) -> bool {
-        let message = self.message.clone();
-        match message {
-            Message::Idle => return false,
-            Message::Done { text, undo } => {
-                self.ui.add(bar, Node::label(text));
-                self.ui.add(bar, Node::spacer());
-                if undo && self.can_undo() {
-                    self.text_button(bar, "Undo", Target::Undo, false);
-                }
-            }
-            Message::Busy { text, done, total } => {
-                self.ui.add(bar, Node::label(text));
-                let width = SIDEBAR;
-                let track = self.ui.add(
-                    bar,
-                    Node::row()
-                        .width(Size::Fixed(width))
-                        .height(Size::Fixed(USAGE_BAR))
-                        .radius(2.0)
-                        .fill(Paint::Overlay(Overlay::Strong)),
-                );
-                if total > 0 {
-                    let part = ((width as f64 * done as f64 / total as f64).round() as i32)
-                        .clamp(0, width);
-                    if part > 0 {
-                        self.ui.add(
-                            track,
-                            Node::row()
-                                .width(Size::Fixed(part))
-                                .height(Size::Fixed(USAGE_BAR))
-                                .radius(2.0)
-                                .fill(Paint::Accent),
-                        );
-                    }
-                }
-                self.ui.add(bar, Node::spacer());
-                if self.io.is_some() {
-                    self.text_button(bar, "Cancel", Target::Cancel, false);
-                }
-            }
-            Message::Confirm { text, .. } => {
-                self.ui.add(bar, Node::label(text).width(Size::Flex(1)));
-                self.text_button(bar, "Cancel", Target::ConfirmNo, false);
-                let yes = self.ui.add(
-                    bar,
-                    Node::button("Delete").accent().height(Size::Fixed(BUTTON)),
-                );
-                self.targets.push((yes, Target::ConfirmYes));
-            }
-            Message::Error { text } => {
-                self.ui.add(bar, Node::label(text));
-                self.ui.add(bar, Node::spacer());
-            }
-        }
-        true
-    }
-
-    /// A text button (34 high, radius 8, white 8%, padding 0 13, 13/500).
-    fn text_button(&mut self, parent: NodeId, label: &'static str, target: Target, on: bool) {
-        let id = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(if on {
-                    Overlay::Strong
-                } else {
-                    Overlay::Pressed
-                }))
-                .pressable(label),
-        );
-        self.ui
-            .add(id, Node::label(label).text_style(TextStyle::LABEL));
-        self.targets.push((id, target));
-    }
-
-    // ---- The menus -----------------------------------------------------------------
-
-    fn open_menu(&mut self, ctl: &mut Ctl) {
-        if self.menu.is_some() {
-            self.close_menu(ctl);
-            return;
-        }
-        let Some(button) = self.menu_button else {
-            return;
-        };
-        let anchor = self
-            .ui
-            .tree()
-            .get(button)
-            .map(|n| n.rect())
-            .unwrap_or_default();
-        self.open_menu_at(MenuKind::Toolbar, anchor, ctl);
-    }
-
-    fn build_menu(&self, kind: MenuKind) -> Menu {
-        let mut ui = Ui::new(
-            Node::column()
-                .padding(Insets::all(MENU_PADDING))
-                .align(Align::Stretch)
-                .named(match kind {
-                    MenuKind::Toolbar => "Folder actions",
-                    MenuKind::Items => "Item actions",
-                    MenuKind::Background => "Folder actions",
-                    MenuKind::Favourite(_) => "Favourite actions",
-                }),
-            self.theme,
-            Surface::Raised,
-        );
-        let root = ui.root();
-        let mut rows = Vec::new();
-        // None separates.
-        let mut options: Vec<Option<MenuOption>> = self
-            .menu_rows(kind)
-            .into_iter()
-            .map(|(l, a, on)| Some((l, a, None, on)))
-            .collect();
-        let sorting = kind == MenuKind::Toolbar;
-        if sorting {
-            let r = &self.remembered;
-            options.push(None);
-            for (label, by) in [
-                ("Sort by name", SortBy::Name),
-                ("Sort by modified", SortBy::Modified),
-                ("Sort by size", SortBy::Size),
-            ] {
-                options.push(Some((
-                    label,
-                    MenuAction::Sort(by),
-                    Some(r.sort == by),
-                    true,
-                )));
-            }
-            options.push(None);
-            options.push(Some((
-                "Ascending",
-                MenuAction::Ascending(true),
-                Some(r.ascending),
-                true,
-            )));
-            options.push(Some((
-                "Descending",
-                MenuAction::Ascending(false),
-                Some(!r.ascending),
-                true,
-            )));
-        }
-        for option in options {
-            let Some((label, action, checked, enabled)) = option else {
-                let around = ui.add(root, Node::column().padding(insets(4, 0, 4, 0)));
-                ui.add(
-                    around,
-                    Node::separator(1)
-                        .width(Size::Flex(1))
-                        .height(Size::Fixed(1)),
-                );
-                continue;
-            };
-            let mut node = Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(sash_ui::tree::BUTTON_HEIGHT))
-                .padding(insets(
-                    0,
-                    sash_ui::tree::BUTTON_PADDING,
-                    0,
-                    sash_ui::tree::BUTTON_PADDING,
-                ))
-                .spacing(GAP)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(label)
-                .disabled(!enabled);
-            if let Some(on) = checked {
-                node = node.checked(on);
-            }
-            let row = ui.add(root, node);
-            if sorting {
-                let mark = if checked == Some(true) {
-                    Node::icon(self.symbol(Symbol::Check)).icon_size(15)
-                } else {
-                    Node::row().width(Size::Fixed(15)).height(Size::Fixed(15))
-                };
-                ui.add(row, mark);
-            }
-            let mut text = Node::label(label).text_style(TextStyle::SMALL);
-            if !enabled {
-                text = text.level(TextLevel::Secondary);
-            }
-            ui.add(row, text);
-            rows.push((row, action));
-        }
-        Menu {
-            ui,
-            surface: 0,
-            rows,
-        }
-    }
-
-    fn close_menu(&mut self, ctl: &mut Ctl) {
-        if let Some(menu) = self.menu.take() {
-            ctl.destroy(menu.surface);
-        }
-    }
-
-    fn menu_event(&mut self, input: Input, now: Duration, ctl: &mut Ctl) {
-        let Some(menu) = &mut self.menu else {
-            return;
-        };
-        let damage = View::input(&mut menu.ui, input, now);
-        for rect in damage.rects() {
-            ctl.damage(menu.surface, *rect);
-        }
-        let mut chosen = None;
-        let mut close = false;
-        for event in menu.ui.take_events() {
-            match event {
-                UiEvent::Activated(node) => {
-                    chosen = menu.rows.iter().find(|(n, _)| *n == node).map(|(_, a)| *a);
-                    close = true;
-                }
-                UiEvent::Escape => close = true,
-                _ => {}
-            }
-        }
-        if close {
-            self.close_menu(ctl);
-        }
-        if let Some(action) = chosen {
-            self.menu_action(action, Some(ctl));
-        }
-        self.sync_clipboard(ctl);
-        self.flush(ctl);
     }
 
     /// Sorts again, keeping the selection and the cursor on the same entries.
@@ -2886,95 +1912,7 @@ impl FilesApp {
                     if target != Target::Sidebar && self.sidebar.close_over() {
                         self.rebuild();
                     }
-                    match target {
-                        Target::Sidebar => self.toggle_sidebar(),
-                        Target::Back => self.go_back(),
-                        Target::Forward => self.go_forward(),
-                        Target::Crumb(path) => self.go(Place::Folder(path)),
-                        Target::Go(place) => self.go(place),
-                        Target::Search => self.toggle_search(),
-                        Target::SearchField | Target::PathField => {}
-                        Target::PathBar => self.open_path_field(),
-                        Target::Grid | Target::List => {
-                            self.remembered.grid = target == Target::Grid;
-                            self.save_view();
-                            self.top = 0;
-                            self.reveal();
-                            self.focus_after = Some(target);
-                            self.rebuild();
-                        }
-                        Target::Details => {
-                            self.remembered.details = !self.remembered.details;
-                            self.save_view();
-                            self.focus_after = Some(Target::Details);
-                            self.rebuild();
-                        }
-                        Target::Menu => {
-                            if let Some(ctl) = ctl.as_deref_mut() {
-                                self.open_menu(ctl);
-                            }
-                        }
-                        Target::Sort(by) => {
-                            if self.remembered.sort == by {
-                                self.remembered.ascending = !self.remembered.ascending;
-                            } else {
-                                self.remembered.sort = by;
-                                self.remembered.ascending = true;
-                            }
-                            self.save_view();
-                            self.focus_after = Some(Target::Sort(by));
-                            self.resort();
-                        }
-                        Target::Open => {
-                            let index = self.selected.first().copied().or(self.cursor);
-                            if let Some(i) = index {
-                                self.open(i, ctl.as_deref_mut());
-                            }
-                        }
-                        // Items act on the press (selection, double-click) and Enter.
-                        Target::Item(_) => {}
-                        Target::RenameField => {}
-                        Target::ItemMenu => {
-                            if let (Some(ctl), Some(button)) =
-                                (ctl.as_deref_mut(), self.item_menu_button)
-                            {
-                                let anchor = self
-                                    .ui
-                                    .tree()
-                                    .get(button)
-                                    .map(|n| n.rect())
-                                    .unwrap_or_default();
-                                self.open_menu_at(MenuKind::Items, anchor, ctl);
-                            }
-                        }
-                        Target::Undo => self.undo_last(),
-                        Target::Cancel => self.cancel_job(),
-                        Target::ConfirmYes => self.confirm(),
-                        Target::ConfirmNo => self.cancel_confirm(),
-                        Target::Tab(i) => {
-                            self.switch_tab(i);
-                            self.focus_after = Some(Target::Tab(self.active_tab));
-                            self.rebuild();
-                        }
-                        Target::CloseTab(i) => {
-                            self.close_tab(i);
-                            self.focus_after = Some(Target::Tab(self.active_tab));
-                            self.rebuild();
-                        }
-                        Target::Drive(i) => self.open_drive(i),
-                        Target::Favourite(i) => {
-                            if let Some(f) = self.favs.shown.get(i) {
-                                let place = Place::Folder(f.path.clone());
-                                self.go(place);
-                            }
-                        }
-                        Target::Eject(i) => self.eject_drive(i),
-                        Target::NewTab => {
-                            self.new_tab(None);
-                            self.focus_after = Some(Target::NewTab);
-                            self.rebuild();
-                        }
-                    }
+                    self.act(target, ctl.as_deref_mut());
                 }
                 UiEvent::TextChanged(node) if Some(node) == self.rename_field => {
                     self.rename_text = self.ui.field_text(node).unwrap_or_default().to_owned();
@@ -2982,12 +1920,17 @@ impl FilesApp {
                 UiEvent::TextChanged(node) if Some(node) == self.path_field => {
                     self.path_typed_changed(node);
                 }
+                UiEvent::TextChanged(node) if self.asking() => self.ask_typed(node),
+                UiEvent::Escape | UiEvent::Scroll(_) if self.asking() => {}
                 UiEvent::TextChanged(node) if Some(node) == self.search_field => {
-                    self.search = self.ui.field_text(node).unwrap_or_default().to_owned();
-                    self.reshow();
-                    self.top = 0;
+                    let typed = self.ui.field_text(node).unwrap_or_default().to_owned();
+                    // Building the field again is no typing.
+                    if typed == self.search {
+                        continue;
+                    }
+                    self.search = typed;
                     self.focus_after = Some(Target::SearchField);
-                    self.rebuild();
+                    self.search_typed();
                 }
                 UiEvent::Scroll(dy) => self.scroll(dy),
                 UiEvent::Escape if self.renaming.is_some() => self.cancel_rename(),
@@ -2998,24 +1941,129 @@ impl FilesApp {
                 _ => {}
             }
         }
+        self.settle_rows();
+        self.follow();
+        self.follow_ask();
     }
 
-    pub fn toggle_search(&mut self) {
-        if self.path_open {
-            self.path_open = false;
-            self.path_typed.clear();
-            self.path_all = false;
+    /// Does what a control says.
+    fn act(&mut self, target: Target, ctl: Option<&mut Ctl>) {
+        match target {
+            Target::Ask(what) => self.asked(what, ctl),
+            Target::Sidebar => self.toggle_sidebar(),
+            Target::Back => self.go_back(),
+            Target::Forward => self.go_forward(),
+            Target::Crumb(path) => self.go(Place::Folder(path)),
+            Target::Go(place) => self.go(place),
+            Target::Search => self.toggle_search(),
+            Target::SearchField | Target::PathField => {}
+            Target::PathBar | Target::Here => self.open_path_field(),
+            Target::StopSearch => self.toggle_search(),
+            Target::SearchHome => self.search_home(),
+            Target::View => {
+                self.remembered.grid = !self.remembered.grid;
+                self.save_folder_view();
+                self.top = 0;
+                self.go = Go::Jump;
+                self.reveal();
+                self.focus_after = Some(target);
+                self.rebuild();
+            }
+            Target::Details => {
+                self.remembered.details = !self.remembered.details;
+                self.save_view();
+                self.focus_after = Some(Target::Details);
+                self.rebuild();
+            }
+            Target::Menu => {
+                if let Some(ctl) = ctl {
+                    self.open_menu(ctl);
+                }
+            }
+            Target::Sort(by) => {
+                if self.remembered.sort == by {
+                    self.remembered.ascending = !self.remembered.ascending;
+                } else {
+                    self.remembered.sort = by;
+                    self.remembered.ascending = true;
+                }
+                self.save_folder_view();
+                self.focus_after = Some(Target::Sort(by));
+                self.resort();
+            }
+            // Items act on the press (selection, double-click) and Enter.
+            Target::Item(_) => {}
+            Target::RenameField => {}
+            Target::NewFolder => self.new_folder(),
+            Target::EmptyTrash => self.empty_trash(),
+            Target::Dismiss => {
+                self.told();
+                self.rebuild();
+            }
+            Target::Undo => self.undo_last(),
+            Target::Cancel => self.cancel_job(),
+            Target::ConfirmYes => self.confirm(),
+            Target::ConfirmNo => self.cancel_confirm(),
+            Target::Tab(i) => {
+                self.switch_tab(i);
+                self.focus_after = Some(Target::Tab(self.active_tab));
+                self.rebuild();
+            }
+            Target::CloseTab(i) => {
+                self.close_tab(i);
+                self.focus_after = Some(Target::Tab(self.active_tab));
+                self.rebuild();
+            }
+            Target::Drive(i) => self.open_drive(i),
+            Target::Favourite(i) => {
+                if let Some(f) = self.favs.shown.get(i) {
+                    let place = Place::Folder(f.path.clone());
+                    self.go(place);
+                }
+            }
+            Target::Eject(i) => self.eject_drive(i),
+            Target::NewTab => {
+                self.new_tab(None);
+                self.focus_after = Some(Target::NewTab);
+                self.rebuild();
+            }
         }
-        self.search_open = !self.search_open;
-        if self.search_open {
-            self.focus_after = Some(Target::SearchField);
-        } else {
-            self.search.clear();
-            self.reshow();
-            self.focus_after = Some(Target::Search);
+    }
+
+    /// After the widgets moved the keyboard or the pointer: the drive under either
+    /// shows its Eject, and an item given the keyboard is scrolled into sight.
+    fn follow(&mut self) {
+        let focused = self.ui.focused().and_then(|f| self.target(f));
+        let item = match focused {
+            Some(Target::Item(i)) => Some(i),
+            _ => None,
+        };
+        // Once for each item the keyboard comes to: scrolling away from it is free.
+        let came = item != std::mem::replace(&mut self.followed, item);
+        if let Some(i) = item.filter(|_| came)
+            && let Some(node) = self.ui.focused()
+            && let (Some(files), Some(n)) = (self.content_node, self.ui.tree().get(node))
+            && let Some(files) = self.ui.tree().get(files)
+            && n.rect().y + n.rect().h > files.rect().y + files.rect().h - view::ROOM
+        {
+            let before = self.top;
+            let cursor = self.cursor.replace(i);
+            self.reveal();
+            if cursor.is_some() {
+                self.cursor = cursor;
+            }
+            if self.top != before {
+                self.go = Go::Glide;
+                self.focus_after = Some(Target::Item(i));
+                self.rebuild();
+            }
         }
-        self.top = 0;
-        self.rebuild();
+        self.follow_tab();
+        let hot = self.hot_drive(focused.as_ref());
+        if hot != self.drive_hot {
+            self.drive_hot = hot;
+            self.rebuild();
+        }
     }
 
     fn focused_item(&self) -> Option<usize> {
@@ -3032,6 +2080,29 @@ impl FilesApp {
         let in_rename = focused.is_some() && focused == self.rename_field;
         let in_path = focused.is_some() && focused == self.path_field;
         let in_search = focused.is_some() && focused == self.search_field;
+        self.now = now;
+        match input {
+            Input::Pointer(
+                Pointer::Motion { x, y } | Pointer::Press { x, y } | Pointer::Release { x, y },
+            ) => self.pointer = Some((*x, *y)),
+            Input::Pointer(Pointer::Leave) => self.pointer = None,
+            _ => {}
+        }
+        self.used |= matches!(
+            input,
+            Input::Key(_)
+                | Input::Shortcut(_)
+                | Input::Text(_)
+                | Input::Pointer(
+                    Pointer::Press { .. } | Pointer::Menu { .. } | Pointer::Middle { .. }
+                )
+        );
+        if self.asking() {
+            return self.ask_input(input);
+        }
+        if in_rename && matches!(input, Input::Key(_)) {
+            self.rename_fresh = false;
+        }
         // The sidebar shown over the folder closes first: on Escape, or a press on the
         // window beside it (which reaches nothing: the folder is inert meanwhile).
         if self.sidebar.mode() == SidebarMode::Over {
@@ -3105,14 +2176,30 @@ impl FilesApp {
                 self.toggle_sidebar();
                 return false;
             }
+            Input::Shortcut('h') => {
+                self.toggle_hidden();
+                return false;
+            }
             Input::Shortcut('l') => {
                 self.ring = true;
                 self.open_path_field();
                 return false;
             }
             Input::Shortcut('t') => {
-                self.new_tab(None);
+                if self.modifiers.shift {
+                    self.reopen_tab();
+                } else {
+                    self.new_tab(None);
+                }
                 return false;
+            }
+            // Alt+1 to 8, and Alt+9 the last one.
+            Input::Text(t) if self.modifiers.alt => {
+                if let Ok(n @ 1..=9) = t.parse::<usize>() {
+                    let last = self.tabs.len() - 1;
+                    self.switch_tab(if n == 9 { last } else { n - 1 });
+                    return false;
+                }
             }
             Input::Shortcut('w') => {
                 self.close_tab(self.active_tab);
@@ -3123,8 +2210,46 @@ impl FilesApp {
                 return false;
             }
             Input::Key(Key::PageDown | Key::PageUp) if self.modifiers.ctrl => {
-                self.step_tab(matches!(input, Input::Key(Key::PageDown)));
+                let on = matches!(input, Input::Key(Key::PageDown));
+                if self.modifiers.shift {
+                    self.shift_tab(on);
+                } else {
+                    self.step_tab(on);
+                }
                 return false;
+            }
+            Input::Pointer(Pointer::Middle { x, y }) => {
+                match self.target_at(*x, *y) {
+                    Some(Target::Tab(i) | Target::CloseTab(i)) => self.close_tab(i),
+                    Some(Target::Item(i)) => {
+                        if let Some(it) = self.item(i)
+                            && it.entry.kind == Kind::Folder
+                            && !self.in_trash()
+                        {
+                            self.open_behind(Place::Folder(it.path.clone()));
+                        }
+                    }
+                    Some(Target::Go(place)) => self.open_behind(place),
+                    Some(t) => {
+                        if let Some(folder) = self.target_folder(&t) {
+                            self.open_behind(Place::Folder(folder));
+                        }
+                    }
+                    None => {}
+                }
+                return false;
+            }
+            Input::Pointer(Pointer::Scroll { dy: by } | Pointer::ScrollSideways { dx: by })
+                if self.scroll_tabs(*by) =>
+            {
+                return false;
+            }
+            Input::Key(Key::Left | Key::Right) if !self.modifiers.alt => {
+                if let Some(Target::Tab(i)) = focused.and_then(|f| self.target(f)) {
+                    self.ring = true;
+                    self.tab_beside(i, matches!(input, Input::Key(Key::Right)));
+                    return false;
+                }
             }
             _ => {}
         }
@@ -3152,6 +2277,10 @@ impl FilesApp {
                 }
                 Input::Key(Key::F2) => {
                     self.start_rename();
+                    return false;
+                }
+                Input::Key(Key::Enter) if self.modifiers.alt => {
+                    self.open_properties(None, ctl);
                     return false;
                 }
                 Input::Key(Key::Delete) => {
@@ -3196,7 +2325,7 @@ impl FilesApp {
             return false;
         }
         if let Input::Key(Key::Escape) = input
-            && self.fav_cancel()
+            && (self.fav_cancel() || self.tab_cancel())
         {
             return false;
         }
@@ -3210,11 +2339,15 @@ impl FilesApp {
                 false
             }
             Input::Shortcut('f') => {
+                self.sidebar.close_over();
                 if !self.search_open {
                     self.toggle_search();
                 } else {
                     self.focus_after = Some(Target::SearchField);
                     self.rebuild();
+                    if let Some(field) = self.search_field {
+                        self.ui.select_all_field(field);
+                    }
                 }
                 false
             }
@@ -3243,6 +2376,15 @@ impl FilesApp {
                 match key {
                     Key::Enter => {
                         if let Some(i) = self.cursor.or(self.focused_item()) {
+                            // With Ctrl a folder opens behind, in a tab of its own.
+                            if self.modifiers.ctrl
+                                && !self.in_trash()
+                                && let Some(it) = self.item(i)
+                                && it.entry.kind == Kind::Folder
+                            {
+                                self.open_behind(Place::Folder(it.path.clone()));
+                                return false;
+                            }
                             self.open(i, ctl);
                         }
                         false
@@ -3270,7 +2412,10 @@ impl FilesApp {
                 }
             }
             Input::Pointer(Pointer::Press { x, y }) => {
-                let hit = self.ui.hit(*x, *y).and_then(|n| self.target(n));
+                let hit = self.target_at(*x, *y);
+                if hit.is_none() && self.on_pill(*x, *y) {
+                    return false;
+                }
                 let item = match hit {
                     Some(Target::Item(i)) => Some(i),
                     _ => None,
@@ -3283,12 +2428,23 @@ impl FilesApp {
                     self.press_item(i, now, ctl);
                     // The widgets still see the press (focus moves to the item).
                 }
+                if hit.is_none() {
+                    self.band_press(*x, *y);
+                }
+                self.tab_press(
+                    *x,
+                    *y,
+                    match hit {
+                        Some(Target::Tab(i)) => Some(i),
+                        _ => None,
+                    },
+                );
                 self.note_press(*x, *y, item);
                 self.fav_press(*x, *y, favourite);
                 true
             }
             Input::Pointer(Pointer::Motion { x, y }) => {
-                if self.fav_motion(*x, *y) {
+                if self.tab_motion(*x, *y) || self.fav_motion(*x, *y) || self.band_motion(*x, *y) {
                     return false;
                 }
                 if let (Some(ctl), Some(surface)) = (ctl, self.surface) {
@@ -3298,15 +2454,36 @@ impl FilesApp {
             }
             Input::Pointer(Pointer::Release { .. }) => {
                 self.note_release();
+                // A tab moved: the release is no click on it.
+                if self.tab_release(ctl) {
+                    return false;
+                }
+                if self.band_end() {
+                    return true;
+                }
                 // A favourite moved: the release is not a click on what is under it.
                 !self.fav_release()
             }
             Input::Pointer(Pointer::Leave) => {
                 self.note_release();
+                self.band_end();
                 self.fav_cancel();
+                self.tab_cancel();
                 true
             }
             _ => true,
+        }
+    }
+
+    /// The menu of a tab or of what is in the sidebar.
+    fn menu_of(&self, target: &Target) -> Option<MenuKind> {
+        match target {
+            Target::Tab(i) | Target::CloseTab(i) => Some(MenuKind::Tab(*i)),
+            Target::Favourite(i) => Some(MenuKind::Favourite(*i)),
+            Target::Drive(i) | Target::Eject(i) => Some(MenuKind::Drive(Some(*i))),
+            Target::Go(Place::Folder(d)) if Some(d) == self.home.as_ref() => Some(MenuKind::Home),
+            Target::Go(Place::Folder(d)) if d == Path::new("/") => Some(MenuKind::Drive(None)),
+            _ => None,
         }
     }
 
@@ -3314,18 +2491,25 @@ impl FilesApp {
     /// was not), else the folder background's.
     fn context_menu(&mut self, at: Option<(f64, f64)>, ctl: &mut Ctl) {
         let item = match at {
-            Some((x, y)) => match self.ui.hit(x, y).and_then(|n| self.target(n)) {
+            Some((x, y)) => match self.target_at(x, y) {
                 Some(Target::Item(i)) => Some(i),
-                Some(Target::Favourite(i)) => {
-                    self.favourite_menu(i, ctl);
+                Some(target) => {
+                    if let Some(kind) = self.menu_of(&target) {
+                        let at = Rect::new(x as i32, y as i32, 1, 1);
+                        self.open_menu_at(kind, at, ctl);
+                    }
                     return;
                 }
-                Some(_) => return,
+                None if self.on_pill(x, y) => return,
                 None => None,
             },
             None => {
-                if let Some(i) = self.focused_favourite() {
-                    self.favourite_menu(i, ctl);
+                self.ring = true;
+                if let Some(f) = self.ui.focused()
+                    && let Some(kind) = self.target(f).and_then(|t| self.menu_of(&t))
+                {
+                    let at = self.ui.tree().get(f).map(|n| n.rect());
+                    self.open_menu_at(kind, at.unwrap_or_default(), ctl);
                     return;
                 }
                 self.focused_item().or(self.cursor)
@@ -3366,11 +2550,47 @@ impl FilesApp {
     }
 
     fn flush(&mut self, ctl: &mut Ctl) {
+        // The last tab closed: its window with it.
+        if std::mem::take(&mut self.close_asked) {
+            self.close_window(ctl);
+            return;
+        }
+        self.guard_password(ctl);
+        self.notice_work();
+        if self.closing && self.work.is_empty() {
+            if let Some(board) = &mut self.board {
+                board.finish();
+            }
+            ctl.quit();
+        }
+        if let Some(work) = self.work.front_mut()
+            && !std::mem::replace(&mut work.armed, true)
+        {
+            ctl.timer(WORK_TIMER, WORK_AFTER);
+        }
         if let Some(surface) = self.surface {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
+        self.damage_props(ctl);
+    }
+
+    /// The window closes; work goes on without it (docs/design.md, "FILES"), and Files
+    /// ends with it.
+    fn close_window(&mut self, ctl: &mut Ctl) {
+        if self.work.is_empty() {
+            ctl.quit();
+            return;
+        }
+        self.close_menu(ctl);
+        self.close_all_props(ctl);
+        if let Some(surface) = self.surface.take() {
+            ctl.destroy(surface);
+        }
+        self.closing = true;
+        self.flush(ctl);
     }
 
     /// The disk's replies (from the worker threads).
@@ -3390,6 +2610,7 @@ impl FilesApp {
                 self.thumbnail(t);
             }
             self.rebuild();
+            self.refresh_props(false);
         }
     }
 
@@ -3443,7 +2664,7 @@ impl FilesApp {
             .find_map(|l| match *l {
                 Line::Cells { start, .. } => Some(start),
                 Line::Row(i) => Some(i),
-                Line::Heading { .. } => None,
+                Line::Gap => None,
             })
             .unwrap_or(0)
     }
@@ -3466,29 +2687,40 @@ impl FilesApp {
     }
 }
 
+impl FilesApp {
+    fn is_menu(&mut self, surface: SurfaceId) -> bool {
+        self.menu
+            .as_mut()
+            .is_some_and(|m| m.panel(surface).is_some())
+    }
+
+    /// The widgets on `surface`: the window's, a menu's or a Properties window's.
+    fn ui_of(&mut self, surface: SurfaceId) -> &mut Ui {
+        if let Some(i) = self.props_at(surface) {
+            return self.props[i].ui(surface);
+        }
+        match self.menu.as_mut().and_then(|m| m.panel(surface)) {
+            Some(panel) => &mut panel.ui,
+            None => &mut self.ui,
+        }
+    }
+}
+
 impl App for FilesApp {
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
-        if let Some(menu) = &mut self.menu
-            && menu.surface == surface
-        {
-            menu.ui.draw(canvas);
-            return;
-        }
-        self.ui.draw(canvas);
+        self.ui_of(surface).draw(canvas);
     }
 
     fn text_cursor(&self, surface: SurfaceId) -> Option<sash_ui::app::TextCursor> {
-        let menu = self.menu.as_ref().is_some_and(|m| m.surface == surface);
-        self.ui.text_cursor().filter(|_| !menu)
+        let own = Some(surface) == self.surface;
+        self.ui.text_cursor().filter(|_| own)
     }
 
     fn event(&mut self, event: Event, ctl: &mut Ctl) {
         match event {
             Event::Configured { surface, size } => {
-                if let Some(menu) = &mut self.menu
-                    && menu.surface == surface
-                {
-                    View::configure(&mut menu.ui, size);
+                if self.props_at(surface).is_some() || self.is_menu(surface) {
+                    View::configure(self.ui_of(surface), size);
                     return;
                 }
                 let logical = (
@@ -3502,12 +2734,21 @@ impl App for FilesApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { surface } => {
-                if self.menu.as_ref().is_some_and(|m| m.surface == surface) {
-                    self.menu = None;
-                } else if Some(surface) == self.surface {
-                    ctl.quit();
+                if Some(surface) == self.surface {
+                    self.close_window(ctl);
+                } else if let Some(i) = self.props_at(surface) {
+                    if !self.props[i].menu_closed(surface) {
+                        self.close_props(i, ctl);
+                    }
+                } else if self.menu_closed(surface) {
+                    self.flush(ctl);
                 }
             }
             Event::Input {
@@ -3515,8 +2756,12 @@ impl App for FilesApp {
                 input,
                 now,
             } => {
-                if self.menu.as_ref().is_some_and(|m| m.surface == surface) {
-                    self.menu_event(input, now, ctl);
+                if let Some(i) = self.props_at(surface) {
+                    self.props_input(i, surface, input, now, ctl);
+                    return;
+                }
+                if self.is_menu(surface) {
+                    self.menu_event(surface, input, now, ctl);
                     return;
                 }
                 if self.input(&input, now, Some(ctl)) {
@@ -3536,6 +2781,9 @@ impl App for FilesApp {
                 self.flush(ctl);
             }
             Event::KeyboardFocus { surface, focused } => {
+                if Some(surface) == self.surface || self.props_at(surface).is_some() {
+                    self.front = focused;
+                }
                 // Back in the window: the favourites again (another app may have
                 // changed them while the folder could not be watched).
                 if focused && Some(surface) == self.surface {
@@ -3549,6 +2797,7 @@ impl App for FilesApp {
                         Place::Folder(dir) => Request::Folder {
                             generation: self.generation,
                             dir: dir.clone(),
+                            hidden: self.remembered.hidden,
                         },
                         Place::Recent => Request::Recent {
                             generation: self.generation,
@@ -3566,7 +2815,11 @@ impl App for FilesApp {
             // The shell opened a folder in Files (sash_files_v1); sash-wm brings the
             // window forward.
             Event::Files(sash_ui::app::FolderToOpen(path)) => {
-                self.show(&path);
+                // Its window was closed and only work goes on: a window again.
+                if std::mem::take(&mut self.closing) {
+                    self.open_window(ctl);
+                }
+                self.open_from_outside(&path);
                 if let Some(surface) = self.surface {
                     ctl.damage_all(surface);
                 }
@@ -3576,6 +2829,7 @@ impl App for FilesApp {
                 self.pasted(data);
                 self.flush(ctl);
             }
+            Event::DragOver { .. } | Event::Dropped { .. } if self.asking() => {}
             Event::DragOver { surface, x, y } if Some(surface) == self.surface => {
                 self.drag_over(x, y, Some(ctl));
                 self.flush(ctl);
@@ -3598,10 +2852,25 @@ impl App for FilesApp {
                 self.drag_ended();
                 self.flush(ctl);
             }
+            Event::Timer {
+                tag: WORK_TIMER, ..
+            } => {
+                self.work_due();
+                self.flush(ctl);
+            }
+            Event::Timer {
+                tag: tabs::TAB_TIMER,
+                ..
+            } => {
+                self.tab_due();
+                self.flush(ctl);
+            }
             Event::Woken { .. } => {
                 self.drain_io();
                 self.drain_drives();
                 self.drain_favourites();
+                self.drain_counts();
+                self.drain_chosen();
                 self.flush(ctl);
             }
             Event::Setting { key, value } => {
@@ -3612,6 +2881,7 @@ impl App for FilesApp {
                 self.leave_recent_if_off();
                 self.apply_theme();
                 self.rebuild();
+                self.refresh_props(false);
                 if glass != self.glass {
                     self.apply_blur(ctl);
                 }
@@ -3625,23 +2895,24 @@ impl App for FilesApp {
     }
 
     fn animating(&self, surface: SurfaceId) -> bool {
+        if let Some(i) = self.props_at(surface) {
+            return self.props[i].animating(surface);
+        }
         match &self.menu {
-            Some(menu) if menu.surface == surface => menu.ui.animating(),
+            Some(menu) if Some(surface) != self.surface => menu.animating(surface),
             _ => self.ui.animating(),
         }
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
-        if let Some(menu) = &mut self.menu
-            && menu.surface == surface
-        {
-            for rect in View::frame(&mut menu.ui, now).rects() {
+        for rect in View::frame(self.ui_of(surface), now).rects() {
+            ctl.damage(surface, *rect);
+        }
+        if Some(surface) == self.surface {
+            self.settle_rows();
+            for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
-            return;
-        }
-        for rect in View::frame(&mut self.ui, now).rects() {
-            ctl.damage(surface, *rect);
         }
     }
 }

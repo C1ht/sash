@@ -86,6 +86,12 @@ fn calendar_reads_the_settings_and_blurs_and_nothing_more() {
     reads_the_settings_and_blurs_and_nothing_more(Role::Calendar, "Calendar");
 }
 
+/// The Terminal's role (owner, 2026-12-26): the same small role as Files.
+#[test]
+fn the_terminal_reads_the_settings_and_blurs_and_nothing_more() {
+    reads_the_settings_and_blurs_and_nothing_more(Role::Terminal, "the Terminal");
+}
+
 /// A role that sees the settings and blur and nothing else privileged, and may read
 /// every setting and change none.
 fn reads_the_settings_and_blurs_and_nothing_more(role: Role, app: &'static str) {

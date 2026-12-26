@@ -12,6 +12,8 @@
 # Usage: [PROBE_THEME=Sash PROBE_SCHEME=2] [PROBE_CASES=file] tools/gtk-theme/run-probe.sh OUT_DIR [THEME_ROOT]
 #   PROBE_THEME, PROBE_SCHEME: what the stand-in portal answers (default Sash-dark, 1 =
 #   dark); PROBE_CASES: a file of run_case lines run instead of the built-in cases.
+#   PROBE_ICON_THEME: the icon-theme it answers (default: none, NotFound).
+#   tools/gtk-theme/icon-cases.sh is such a file, for Sash's icon theme.
 #   THEME_ROOT: a folder holding themes/<name>/gtk-{3,4}.0 (default: data/gtk).
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -37,6 +39,7 @@ home="$out/home"
 rm -rf "$home"
 mkdir -p "$home/config" "$home/data/themes" "$home/cache" "$home/state"
 cp -r "$themes"/. "$home/data/" 2> /dev/null || true
+cp -r "$root/data/icons" "$home/data/icons"
 
 # A private bus: no service directories, so nothing is activated on it.
 cat > "$out/bus.conf" << EOF
@@ -81,7 +84,7 @@ common_env=(
 # The stand-in portal, fed through a fifo.
 rm -f "$out/portal.in"
 mkfifo "$out/portal.in"
-"${common_env[@]}" python3 -I "$here/stand-in-portal.py" "${PROBE_THEME:-Sash-dark}" "${PROBE_SCHEME:-1}" \
+"${common_env[@]}" python3 -I "$here/stand-in-portal.py" "${PROBE_THEME:-Sash-dark}" "${PROBE_SCHEME:-1}" "${PROBE_ICON_THEME:-}" \
     < "$out/portal.in" > "$out/portal.log" 2>&1 &
 pids+=("$!")
 exec 7> "$out/portal.in"
@@ -119,7 +122,7 @@ if [ -n "${PROBE_CASES:-}" ]; then
     source "$PROBE_CASES"
 else
     run_case gtk3-plain 3 2
-    printf '[Settings]\ngtk-theme-name=Sash\ngtk-decoration-layout=close,maximize:\n' \
+    printf '[Settings]\ngtk-theme-name=Sash\ngtk-decoration-layout=close,maximize,minimize:\n' \
         > "$out/settings.ini"
     mkdir -p "$home/config/gtk-3.0"
     cp "$out/settings.ini" "$home/config/gtk-3.0/settings.ini"
@@ -135,7 +138,7 @@ else
       echo "set org.gnome.desktop.wm.preferences button-layout :minimize,close" >&7 ) &
     run_case gtk3-live 3 4 GTK_USE_PORTAL=1
     ( sleep 2; echo "set org.gnome.desktop.interface gtk-theme Sash-dark" >&7
-      echo "set org.gnome.desktop.wm.preferences button-layout close,maximize:" >&7 ) &
+      echo "set org.gnome.desktop.wm.preferences button-layout close,maximize,minimize:" >&7 ) &
     run_case gtk4-live 4 4 GDK_DEBUG=portals
 fi
 

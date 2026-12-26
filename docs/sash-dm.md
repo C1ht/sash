@@ -184,8 +184,10 @@ stay open until the desktop's first picture shows. Every other rule stays.
 1. The login was accepted and a session named. It overlaps only if the session's root-owned
    file says exactly `/usr/bin/sash-wm --backend drm` and that program is root's alone to
    write. Neither the login screen nor the user has a say in it.
-2. sash-greeter ends, and sash-wm closes its copies of the socket. sash-dm does not take
-   that as proof: it asks the kernel what is in the login screen's session, kills all but
+2. sash-greeter ends, and sash-wm shuts the login screen's side of the socket for sending.
+   The kernel then refuses anything more from there, whoever has a copy, and sash-dm sees the
+   end of it. sash-wm keeps one copy to listen, if its picture is still to fade (5). sash-dm does not take
+   the end as proof: it asks the kernel what is in the login screen's session, kills all but
    its worker and that worker's one child (sash-wm), and whatever else runs as the user
    `sash-dm`, and looks again until only those are left (at most 1 s). From here on it reads nothing more from the login screen.
 3. sash-dm takes a terminal for the session ("Which terminal") and makes it black. It keeps
@@ -195,7 +197,10 @@ stay open until the desktop's first picture shows. Every other rule stays.
    may write two bytes: `R`, it is ready to be shown, and `S`, its first picture shows.
    Anything else, a byte too early or too many, or the end of the pipe: sash-dm stops
    listening and goes by the clock.
-5. At `R`, or 3 s after the program started, sash-dm brings the second terminal to the
+5. At `R`, or 3 s after the program started: if the login screen still listens, sash-dm
+   writes it one byte, `F`, always the same: fade now ("The slide"). It waits until that side
+   hangs up, at most 233 ms (PROPOSAL), and never past the 3 s: a desktop that says nothing
+   gets its `F` 233 ms before them. Then sash-dm brings the second terminal to the
    front, once. For a moment the display is then nobody's, and any program that may open the
    graphics card could take it. So sash-dm first looks again that sash-wm is all that runs
    as `sash-dm`. If it is not, the login screen is ended first, and the switch waits for
@@ -215,6 +220,7 @@ stay open until the desktop's first picture shows. Every other rule stays.
 | logind made a session on the second terminal, but something after that failed | The login screen again; it says that the session did not start. logind makes no second session for the same process, so there is no other try. |
 | The PAM session does not open on the second terminal | Nothing of the user's ran. The login screen ends and the session is opened the plain way, with the same login; nobody types a password again. |
 | PAM needs more than 7 s | The login screen ends and the second terminal comes to the front, black, until the desktop draws. |
+| The login screen does not fade, or never says that it did | The switch comes 233 ms later than it could, within the 3 s. |
 | The login screen crashes, or starts anything | It ends; the desktop comes to the front at once. |
 | The desktop says nothing, or nonsense | The two deadlines. One that cannot use the graphics card behind the login screen says `R` only once it is in front, and so waits for the first deadline. |
 | The desktop is slower than 3 s in front | The login screen ends first and its picture goes with it: black until the desktop draws. That costs the clean transition and nothing else, also when it happens just as the desktop takes the display: it then starts from a display that is off. |
@@ -230,25 +236,29 @@ during a session on terminal 7 would make logind start a text login on terminal 
 systemd starts only by stopping sash-dm, and the session with it.
 
 PROPOSAL, all of them (sash-dm/src/daemon.rs, `Limits::REAL`): opening
-7 s, ready 3 s, shown 3 s (together the 13 s after which the login screen's sash-wm goes by
-itself), 1 s to end, a look every 10 ms while it lasts.
+7 s, ready 3 s (the login screen's fade, 233 ms, is part of it), shown 3 s (together the 13 s
+after which the login screen's sash-wm goes by itself), 1 s to end, a look every 10 ms while it lasts.
 
 ### The slide
 
 After the password the login screen's picture rises off the top over the desktop, as the lock
-screen does when it is unlocked (owner, 2026-12-25). sash-dm has no part in it and still
-passes nothing on. Both sides draw the same picture:
+screen does when it is unlocked (owner, 2026-12-25). sash-dm only says when to fade and
+still passes nothing on. Both sides draw the same picture:
 
-1. Accepted, the login screen fades everything but the lock screen's clock and picture out
-   (144 ms, at most 377 ms PROPOSAL), then ends. That picture stays on the display.
+1. Accepted, the login screen stays as it is, "Checking…", its field empty since the
+   password was sent and taking nothing any more. Below it,
+   unseen, sash-greeter draws the lock screen's clock and picture alone, then ends (at most
+   377 ms, PROPOSAL). At sash-dm's `F`, right before the switch, sash-wm fades from the one to
+   the other (144 ms) and hangs up. Until 2026-12-25 sash-greeter faded before the desktop was
+   even started, and the bare clock stood for all that time.
 2. The desktop's sash-wm tells the user's own shell that this is such a login. The shell draws
    the clock and picture itself, from the files the user's shell shares for the login screen
    (`/var/lib/sash/greeter/<uid>/`), with the same code. The first frame has it on top.
 3. `S` goes out at that frame, as before, and the login screen's sash-wm ends as before. The
    picture then rises, once every display shows it and the desktop under it is drawn.
 
-It is a picture and no lock: the keyboard and the mouse belong to the desktop from the first
-frame. It is gone at the latest 987 ms (PROPOSAL) after it showed; a real lock ends it at
+It is a picture and no lock: the keyboard and the mouse belong to the desktop, which opens
+them once it has risen (at the latest 500 ms after the display is taken). It is gone at the latest 987 ms (PROPOSAL) after it showed; a real lock ends it at
 once. If anything about it fails, the desktop just shows. There is none with Animations off,
 the plain way, or for another desktop. How it is built: docs/plan.md, "The login screen
 rises off the desktop".
@@ -310,7 +320,7 @@ can still be seen:
 | | Confusing sash-dm | Strict decoding (property tests), caps, one state machine; anything odd ends it. |
 | | Living on into the user's session | Everything in its login session is killed, the session is closed, everything else of its user is killed and its terminal is hung up, before the user's starts. With the overlap: everything but its sash-wm before the user's program starts, and that at most 10 s after (3 + 3, 1 to be killed, and 3 if the switch had to wait for it). |
 | | Using the overlap: seeing what is typed into the desktop | Input goes to the terminal in front only: logind takes the devices away from the other session before the switch. If its terminal comes to the front again it is ended at once. The user's session and it have nothing in common: sash-dm passes nothing between them. |
-| | Holding the desktop up, or choosing how it starts | It decides nothing: not whether there is an overlap, not the terminal, not when it is over. Every step has a deadline of sash-dm's own. It could show a false picture while the desktop starts, and read what is typed at it then: 7 + 3 s at most, on the terminal where the password was just typed anyway. |
+| | Holding the desktop up, or choosing how it starts | It decides nothing: not whether there is an overlap, not the terminal, not when it is over. It can put the switch off by the 233 ms of its fade. Every step has a deadline of sash-dm's own. It could show a false picture while the desktop starts, and read what is typed at it then: 7 + 3 s at most, on the terminal where the password was just typed anyway. |
 | | Keeping its terminal, to read the next password or to block switching | Its processes are killed and the terminal is hung up before anyone else uses it. |
 | | Taking the display at the switch | Nothing of its user but its sash-wm runs then, and that one does not ask for it (a taken-over one could; it is killed at the deadline). |
 | | Coming back later, also after a restart | Any user may ask logind to keep its services running with nobody logged in (lingering), and could leave such services in its home. Before each login screen sash-dm takes the lingering away, stops that user's `systemd --user`, kills what still runs as that user and no other, empties its runtime folder, and empties its home but for the last choices. The home is root's, so nothing new can be left there. |
@@ -337,12 +347,19 @@ inherited by everything sash-dm starts, so users could no longer use sudo, for e
 | data/sysusers.d/sash-dm.conf | /usr/lib/sysusers.d/sash-dm.conf: the user `sash-dm` |
 | data/tmpfiles.d/sash-dm.conf | /usr/lib/tmpfiles.d/sash-dm.conf: /var/lib/sash/greeter (1777) and /var/lib/sash/dm (its home: root's, but for the folder with the last choices) |
 | data/pam.d/sash-dm | /usr/lib/pam.d/sash-dm: `login`'s rules, four times `include login` |
+| data/systemd/sash-slice.conf | /usr/lib/systemd/system/user.slice.d/50-sash.conf and user-.slice.d/50-sash.conf: "Keep the desktop smooth", a little memory kept for login sessions |
+| data/systemd/sash-session.conf | /usr/lib/systemd/system/session-.scope.d/50-sash.conf: the same, for each session |
 | data/pam.d/sash-dm-greeter | /usr/lib/pam.d/sash-dm-greeter |
 
 Nothing is written to /etc. Linux-PAM as Arch (1.7.4) and Debian 13 (1.7.0) build it reads
 /usr/lib/pam.d after /etc/pam.d, and both ship /etc/pam.d/login, so one file does for both.
 To change the rules, copy the file to /etc/pam.d/sash-dm and edit that. Debian 13 needs
 `libpam-systemd`, which its desktop installs have.
+
+The two "Keep the desktop smooth" files limit and close nothing, and work with any display
+manager. After the next login, `systemctl show session-N.scope -p DropInPaths,MemoryMin`
+(N from `loginctl`) shows whether they took hold. To undo: remove them and run
+`sudo systemctl daemon-reload`.
 
 The keyboard layout, until the chosen user's own is used: /etc/vconsole.conf (`XKBLAYOUT`,
 or `KEYMAP` when a keyboard layout has the very same name, such as `dk`), or

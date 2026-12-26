@@ -1041,10 +1041,11 @@ fn staying(session: &str, look: &str) -> (Greeter, Ctl, SurfaceId) {
     (g, ctl, surface)
 }
 
-/// When it stays and Sash comes, all but the clock fades out, then it ends: at the end
-/// the picture is what another display shows, pixel for pixel.
+/// When it stays and Sash comes, the screen stays as it was while the password was checked,
+/// taking nothing any more, and what it fades to is drawn below it: what another display
+/// shows, pixel for pixel. Then it ends.
 #[test]
-fn it_fades_to_the_clock_before_the_desktop() {
+fn it_stays_as_it_is_and_draws_what_it_fades_to() {
     const SIZE: (u32, u32) = (640, 480);
     let paint = |f: &mut dyn FnMut(&mut Canvas)| {
         let mut pixels = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
@@ -1053,29 +1054,42 @@ fn it_fades_to_the_clock_before_the_desktop() {
         pixels
     };
     let (mut g, mut ctl, surface) = staying("sash.desktop", "");
-    let before = paint(&mut |c| g.draw(surface, c));
+    (g.phase, g.message) = (Phase::Waiting, None);
+    g.wake_screen(&mut ctl);
+    g.refresh(&mut ctl);
+    g.frame(surface, ctl.now() + Duration::from_secs(2), &mut ctl);
+    let empty = paint(&mut |c| g.draw(surface, c));
+    // The start is asked for: "Checking…".
+    g.pending.push_back(Purpose::Start);
+    g.refresh(&mut ctl);
+    let checking = paint(&mut |c| g.draw(surface, c));
+    let focused = |g: &Greeter| g.screen.as_ref().unwrap().ui.focused();
+    assert_eq!(focused(&g), None, "no ring around a neighbour");
+    assert!(empty != checking);
+    g.pending.clear();
     g.finish(&mut ctl);
-    assert!(g.started().load(Ordering::SeqCst) && g.last.is_some());
-    assert!(g.animating(surface));
-    let start = ctl.now();
-    // It starts as it was (the clock runs: a few milliseconds may have passed).
-    g.last.as_mut().unwrap().frame(Duration::ZERO);
-    assert!(paint(&mut |c| g.draw(surface, c)) == before);
+    assert!(g.started().load(Ordering::SeqCst));
+    let last = g.last.expect("the end").surface;
+    assert!(last != surface && g.animating(last));
+    // Not even a new minute changes it, and nothing typed.
+    g.refresh(&mut ctl);
+    g.turn_clocks(&mut ctl);
     give(&mut g, &mut ctl, Input::Text("late".into()));
     assert_eq!(field_text(&g), "", "nothing is typed any more");
-    let later = |n| start + Duration::from_millis(n);
-    g.frame(surface, later(72), &mut ctl);
-    let half = paint(&mut |c| g.draw(surface, c));
-    g.frame(surface, later(400), &mut ctl);
-    let end = paint(&mut |c| g.draw(surface, c));
-    assert!(before != half && half != end);
+    assert!(paint(&mut |c| g.draw(surface, c)) == checking);
+    g.event(
+        Event::Configured {
+            surface: last,
+            size: SIZE,
+        },
+        &mut ctl,
+    );
+    let end = paint(&mut |c| g.draw(last, c));
     let mut clock = LockScreen::clock_view(g.loader.clone(), g.clock_shown(), g.look.preset.look());
     clock.configure(SIZE);
     let paper = g.paper.as_ref().unwrap();
     let other = paint(&mut |c| clock.draw(c, paper.wallpaper(&g.look)));
-    assert!(end == other, "the end is the clock view");
-    // Shown: the next frame ends it (`frame` asks for nothing more).
-    assert!(g.last.as_mut().unwrap().frame(later(410)).is_none());
+    assert!(end == other && end != checking, "the clock view");
 }
 
 /// Another desktop, or animations off: it ends at once with its picture as it is.

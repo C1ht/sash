@@ -32,6 +32,14 @@ install)
     for service in sash-dm sash-dm-greeter; do
         install -m 0644 -D "$data/pam.d/$service" "/usr/lib/pam.d/$service"
     done
+    # Not on the disc of an older commit.
+    if [ -f "$data/systemd/sash-slice.conf" ]; then
+        units=/usr/lib/systemd/system
+        for slice in user.slice.d user-.slice.d; do
+            install -m 0644 -D "$data/systemd/sash-slice.conf" "$units/$slice/50-sash.conf"
+        done
+        install -m 0644 -D "$data/systemd/sash-session.conf" "$units/session-.scope.d/50-sash.conf"
+    fi
     systemd-sysusers /usr/lib/sysusers.d/sash-dm.conf
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/sash-dm.conf
     systemctl daemon-reload

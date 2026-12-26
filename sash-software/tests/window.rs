@@ -22,9 +22,9 @@ use sash_software::{
     online::{self, Ratings, Review, Shot, Stars},
 };
 use sash_text::ClientText;
-use sash_ui::{Canvas, Input, Key, Pointer, Rect, View, icon::IconLoader};
+use sash_ui::{Canvas, Input, Key, Pointer, Rect, View, icon::IconLoader, window_bar::Place};
 
-const SIZE: (i32, i32) = (1500, 1000);
+const SIZE: (i32, i32) = (1500, 978);
 /// The time in every test: the day after Stripes' last release.
 const NOW: u64 = 1_760_100_000;
 const STRIPES: &str = "org.example.Stripes";
@@ -396,9 +396,10 @@ fn render(app: &mut SoftwareApp, scale: f32) -> (Vec<u8>, u32, u32) {
     app.set_scale(scale);
     // What has the keyboard has its ring: not in these.
     app.ui.set_focus(None);
+    let size = app.ui.logical_size();
     let (w, h) = (
-        (SIZE.0 as f32 * scale).round() as u32,
-        (SIZE.1 as f32 * scale).round() as u32,
+        (size.0 as f32 * scale).round() as u32,
+        (size.1 as f32 * scale).round() as u32,
     );
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32))
@@ -472,6 +473,17 @@ fn press(app: &mut SoftwareApp, node: sash_ui::NodeId) {
     send(app, Input::Pointer(Pointer::Motion { x, y }));
     send(app, Input::Pointer(Pointer::Press { x, y }));
     send(app, Input::Pointer(Pointer::Release { x, y }));
+}
+
+/// A row of the menu behind the three dots.
+fn from_menu(app: &mut SoftwareApp, name: &str) {
+    click(app, "Menu");
+    click(app, name);
+}
+
+/// The bar as sash-wm gives it: its buttons at the left, or none in a tile.
+fn bar(app: &mut SoftwareApp, buttons: Option<i32>, focused: bool) {
+    app.set_bar(Place { buttons, focused });
 }
 
 /// Draws the window at its size (scale 1) and compares.
@@ -1389,16 +1401,16 @@ fn small_window_goldens() {
         golden(name, &draw_at(&mut app.ui, w, h), w as u32, h as u32);
     };
     let ledger = || Page::App(LEDGER.to_owned());
-    at(&mut app, "software-narrow-dark", Page::New, 0, 720, 1000);
+    at(&mut app, "software-narrow-dark", Page::New, 0, 720, 978);
     at(
         &mut app,
         "software-narrow-discover-dark",
         Page::Discover,
         0,
         720,
-        1000,
+        978,
     );
-    at(&mut app, "software-narrow-app-dark", ledger(), 0, 720, 1000);
+    at(&mut app, "software-narrow-app-dark", ledger(), 0, 720, 978);
     at(
         &mut app,
         "software-small-900x300-dark-x1",
@@ -1441,12 +1453,10 @@ fn the_sidebar_toggles_by_click_and_by_key() {
     let s = Scratch::new("toggle");
     let mut a = app(&s.0);
     a.set_surface_for_tests(WINDOW);
-    let toggle = a
-        .control("Hide sidebar")
-        .expect("the toggle, named for what it does");
-    assert_eq!(a.ui.is_on(toggle), Some(true), "pressed while shown");
+    // Beside the page its way out is in the menu; hidden, its button is in the bar.
+    assert!(a.control("Hide sidebar").is_none());
     assert!(a.control("Installed, 2").is_some());
-    click(&mut a, "Hide sidebar");
+    from_menu(&mut a, "Hide sidebar");
     assert_eq!(a.sidebar.mode(), SidebarMode::Hidden);
     assert!(a.sidebar.hidden_by_hand());
     let toggle = a.control("Show sidebar").expect("renamed");
@@ -1478,7 +1488,7 @@ fn the_sidebar_collapses_when_narrow_and_returns() {
     assert!(a.control("Show sidebar").is_some());
     a.set_size((900, 400));
     assert_eq!(a.sidebar.mode(), SidebarMode::Docked);
-    click(&mut a, "Hide sidebar");
+    from_menu(&mut a, "Hide sidebar");
     a.set_size((500, 400));
     a.set_size(SIZE);
     assert_eq!(
@@ -1553,4 +1563,214 @@ fn collapsed_sidebar_goldens() {
         w as u32,
         h as u32,
     );
+}
+
+/// The window's bar (design 89 and the new designs 62, 64 and 65), in a low window to look
+/// at closely; its menu at three scales; a small window; a dialog and the large
+/// screenshots, which leave it free.
+#[test]
+fn goldens_of_the_bar() {
+    let s = Scratch::new("bar-goldens");
+    let looks = [
+        ("front", Some(102), true),
+        ("behind", Some(102), false),
+        ("tile", Some(0), true),
+    ];
+    for theme in ["dark", "light"] {
+        let mut a = app(&s.0);
+        a.set_value_for_tests("appearance", theme);
+        a.set_size((1000, 300));
+        a.go(Page::Installed);
+        for (look, buttons, focused) in looks {
+            bar(&mut a, buttons, focused);
+            page_golden(&mut a, &format!("bar-{look}-{theme}"));
+        }
+        bar(&mut a, Some(102), true);
+        click(&mut a, "Menu");
+        for scale in [1.0, 1.5, 2.0] {
+            let (pixels, w, h) = render(&mut a, scale);
+            golden(&format!("bar-menu-{theme}-{scale}"), &pixels, w, h);
+        }
+        send(&mut a, Input::Key(Key::Escape));
+        a.set_size((720, 300));
+        page_golden(&mut a, &format!("bar-narrow-{theme}"));
+        a.set_size((MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32));
+        page_golden(&mut a, &format!("bar-small-{theme}"));
+        bar(&mut a, Some(0), true);
+        a.set_size((240, 300));
+        click(&mut a, "Search apps and games");
+        send(&mut a, Input::Text("led".into()));
+        page_golden(&mut a, &format!("bar-search-{theme}"));
+    }
+    let mut a = app(&s.0);
+    bar(&mut a, Some(102), true);
+    a.set_size((1000, 600));
+    a.go(Page::App(LEDGER.to_owned()));
+    click(&mut a, "Remove");
+    page_golden(&mut a, "bar-dialog-dark");
+}
+
+/// Its things keep clear of the compositor's buttons and leave 55 to drag, at every width;
+/// what does not fit is in the menu.
+#[test]
+fn the_bar_leaves_the_buttons_and_room_to_drag() {
+    let s = Scratch::new("bar-room");
+    let mut a = app(&s.0);
+    a.go(Page::Installed);
+    let things = [
+        "Back",
+        "Forward",
+        "Search apps and games",
+        "Check for updates",
+    ];
+    for buttons in [Some(102), Some(0)] {
+        for width in (233..=1500).step_by(13) {
+            a.set_size((width, 400));
+            bar(&mut a, buttons, true);
+            let at = format!("{width} {buttons:?}");
+            let mut items = a.bar_items().to_vec();
+            items.sort_by_key(|r| r.x);
+            assert!(!items.is_empty(), "{at}");
+            let mut x = buttons.unwrap();
+            let mut free = 0;
+            for r in items {
+                assert!(r.x >= x && r.y >= 0 && r.bottom() <= 34, "{at}: {r:?}");
+                free = free.max(r.x - x);
+                x = r.right();
+            }
+            assert!(x <= width && free >= 55, "{at}: {free} free");
+            let there = things.map(|t| a.control(t).is_some());
+            let sidebar = a.control("Show sidebar").is_some();
+            click(&mut a, "Menu");
+            for (thing, there) in things.iter().zip(there) {
+                assert!(there || a.control(thing).is_some(), "{at}: {thing}");
+            }
+            let hide = a.control("Hide sidebar").or(a.control("Show sidebar"));
+            assert!(sidebar || hide.is_some(), "{at}: the sidebar");
+            assert!(a.bar_items().iter().any(|r| r.w >= width - 102), "{at}");
+            send(&mut a, Input::Key(Key::Escape));
+        }
+    }
+    // Under Sash's ordinary bar nothing of it is Software's.
+    bar(&mut a, None, true);
+    assert!(a.bar_items().is_empty());
+}
+
+/// The keyboard goes through the bar from left to right; the menu gives it back.
+#[test]
+fn the_bar_and_its_menu_by_keyboard() {
+    let s = Scratch::new("bar-keys");
+    let mut a = app(&s.0);
+    a.go(Page::Installed);
+    a.go(Page::Updates);
+    a.go_back();
+    a.toggle_sidebar();
+    bar(&mut a, Some(102), true);
+    a.ui.set_focus(None);
+    for name in [
+        "Show sidebar",
+        "Back",
+        "Forward",
+        "Search apps and games",
+        "Menu",
+    ] {
+        send(&mut a, Input::Key(Key::Tab));
+        let focused = a.ui.focused().expect("a control");
+        assert_eq!(Some(focused), a.control(name), "{name}");
+        assert!(a.ui.fully_shown(focused), "{name}");
+    }
+    send(&mut a, Input::Key(Key::Enter));
+    assert_eq!(a.ui.focused(), a.control("Check for updates"));
+    send(&mut a, Input::Key(Key::Escape));
+    assert!(a.control("Check for updates").is_none());
+    assert_eq!(a.ui.focused(), a.control("Menu"));
+    click(&mut a, "Show sidebar");
+    assert!(a.sidebar.docked());
+    assert_eq!(a.ui.focused(), a.control("Menu"), "its button is gone");
+    // Up and Down in the menu.
+    click(&mut a, "Menu");
+    assert!(a.intercept(&Input::Key(Key::Down)));
+    assert_eq!(a.ui.focused(), a.control("Hide sidebar"));
+    // A press beside the open menu closes it, on the bar too.
+    for y in [17.0, 300.0] {
+        if a.control("Hide sidebar").is_none() {
+            click(&mut a, "Menu");
+        }
+        send(&mut a, Input::Pointer(Pointer::Press { x: 300.0, y }));
+        send(&mut a, Input::Pointer(Pointer::Release { x: 300.0, y }));
+        assert!(a.control("Hide sidebar").is_none(), "{y}");
+    }
+}
+
+/// With no room for its field the search is a button; while it is used it has the bar, and
+/// what was there is in the menu.
+#[test]
+fn the_search_in_a_narrow_bar() {
+    let s = Scratch::new("bar-search");
+    let search = "Search apps and games";
+    let mut a = app(&s.0);
+    bar(&mut a, Some(0), true);
+    a.go(Page::Installed);
+    a.set_size((240, 400));
+    // Ctrl+F opens it too.
+    assert!(a.intercept(&Input::Shortcut('f')));
+    let field = a.control(search).expect("the field");
+    assert_eq!(a.ui.focused(), Some(field));
+    assert!(a.control("Close search").is_some());
+    send(&mut a, Input::Text("ledger".into()));
+    let list = rect_of(&a, "Show Ledger");
+    assert!(
+        list.y >= 34 && list.x >= 0 && list.right() <= 240,
+        "{list:?}"
+    );
+    send(&mut a, Input::Key(Key::Escape));
+    send(&mut a, Input::Key(Key::Enter));
+    assert_eq!(a.page, Page::Search);
+    from_menu(&mut a, "Back");
+    assert_eq!(a.page, Page::Installed);
+    if a.control("Close search").is_none() {
+        click(&mut a, search);
+    }
+    send(&mut a, Input::Key(Key::Escape));
+    assert!(a.control("Close search").is_none(), "Escape closes it");
+    // What was typed and not looked for is gone.
+    click(&mut a, search);
+    send(&mut a, Input::Text("led".into()));
+    let field = a.control(search).expect("the field");
+    assert_eq!(a.ui.field_text(field).map(str::len), Some(3));
+    click(&mut a, "Close search");
+    click(&mut a, search);
+    let field = a.control(search).expect("the field");
+    assert_eq!(a.ui.field_text(field), Some(""));
+}
+
+/// A dialog leaves the bar: the window can still be moved, and nothing of the dialog is
+/// there.
+#[test]
+fn a_dialog_leaves_the_bar_free() {
+    let s = Scratch::new("bar-dialog");
+    let mut a = app(&s.0);
+    bar(&mut a, Some(102), true);
+    a.go(Page::App(LEDGER.to_owned()));
+    let before = a.bar_items().to_vec();
+    click(&mut a, "Remove");
+    assert!(a.control("Cancel").is_some());
+    assert_eq!(a.bar_items(), before, "the free part still drags");
+    assert!(rect_of(&a, "Cancel").y >= 34);
+}
+
+#[path = "../../sash-ui/tests/support/gliding.rs"]
+mod gliding;
+
+/// Smooth scrolling (owner, 2026-12-26): Discover.
+#[test]
+fn the_page_glides() {
+    let s = Scratch::new("glide");
+    let make = || {
+        let mut a = app(&s.0);
+        a.set_size((900, 420));
+        a.set_surface_for_tests(gliding::SURFACE);
+        gliding::Window::new(a, gliding::SURFACE, (900, 420))
+    };
+    gliding::glides_as_it_jumps("software", make, (600.0, 300.0), 2);
 }

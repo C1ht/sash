@@ -16,7 +16,7 @@ use sash_ui::{
     tree::{AccessRole, Align, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
 };
 
-use super::{Fetched, Page, SIDEBAR, SoftwareApp, TOOLBAR, Target, insets};
+use super::{Fetched, Page, SIDEBAR, SoftwareApp, Target, insets};
 use crate::{
     catalog::{Category, Listing},
     online,
@@ -26,9 +26,6 @@ const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const ROW: i32 = 34;
-const SEARCH_WIDTH: i32 = 420;
-/// Where the toolbar's three buttons end, with the gap after them.
-const TOOLS: i32 = 13 + 3 * (BUTTON + 8);
 /// The round buttons: in rows and tiles, and the large ones.
 const PILL: (i32, i32) = (81, 29);
 const BIG: i32 = 44;
@@ -734,99 +731,7 @@ impl SoftwareApp {
         self.pill(text, id, Pill::Big(brand));
     }
 
-    // ---- The toolbar and the sidebar -----------------------------------------------
-
-    fn tool_button(
-        &mut self,
-        parent: NodeId,
-        symbol: Symbol,
-        name: &'static str,
-        target: Target,
-        enabled: bool,
-        on: Option<bool>,
-    ) {
-        let mut node = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .radius(RADIUS)
-            .fill(Paint::Overlay(if on == Some(true) {
-                Overlay::Strong
-            } else {
-                Overlay::Pressed
-            }))
-            .pressable(name)
-            .disabled(!enabled);
-        if let Some(on) = on {
-            node = node.checked(on);
-        }
-        let id = self.ui.add(parent, node);
-        let level = if enabled {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
-        };
-        self.glyph(id, symbol, GLYPH, level);
-        self.targets.push((id, target));
-    }
-
-    /// The search field's left edge and width: in the window's middle while the buttons
-    /// leave it there.
-    pub(super) fn search_box(&self) -> (i32, i32) {
-        let width = SEARCH_WIDTH.min(self.size.0 - TOOLS - 8 - 13).max(1);
-        (((self.size.0 - width) / 2).max(TOOLS + 8), width)
-    }
-
-    pub(super) fn build_toolbar(&mut self, root: NodeId) {
-        let bar = self.ui.add(
-            root,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(TOOLBAR))
-                .padding(insets(0, 13, 0, 13))
-                .spacing(8)
-                .align(Align::Center),
-        );
-        let (shown, name) = (self.sidebar.shown(), self.sidebar.button_name());
-        let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
-        self.tool_button(
-            bar,
-            Symbol::Sidebar,
-            name,
-            Target::Sidebar,
-            true,
-            Some(shown),
-        );
-        self.tool_button(bar, Symbol::Back, "Back", Target::Back, back, None);
-        self.tool_button(
-            bar,
-            Symbol::Forward,
-            "Forward",
-            Target::Forward,
-            forward,
-            None,
-        );
-        let (x, width) = self.search_box();
-        self.ui.add(
-            bar,
-            Node::row()
-                .width(Size::Fixed(x - TOOLS - 8))
-                .height(Size::Fixed(1)),
-        );
-        let icon = self.symbol(Symbol::Search);
-        let field = self.ui.add(
-            bar,
-            Node::text_field("Search apps and games", Some(icon))
-                .small()
-                .width(Size::Fixed(width)),
-        );
-        self.search_field = Some(field);
-        self.targets.push((field, Target::Search));
-        if !self.search.is_empty() {
-            let text = self.search.clone();
-            self.ui.set_field_text(field, &text);
-        }
-    }
+    // ---- The sidebar ---------------------------------------------------------------
 
     /// The sidebar row of the page shown: the page it was reached from, for an app.
     pub(super) fn side_page(&self) -> Page {

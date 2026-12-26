@@ -16,7 +16,7 @@
 //! What the first frame itself replaces may be on: our primary plane, and the cursor and
 //! overlay planes of our CRTC (Smithay's first frame sets or clears each of them).
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 /// How the first frame goes on the display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,10 @@ pub struct Plane {
     pub picture: u32,
 }
 
+/// How long after `before` the login screen's picture may have become another one
+/// (PROPOSAL): it fades in that time (farewell.rs), at most 233 ms, and the switch follows.
+pub const FADES: Duration = Duration::from_millis(987);
+
 /// The display as it was found (kernel object ids).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
@@ -82,10 +86,12 @@ pub struct Ours {
 /// our mode ran on our path and nothing else was on, and our primary plane shows the same
 /// framebuffer. So nobody has set a mode, turned anything off or drawn in between (the
 /// console, another session): the picture somebody just logged in on is still being sent
-/// over this link. The kernel says none of that about the link itself on HDMI; a display
+/// over this link. Another framebuffer is as good up to FADES `later`: the login screen
+/// itself drew it, fading, or whoever did kept our mode on our path, over the link that was
+/// good a moment ago. The kernel says none of that about the link itself on HDMI; a display
 /// unplugged meanwhile is noticed by the login screen while it is in front (it ends, and
 /// its picture with it) and by our own connector re-check afterwards.
-pub fn handed_over(before: &Found, now: &Found, ours: Ours) -> bool {
+pub fn handed_over(before: &Found, now: &Found, later: Duration, ours: Ours) -> bool {
     let picture = |of: &Found| {
         let shown = |p: &&Plane| p.id == ours.plane && p.crtc == ours.crtc && p.picture != 0;
         of.planes.iter().find(shown).map(|p| p.picture)
@@ -96,7 +102,10 @@ pub fn handed_over(before: &Found, now: &Found, ours: Ours) -> bool {
             && of.same_mode
             && of.leftover.is_none()
     };
-    as_ours(before) && as_ours(now) && picture(before).is_some() && picture(before) == picture(now)
+    let (Some(then), Some(shown)) = (picture(before), picture(now)) else {
+        return false;
+    };
+    as_ours(before) && as_ours(now) && (then == shown || later <= FADES)
 }
 
 pub fn choose(found: &Found, ours: Ours) -> Start {
@@ -226,8 +235,23 @@ mod tests {
     }
 
     #[test]
-    fn handed_over_means_the_same_picture_before_and_after() {
+    fn handed_over_means_the_same_picture_or_soon_another_one() {
+        let long = FADES + Duration::from_millis(1);
+        // However long it took, and at once.
+        let handed_over = |a: &Found, b: &Found, ours| {
+            let (at_once, late) = (
+                super::handed_over(a, b, Duration::ZERO, ours),
+                super::handed_over(a, b, long, ours),
+            );
+            assert_eq!(at_once, late);
+            late
+        };
         let seen = found();
+        // The login screen faded.
+        let mut faded = found();
+        faded.planes[0].picture = 41;
+        assert!(super::handed_over(&seen, &faded, FADES, OURS));
+        assert!(!super::handed_over(&seen, &faded, long, OURS));
         assert!(handed_over(&seen, &seen, OURS));
         // The login screen's cursor may have gone meanwhile.
         let mut cursor = found();
@@ -242,8 +266,7 @@ mod tests {
         );
         assert!(handed_over(&cursor, &seen, OURS));
         type Change = fn(&mut Found);
-        let changes: [(&str, Change); 9] = [
-            ("another picture", |f| f.planes[0].picture = 41),
+        let changes: [(&str, Change); 8] = [
             ("no picture", |f| f.planes[0].picture = 0),
             ("no plane", |f| f.planes.clear()),
             ("another plane", |f| f.planes[0].id = 32),

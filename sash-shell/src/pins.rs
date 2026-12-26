@@ -38,7 +38,7 @@ pub fn load(path: &Path) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     Some(
-        std::fs::read_to_string(path)
+        sash_ui::plain::read_text(path, MAX_FILE)
             .map(|t| parse(&t))
             .unwrap_or_default(),
     )

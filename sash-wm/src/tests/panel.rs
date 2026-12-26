@@ -29,7 +29,7 @@ pub(super) const NAMESPACE: &str = "sash-ui test panel (tests only)";
 pub(super) const HEIGHT: i32 = 48;
 pub(super) const WIDTH: i32 = 800;
 
-/// The test panel: the bar fill, an accent square and one line of Manrope.
+/// The test panel: the bar fill, an accent square and one line of DM Sans.
 pub(super) struct TestPanel {
     text: Image,
     square: UiRect,

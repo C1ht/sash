@@ -96,6 +96,36 @@ pub fn scroll_travel(absolute: f64, value120: i32, steps: i32) -> f64 {
     }
 }
 
+/// What a key did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stroke {
+    Press,
+    Repeat,
+    Release,
+}
+
+/// A key as it is (`App::raw_keys`): every key of the keyboard, for a terminal. It is what
+/// the user types, so it has no Debug output of its content.
+#[derive(Clone, PartialEq)]
+pub struct RawKey {
+    /// The key's symbol (X11's numbers, as xkbcommon gives them).
+    pub sym: u32,
+    /// The character that symbol stands for, if any (Ctrl and Alt do not change it).
+    pub character: Option<char>,
+    /// What it types (dead keys and compose done); a control character with Ctrl.
+    pub text: String,
+    pub modifiers: Modifiers,
+    pub stroke: Stroke,
+    /// What the same key is to a widget: for the app's own menus and questions.
+    pub input: Option<Input>,
+}
+
+impl std::fmt::Debug for RawKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RawKey({:?})", self.stroke)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Input {
     Pointer(Pointer),

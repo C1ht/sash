@@ -9,7 +9,7 @@
 # Answers org.gnome.desktop.interface gtk-theme and font-name,
 # org.gnome.desktop.wm.preferences button-layout, and org.freedesktop.appearance
 # color-scheme, as sash-shell's backend does. Arguments: the theme name and the
-# color-scheme (1 dark, 2 light). A line "set NAMESPACE KEY VALUE" on stdin
+# color-scheme (1 dark, 2 light), then optionally an icon-theme. A line "set NAMESPACE KEY VALUE" on stdin
 # changes a string value and emits SettingChanged.
 import sys
 
@@ -48,15 +48,17 @@ XML = """
 SETTINGS = {
     "org.gnome.desktop.interface": {
         "gtk-theme": GLib.Variant("s", sys.argv[1] if len(sys.argv) > 1 else "Sash-dark"),
-        "font-name": GLib.Variant("s", "Manrope 9.75"),
+        "font-name": GLib.Variant("s", "DM Sans 9.75"),
     },
     "org.gnome.desktop.wm.preferences": {
-        "button-layout": GLib.Variant("s", "close,maximize:"),
+        "button-layout": GLib.Variant("s", "close,maximize,minimize:"),
     },
     "org.freedesktop.appearance": {
         "color-scheme": GLib.Variant("u", int(sys.argv[2]) if len(sys.argv) > 2 else 1),
     },
 }
+if len(sys.argv) > 3 and sys.argv[3]:
+    SETTINGS["org.gnome.desktop.interface"]["icon-theme"] = GLib.Variant("s", sys.argv[3])
 calls = []
 
 

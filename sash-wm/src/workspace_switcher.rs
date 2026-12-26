@@ -29,8 +29,9 @@ use smithay::{
 
 use crate::{
     layout::Rect,
+    render::OutputElement,
     state::Sash,
-    switcher::{PREVIEW_LIMIT, Preview, QUICK_TAP},
+    switcher::{PREVIEW_LIMIT, QUICK_TAP},
     window_list::WORKSPACES_SINCE,
 };
 
@@ -382,7 +383,7 @@ pub fn preview_elements(
     surface: &WlSurface,
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
-) -> Vec<Preview> {
+) -> Vec<OutputElement> {
     let Some(open) = state.workspace_switcher.open.as_ref().filter(|o| o.shown) else {
         return Vec::new();
     };
@@ -406,8 +407,9 @@ pub fn preview_elements(
             if !state.windows.by_id(id).is_some_and(|m| m.mapped) {
                 continue;
             }
-            // The client area: below the bar, when the window has one.
-            let bar = if layout.decoration(id).bar {
+            // The client's area: below the bar, unless the app fills that too.
+            let decoration = layout.decoration(id);
+            let bar = if decoration.bar && !decoration.row {
                 crate::layout::decor::BAR.min(rect.h - 1).max(0)
             } else {
                 0

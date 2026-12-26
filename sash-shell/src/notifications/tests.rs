@@ -955,3 +955,51 @@ fn a_sounds_reason_is_fixed_words() {
     n.sound = Some("bell".into());
     assert_eq!(why(&n), Some("named by the app"));
 }
+
+/// A toast's shadow is not drawn where another toast is (it once lay as a grey band on
+/// the light glass of the next one), and is still there beside it.
+#[test]
+fn a_shadow_leaves_the_other_toasts_clear() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use sash_ui::{Canvas, Rect, View, icon::IconLoader, theme::Theme};
+
+    use super::banner::{Banner, GAP, SHADOW, WIDTH};
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    let mut b = Banner::with_time(Theme::light(), true, loader, &note(1), None);
+    let (w, h) = b.size();
+    View::configure(&mut b.ui, (w, h));
+    let card = b.card_height();
+    let drawn = |b: &mut Banner| {
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let clip = Rect::new(0, 0, w as i32, h as i32);
+        let mut canvas = Canvas::new(&mut pixels, w, h, clip).expect("canvas");
+        b.ui.draw(&mut canvas);
+        pixels
+    };
+    let alpha = |pixels: &[u8], x: i32, y: i32| pixels[((y * w as i32 + x) * 4 + 3) as usize];
+    let next = SHADOW.top + card + GAP;
+    let (inside, gap, beside) = (
+        (SHADOW.left + WIDTH / 2, next + 5),
+        (SHADOW.left + WIDTH / 2, next - GAP / 2),
+        (SHADOW.left - 10, next + 5),
+    );
+    let alone = drawn(&mut b);
+    assert!(alpha(&alone, inside.0, inside.1) > 20, "a shadow under it");
+    let other = b.shapes()[0].0;
+    let other = Rect::new(0, card + GAP, other.w, other.h);
+    assert!(b.set_others(vec![(other, super::banner::RADIUS)]));
+    assert!(
+        !b.set_others(vec![(other, super::banner::RADIUS)]),
+        "the same"
+    );
+    let stacked = drawn(&mut b);
+    assert_eq!(
+        alpha(&stacked, inside.0, inside.1),
+        0,
+        "none on the next card"
+    );
+    for (x, y) in [gap, beside] {
+        assert_eq!(alpha(&stacked, x, y), alpha(&alone, x, y), "kept around it");
+    }
+}

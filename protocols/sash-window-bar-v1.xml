@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<protocol name="sash_window_bar_v1">
+  <copyright>
+    Copyright The Sash Authors. Licensed under the Apache License, Version 2.0.
+  </copyright>
+
+  <description summary="first-party apps put their own things in the window bar">
+    One window bar for every app (docs/design.md, "WINDOW BAR"). Every window has the
+    compositor's bar: 34 logical pixels, with close, maximise and minimise at its left end.
+    An app of Sash's own may fill the rest of that same bar: the first 34 rows of its
+    surface are then the bar. The compositor draws the bar's tone behind the surface, so the
+    app leaves those rows clear and draws only its things; and it draws the three buttons
+    over the surface and handles them itself, so a window whose app hangs can still be
+    moved, minimised and closed. Offered only to the apps the compositor started itself;
+    every other client neither sees nor can bind it. Version 2 adds set_tone and set_content
+    (the Terminal: one sheet of glass, red as administrator, no bar in a tile). Changes are
+    made by adding a new version.
+  </description>
+
+  <interface name="sash_window_bar_v1" version="2">
+    <description summary="fill a window's bar"/>
+
+    <enum name="error">
+      <entry name="not_a_toplevel" value="0" summary="the surface is not an xdg_toplevel"/>
+      <entry name="already_filled" value="1" summary="the window already has a row"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop using the protocol">
+        Rows already made stay until they are destroyed.
+      </description>
+    </request>
+
+    <request name="get_row">
+      <description summary="this window's app fills its bar">
+        The surface must have the xdg_toplevel role. Made before the window's first commit,
+        its first configure already counts the bar into the size; made later, the next
+        configure does. Nothing changes for a window without server-side decorations.
+      </description>
+      <arg name="id" type="new_id" interface="sash_window_row_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="sash_window_row_v1" version="2">
+    <description summary="one window's bar, filled by its app">
+      In a tile the window has no buttons and the row starts at the window's edge; full
+      screen it is the app's alone. The row ends with its window.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_items" value="0" summary="not whole rectangles"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="give the bar back">
+        The window has the compositor's ordinary bar again, with its title, from the next
+        configure.
+      </description>
+    </request>
+
+    <request name="set_items">
+      <description summary="where the app's things are">
+        Rectangles in surface-local logical pixels, four native-endian int32 each (x, y,
+        width, height), at most 64 (the rest are left out); they replace the earlier ones at
+        once. Pointer input on them goes to the app; everywhere else in the bar it is the
+        compositor's: dragging moves the window, a double click maximises, a right click
+        opens the window menu. The space of the buttons is never the app's, whatever it
+        names. Empty at first.
+      </description>
+      <arg name="rectangles" type="array"/>
+    </request>
+
+    <request name="set_tone" since="2">
+      <description summary="the bar's own colour">
+        The colour behind the row and the buttons, in place of the theme's bar tone or the
+        glass tint: 0xAARRGGBB, not premultiplied; an alpha of 0 is the compositor's own
+        again. The buttons are drawn light on a dark tone and dark on a light one. At once.
+      </description>
+      <arg name="argb" type="uint"/>
+    </request>
+
+    <request name="set_content" since="2">
+      <description summary="the row holds the window's content in a tile">
+        1: while no buttons are drawn (a tile) the app has no bar and its first 34 rows are
+        content like the rest: pointer input on them is the app's (but for the window's resize
+        zones), and the dim of an unfocused window covers them too. The compositor still
+        draws the tone behind them.
+        0 (at first): they are a bar. No effect while the window has buttons.
+      </description>
+      <arg name="content" type="uint"/>
+    </request>
+
+    <request name="new_window" since="2">
+      <description summary="another window of the same app">
+        Starts another copy of this client's own app, as the dock's New window does (within
+        the compositor's limit of copies). Ignored unless this window has the keyboard.
+      </description>
+    </request>
+
+    <event name="buttons">
+      <description summary="the width kept for the buttons">
+        The width at the bar's left end that belongs to the compositor's buttons, logical
+        pixels: 102, or 0 when none are drawn (a tile, full screen). It belongs to the
+        xdg_surface.configure that follows it: the app lays its row out for it together
+        with that configure's size and states.
+      </description>
+      <arg name="width" type="int"/>
+    </event>
+  </interface>
+</protocol>

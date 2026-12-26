@@ -19,10 +19,10 @@
 //!
 //! The minimap (X2) is a second painter over the same state.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use sash_text::{ClientText, Family, Image, Style, TextStack};
-use sash_ui::{Canvas, Painter, Rect, theme::Theme};
+use sash_ui::{Canvas, Painter, Rect, scroll::Glide, theme::Theme};
 
 use crate::{
     buffer::{self, Pos, order},
@@ -148,6 +148,11 @@ pub struct Editor {
     /// Scrolled, logical px.
     pub scroll_y: f32,
     pub scroll_x: f32,
+    /// The way there (sash-ui's smooth scrolling): `scroll_x` and `scroll_y` are where
+    /// the text is going, what is drawn follows. `now` is the app's clock.
+    glide_x: Glide,
+    glide_y: Glide,
+    pub now: Duration,
     /// The area's size, logical px.
     pub size: (i32, i32),
     /// The window has keyboard focus and the text area has the app's focus.
@@ -187,6 +192,9 @@ impl Editor {
             hl,
             scroll_y: 0.0,
             scroll_x: 0.0,
+            glide_x: Glide::default(),
+            glide_y: Glide::default(),
+            now: Duration::ZERO,
             size: (0, 0),
             focused: false,
             theme,
@@ -261,9 +269,96 @@ impl Editor {
     /// Scrolls by `dy`, `dx` (logical px), within the text.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) -> bool {
         let (x, y) = (self.scroll_x, self.scroll_y);
-        self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll_y());
-        self.scroll_x = (self.scroll_x + dx).max(0.0);
+        self.follow_jumps();
+        let (now, max) = (self.now, self.max_scroll_y());
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        if dy != 0.0 {
+            self.glide_y.wheel(dy, 0.0..=max, h, now);
+            self.scroll_y = self.glide_y.target();
+        }
+        if dx != 0.0 {
+            self.glide_x.wheel(dx, 0.0..=f32::MAX, w, now);
+            self.scroll_x = self.glide_x.target();
+        }
         (x, y) != (self.scroll_x, self.scroll_y)
+    }
+
+    /// A scroll set some other way (a drag, a new size, shorter text) is there at once.
+    fn follow_jumps(&mut self) {
+        if self.glide_x.target() != self.scroll_x {
+            self.glide_x.jump(self.scroll_x);
+        }
+        if self.glide_y.target() != self.scroll_y {
+            self.glide_y.jump(self.scroll_y);
+        }
+    }
+
+    /// A key moved the text from (`x`, `y`) to `scroll_x` and `scroll_y`: it glides
+    /// there from where it is drawn.
+    fn glide_from(&mut self, x: f32, y: f32) {
+        let (to_x, to_y) = (self.scroll_x, self.scroll_y);
+        (self.scroll_x, self.scroll_y) = (x, y);
+        self.follow_jumps();
+        (self.scroll_x, self.scroll_y) = (to_x, to_y);
+        self.glide_x.to(to_x, self.size.0 as f32, self.now);
+        self.glide_y.to(to_y, self.size.1 as f32, self.now);
+    }
+
+    /// At its place at once (a new size).
+    pub fn land(&mut self) {
+        self.glide_x.jump(self.scroll_x);
+        self.glide_y.jump(self.scroll_y);
+    }
+
+    /// Whether the text is on its way somewhere: frames are needed.
+    pub fn gliding(&self) -> bool {
+        self.glide_x.running() || self.glide_y.running()
+    }
+
+    /// A frame at `now`: true when the text must be drawn again.
+    pub fn frame(&mut self, now: Duration) -> bool {
+        let was = self.gliding();
+        self.now = now;
+        self.follow_jumps();
+        self.glide_x.advance(now);
+        self.glide_y.advance(now);
+        was
+    }
+
+    /// A press on the text: it stops where it is drawn, so what is pressed is what was
+    /// seen. True when it was gliding.
+    pub fn stop_glide(&mut self) -> bool {
+        self.follow_jumps();
+        let x = self.glide_x.stop(self.now);
+        let y = self.glide_y.stop(self.now);
+        self.scroll_x = self.glide_x.target();
+        self.scroll_y = self.glide_y.target();
+        x || y
+    }
+
+    /// How far from its place the text is drawn, device pixels at `scale`: all of it by
+    /// the same whole pixels.
+    fn drawn_off(&self, scale: f32) -> (i32, i32) {
+        let off = |g: &Glide, at: f32| {
+            if g.target() == at {
+                (g.left(self.now) * scale).round() as i32
+            } else {
+                0
+            }
+        };
+        (
+            off(&self.glide_x, self.scroll_x),
+            off(&self.glide_y, self.scroll_y),
+        )
+    }
+
+    /// Where the text is drawn now, logical px from its top (the minimap follows it).
+    pub fn drawn_y(&self) -> f32 {
+        if self.glide_y.target() == self.scroll_y {
+            self.glide_y.value(self.now).clamp(0.0, self.max_scroll_y())
+        } else {
+            self.scroll_y
+        }
     }
 
     /// The caret's line at the caret (logical, from the area's top left): the emoji
@@ -295,6 +390,7 @@ impl Editor {
         } else if x + margin > self.scroll_x + w {
             self.scroll_x = x + margin - w;
         }
+        self.glide_from(x0, y0);
         (x0, y0) != (self.scroll_x, self.scroll_y)
     }
 
@@ -336,13 +432,17 @@ impl Editor {
         let code = tokens.code();
         let color = sash_ui::theme::color;
         let px = |v: f32| (v * s).round() as i32;
+        // On its way the whole text is drawn this far from its place.
+        let (off_x, off_y) = self.drawn_off(s);
+        let origin = d.y + off_y;
         let x_of = |cells: f32, scroll: f32, adv: f32| {
-            d.x + ((GUTTER as f32 + cells * adv - scroll) * s).round() as i32
+            d.x + off_x + ((GUTTER as f32 + cells * adv - scroll) * s).round() as i32
         };
-        let first = (((clip.y - d.y) as f32 / s + self.scroll_y - TOP as f32) / LINE as f32)
+        let first = (((clip.y - origin) as f32 / s + self.scroll_y - TOP as f32) / LINE as f32)
             .floor()
             .max(0.0) as usize;
-        let last = (((clip.bottom() - d.y) as f32 / s + self.scroll_y - TOP as f32) / LINE as f32)
+        let last = (((clip.bottom() - origin) as f32 / s + self.scroll_y - TOP as f32)
+            / LINE as f32)
             .floor()
             .max(0.0) as usize;
         let count = self.doc.buf.line_count();
@@ -355,11 +455,12 @@ impl Editor {
         let tab = self.doc.tab();
         let adv = self.advance;
         let (sx, sy) = (self.scroll_x, self.scroll_y);
-        let right_cell = ((d.w as f32 / s - GUTTER as f32 + sx) / adv).ceil() as usize + 1;
-        let left_cell = (sx / adv).floor() as usize;
+        let drawn_x = (sx - off_x as f32 / s).max(0.0);
+        let right_cell = ((d.w as f32 / s - GUTTER as f32 + drawn_x) / adv).ceil() as usize + 1;
+        let left_cell = (drawn_x / adv).floor() as usize;
         for i in first..=last.min(count.saturating_sub(1)) {
-            let top = d.y + px(TOP as f32 + i as f32 * LINE as f32 - sy);
-            let bottom = d.y + px(TOP as f32 + (i + 1) as f32 * LINE as f32 - sy);
+            let top = origin + px(TOP as f32 + i as f32 * LINE as f32 - sy);
+            let bottom = origin + px(TOP as f32 + (i + 1) as f32 * LINE as f32 - sy);
             let row = Rect::new(d.x, top, d.w, bottom - top);
             let hl = self.hl.line(&self.doc.buf, i);
             let line = self.doc.buf.line(i).to_owned();
@@ -590,6 +691,7 @@ impl Editor {
     pub fn show_at_top(&mut self, i: usize) -> bool {
         let y0 = self.scroll_y;
         self.scroll_y = (i as f32 * LINE as f32).clamp(0.0, self.max_scroll_y());
+        self.glide_from(self.scroll_x, y0);
         y0 != self.scroll_y
     }
 
@@ -603,10 +705,9 @@ impl Editor {
 
     /// The first and last lines in view.
     fn view_lines(&self) -> (usize, usize) {
-        let first = ((self.scroll_y - TOP as f32) / LINE as f32)
-            .floor()
-            .max(0.0) as usize;
-        let last = ((self.scroll_y + self.size.1 as f32 - TOP as f32) / LINE as f32)
+        let at = self.drawn_y();
+        let first = ((at - TOP as f32) / LINE as f32).floor().max(0.0) as usize;
+        let last = ((at + self.size.1 as f32 - TOP as f32) / LINE as f32)
             .ceil()
             .max(0.0) as usize;
         let max = self.doc.buf.line_count().saturating_sub(1);
@@ -627,7 +728,7 @@ impl Editor {
             return 0;
         }
         let max = self.max_scroll_y();
-        let f = if max > 0.0 { self.scroll_y / max } else { 0.0 };
+        let f = if max > 0.0 { self.drawn_y() / max } else { 0.0 };
         ((n - rows) as f32 * f).round() as usize
     }
 

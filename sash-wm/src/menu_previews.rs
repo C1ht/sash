@@ -20,8 +20,9 @@ use smithay::{
 
 use crate::{
     layout::{Rect, WindowId},
+    render::OutputElement,
     state::Sash,
-    switcher::{PREVIEW_LIMIT, Preview, window_into},
+    switcher::{PREVIEW_LIMIT, window_into},
 };
 
 /// Pictures kept at most (the menu lists four windows; docs/design.md).
@@ -171,7 +172,7 @@ pub fn preview_elements(
     surface: &WlSurface,
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
-) -> Vec<Preview> {
+) -> Vec<OutputElement> {
     let previews = &state.menu_previews;
     if previews.entries.is_empty() || state.session_lock.active() {
         return Vec::new();

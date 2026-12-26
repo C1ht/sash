@@ -13,7 +13,7 @@ use sash_ui::{Canvas, Color, Damage, Rect};
 const W: u32 = 320;
 const H: u32 = 48;
 
-/// The E1 scene: the dark bar fill, an accent square and one line of Manrope.
+/// The E1 scene: the dark bar fill, an accent square and one line of DM Sans.
 struct Scene {
     text: Image,
     square: Rect,

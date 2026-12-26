@@ -94,7 +94,7 @@ impl Sash {
         match toplevel {
             Some(toplevel) => {
                 self.kde_decorations.pending.remove(&surface.id());
-                self.set_server_side(&toplevel, server_side, false);
+                self.set_server_side(&toplevel, server_side);
             }
             None => {
                 self.kde_decorations

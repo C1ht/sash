@@ -2,8 +2,8 @@
 
 //! The Calculator's window (owner, 2026-12-15; mockup 32, docs/design.md "CALCULATOR"):
 //! Basic, Scientific and Convert, chosen in the mode menu at the top, and the History
-//! pane. Under Sash's own bar (option A): the mockup's top row without its window
-//! buttons is the first row inside the window. Started by sash-wm it reads the settings
+//! pane. The mode menu and the History button are in the window's bar
+//! (sash_ui::window_bar). Started by sash-wm it reads the settings
 //! (the theme, the glass, `calculator.online`) and asks for blur.
 //!
 //! Sums, results and history are the user's data: never logged or recorded. Currency
@@ -12,14 +12,17 @@
 mod build;
 pub mod glyphs;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use sash_ui::{
-    Canvas, Rect, Ui, UiEvent, View,
+    Canvas, IconLoader, Rect, Ui, UiEvent, View,
     app::{App, Ctl, Event, PopupSide, PopupSpec, SurfaceId, Transfer, WindowSpec},
+    controls::Icons,
     input::{Input, Key, Modifiers},
+    scroll::Go,
     theme::{Surface, Theme},
     tree::{Node, NodeId},
+    window_bar::{self, HEIGHT as BAR},
 };
 
 use crate::{
@@ -30,14 +33,14 @@ use crate::{
     units::{self, Kind},
 };
 
-/// The window's size in each mode (docs/design.md: Basic 377 x 518; Scientific adds
+/// The window's size in each mode (docs/design.md: Basic 377 x 497; Scientific adds
 /// its 220 grid and a 13 gap; the History pane adds 233).
-pub const BASIC: (u32, u32) = (377, 518);
+pub const BASIC: (u32, u32) = (377, 497);
 pub const SCIENTIFIC_EXTRA: u32 = 233;
 pub const PANE_EXTRA: u32 = 233;
 /// The smallest window (owner, 2026-12-19: apps shrink further): the keypad's four
-/// columns side by side, and the display with a row of keys under the top row, the
-/// rest scrolling. Basic's 377 x 518 stays the size it opens at.
+/// columns side by side, and the display with a row of keys under the bar, the
+/// rest scrolling. Basic's 377 x 497 stays the size it opens at.
 pub const MIN_WINDOW: (u32, u32) = (300, 300);
 const WINDOW_RADIUS: u32 = 13;
 /// The rates worker's wake.
@@ -115,6 +118,9 @@ pub enum Pad {
 pub enum Control {
     Pad(Pad),
     ModeMenu,
+    Mode(Mode),
+    /// The bar's three dots: what a narrow window has no room for.
+    BarMenu,
     History,
     ClearHistory,
     Entry(usize),
@@ -130,6 +136,7 @@ pub enum Control {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKind {
     Mode,
+    Bar,
     Kind,
     Unit(usize),
 }
@@ -140,6 +147,7 @@ pub enum Choice {
     Mode(Mode),
     Kind(Kind),
     Unit(String),
+    Do(Control),
 }
 
 pub struct Menu {
@@ -196,6 +204,8 @@ pub struct CalcApp {
     pub history: History,
     /// The first History entry shown (newest first).
     history_top: usize,
+    /// How the list gets there when it is built next.
+    history_go: Go,
     pub kind: Kind,
     /// The user chose the kind (else Currency opens first once rates are offered).
     kind_chosen: bool,
@@ -218,6 +228,12 @@ pub struct CalcApp {
     targets: Vec<(NodeId, Control)>,
     focus_after: Option<Control>,
     pub menu: Option<Menu>,
+    /// The window's bar as sash-wm gives it, what in it is the Calculator's, and what
+    /// did not fit in it.
+    bar: window_bar::Place,
+    bar_items: Vec<Rect>,
+    moved: Vec<window_bar::Row<Control>>,
+    icons: Icons,
     /// The wall clock and zone (tests); None: the real ones.
     wall: Option<i64>,
     zone: Option<i32>,
@@ -249,6 +265,7 @@ impl CalcApp {
             big: "0".into(),
             history,
             history_top: 0,
+            history_go: Go::Keep,
             kind: Kind::Length,
             kind_chosen: false,
             units: [a.into(), b.into()],
@@ -264,6 +281,10 @@ impl CalcApp {
             targets: Vec::new(),
             focus_after: None,
             menu: None,
+            bar: window_bar::Place::default(),
+            bar_items: Vec::new(),
+            moved: Vec::new(),
+            icons: Rc::new(RefCell::new(IconLoader::system())),
             wall: None,
             zone: None,
             mods: Modifiers::default(),
@@ -281,7 +302,7 @@ impl CalcApp {
             app_id: "sash-calculator".into(),
             size,
             min_size: MIN_WINDOW,
-            own_bar: false,
+            fills_bar: true,
         }));
         self.size = (size.0 as i32, size.1 as i32);
         self.blur = ctl.has_blur();
@@ -339,6 +360,20 @@ impl CalcApp {
         self.size = size;
         self.ui.resize(size.0, size.1);
         self.rebuild();
+    }
+
+    /// The bar as the compositor gives it (`Event::WindowLook`).
+    pub fn set_bar(&mut self, bar: window_bar::Place) {
+        if self.bar != bar {
+            self.bar = bar;
+            self.ui.set_clear_top(bar.clear_top());
+            self.rebuild();
+        }
+    }
+
+    /// What in the bar is the Calculator's (tests).
+    pub fn bar_items(&self) -> &[Rect] {
+        &self.bar_items
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -627,6 +662,7 @@ impl CalcApp {
                 let now = self.now();
                 self.history.add(now, &text, v);
                 self.history_top = 0;
+                self.history_go = Go::Jump;
                 self.done = Some((text, v));
                 self.error = None;
             }
@@ -667,6 +703,7 @@ impl CalcApp {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_top = 0;
+        self.history_go = Go::Jump;
         self.focus_after = Some(Control::History);
         self.rebuild();
     }
@@ -957,9 +994,13 @@ impl CalcApp {
 
     // ---- Keys ----------------------------------------------------------------------
 
-    /// Whether Enter means "=": not while a control other than a key has the focus
-    /// (then Enter presses it).
+    /// Whether Enter means "=": not while a control other than a key was reached with the
+    /// keyboard (then Enter presses it). The focus a mouse click leaves behind does not
+    /// count: after a click on History, Enter still works the sum out.
     fn enter_is_equals(&self) -> bool {
+        if !self.ui.focus_visible() {
+            return true;
+        }
         match self.ui.focused().and_then(|f| self.control_of(f)) {
             None => true,
             Some(Control::Pad(_)) => true,
@@ -1118,8 +1159,10 @@ impl CalcApp {
 
     pub fn rebuild(&mut self) {
         self.ui.begin_batch();
-        self.rebuild_now();
+        let bar = self.rebuild_now();
         self.ui.end_batch();
+        // The menus are popups of their own: nothing covers the bar.
+        self.bar_items = bar.items(&self.ui, self.bar, false);
     }
 
     pub fn react(&mut self) {
@@ -1133,21 +1176,35 @@ impl CalcApp {
                     self.activate(control);
                 }
                 UiEvent::Scroll(dy) if self.pane && self.mode != Mode::Convert => {
-                    let by = self.ui.wheel_rows(dy);
-                    self.scroll_history(by as isize);
+                    let notch = sash_ui::input::WHEEL_NOTCH as i32;
+                    if !self.ui.follow_rows(build::ENTRIES, dy, notch) {
+                        let by = self.ui.wheel_rows(dy);
+                        self.scroll_history(by as isize);
+                    }
                 }
                 _ => {}
             }
         }
+        self.settle_history();
     }
 
     /// Moves the History list by `by` entries (the wheel one, Page Up and Down five).
     pub fn scroll_history(&mut self, by: isize) {
-        let last = self.history.entries.len().saturating_sub(1);
-        let top = self.history_top.saturating_add_signed(by).min(last);
-        if top != self.history_top {
-            self.history_top = top;
+        self.ui.roll_rows(build::ENTRIES, by);
+        self.settle_history();
+    }
+
+    /// `history_top` follows what scrolled: the entries that came to show are built,
+    /// and the group over them is said.
+    fn settle_history(&mut self) {
+        let Some(top) = self.ui.row_at_top(build::ENTRIES) else {
+            return;
+        };
+        let moved = top != self.history_top;
+        self.history_top = top;
+        if moved || self.ui.rows_stale(build::ENTRIES) {
             self.rebuild();
+            self.ui.point_again();
         }
     }
 
@@ -1160,6 +1217,11 @@ impl CalcApp {
         match control {
             Control::Pad(p) => self.press(p),
             Control::ModeMenu => self.effects.push(Effect::OpenMenu(MenuKind::Mode)),
+            Control::BarMenu => self.effects.push(Effect::OpenMenu(MenuKind::Bar)),
+            Control::Mode(m) => {
+                self.focus_after = Some(Control::ModeMenu);
+                self.set_mode(m);
+            }
             Control::KindMenu => self.effects.push(Effect::OpenMenu(MenuKind::Kind)),
             Control::UnitMenu(r) => self.effects.push(Effect::OpenMenu(MenuKind::Unit(r))),
             Control::History => self.toggle_pane(),
@@ -1173,10 +1235,8 @@ impl CalcApp {
     /// A menu's choice.
     pub fn choose(&mut self, choice: Choice, menu: MenuKind) {
         match choice {
-            Choice::Mode(m) => {
-                self.focus_after = Some(Control::ModeMenu);
-                self.set_mode(m);
-            }
+            Choice::Mode(m) => self.activate(Control::Mode(m)),
+            Choice::Do(control) => self.activate(control),
             Choice::Kind(k) => {
                 self.focus_after = Some(Control::KindMenu);
                 self.choose_kind(k);
@@ -1254,6 +1314,7 @@ impl CalcApp {
         };
         let anchor_control = match kind {
             MenuKind::Mode => Control::ModeMenu,
+            MenuKind::Bar => Control::BarMenu,
             MenuKind::Kind => Control::KindMenu,
             MenuKind::Unit(r) => Control::UnitMenu(r),
         };
@@ -1275,15 +1336,22 @@ impl CalcApp {
             parent: surface,
             anchor,
             side: PopupSide::Below,
-            gap: 5,
+            gap: match kind {
+                // As the menus of the other apps' bars, 4 under the bar.
+                MenuKind::Mode | MenuKind::Bar => BAR + 4 - anchor.bottom(),
+                _ => 5,
+            },
             size: (w as u32, h.max(1) as u32),
         });
         self.menu = Some(menu);
+        // The bar's button shows that its menu is open.
+        self.rebuild();
     }
 
     fn close_menu(&mut self, ctl: &mut Ctl) {
         if let Some(menu) = self.menu.take() {
             ctl.destroy(menu.surface);
+            self.rebuild();
         }
     }
 
@@ -1346,6 +1414,7 @@ impl CalcApp {
             for rect in self.ui.take_damage().rects() {
                 ctl.damage(surface, *rect);
             }
+            ctl.set_bar_items(surface, self.bar_items.clone());
         }
     }
 
@@ -1391,10 +1460,17 @@ impl App for CalcApp {
                 self.rebuild();
                 self.apply_blur(ctl);
                 self.ui.take_damage();
+                self.flush(ctl);
+            }
+            Event::WindowLook { surface, look } if Some(surface) == self.surface => {
+                self.set_bar(window_bar::Place::of(&look));
+                self.flush(ctl);
             }
             Event::Closed { surface } => {
                 if self.menu.as_ref().is_some_and(|m| m.surface == surface) {
                     self.menu = None;
+                    self.rebuild();
+                    self.flush(ctl);
                 } else if Some(surface) == self.surface {
                     if let Some(w) = self.worker.take() {
                         drop(w);
@@ -1484,6 +1560,10 @@ impl App for CalcApp {
             return;
         }
         for rect in View::frame(&mut self.ui, now).rects() {
+            ctl.damage(surface, *rect);
+        }
+        self.settle_history();
+        for rect in self.ui.take_damage().rects() {
             ctl.damage(surface, *rect);
         }
     }

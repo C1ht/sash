@@ -206,9 +206,7 @@ such as window titles and notifications, is never logged.
 </details>
 
 Every picture is drawn by Sash itself, by the real shell and the real apps, on a made-up
-computer: the person, files, apps, networks and pictures in them do not exist. They show
-the newest work: the new window bar, archives in Files and the DM Sans typeface are being
-tested and come to this repository with the next update.
+computer: the person, files, apps, networks and pictures in them do not exist.
 
 ## Features
 
@@ -245,6 +243,7 @@ tested and come to this repository with the next update.
 | Text Editor | Tabs, a folder at the side, find and replace, highlighting for Markdown, shell scripts, TOML, INI and JSON |
 | Gallery | Pictures and videos by date, with simple editing |
 | System monitor | Apps and processes, and what the computer is doing |
+| Terminal | A shell with colours, history and safe pasting; tabs and search are being built |
 | Calculator | Basic and scientific, history, units and currency |
 | Calendar | Calendars on your computer, and read-only ones by link |
 
@@ -302,7 +301,7 @@ A few keys to start with (`mod` is Super, or Alt when Sash runs in a window):
 | Keys | Action |
 | --- | --- |
 | mod+Space | Open the launcher |
-| mod+Return | Start a terminal |
+| mod+Return | Open the Terminal |
 | mod+C | Close the window |
 | mod+F | Switch the window between tiled and floating |
 | mod+arrows | Tiled: move the focus. Floating: snap the window |
@@ -323,7 +322,7 @@ consoles.
 | `sash-wm` | The compositor and window manager, built on [Smithay](https://github.com/Smithay/smithay) |
 | `sash-shell` | The dock, the launcher, quick settings, notifications, the lock screen (one program) and the login screen |
 | `sash-dm` | The display manager |
-| `sash-settings`, `sash-files`, `sash-software`, `sash-text-editor`, `sash-gallery`, `sash-system-monitor`, `sash-calculator`, `sash-calendar` | The apps |
+| `sash-settings`, `sash-files`, `sash-software`, `sash-text-editor`, `sash-gallery`, `sash-system-monitor`, `sash-calculator`, `sash-calendar`, `sash-terminal` | The apps |
 | `sash-ui` | The UI toolkit they are all made with |
 | `sash-text` | Text shaping and rendering |
 | `sash-theme` | The colours and sizes of the design, light and dark |

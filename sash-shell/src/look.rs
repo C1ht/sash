@@ -49,7 +49,6 @@ pub fn panel(ui: &mut Ui, kind: Glass, on: bool) {
         _ => PANEL_RADIUS,
     });
     ui.set_glass_kind(kind);
-    ui.set_dm_sans(true);
     ui.set_glass(on);
 }
 

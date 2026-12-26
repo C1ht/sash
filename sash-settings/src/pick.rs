@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Wallpapers you pick (owner, 2026-12-18): the Appearance page's Add opens the file
-//! dialog through the desktop portal (org.freedesktop.portal.FileChooser.OpenFile on
-//! the session bus; Sash's own dialog, served by sash-shell), and the pictures picked
+//! dialog through the desktop portal (sash_files::choose; Sash's own
+//! dialog, served by sash-shell), and the pictures picked
 //! are kept in a small file under ~/.local/state/sash/ until removed.
-//!
-//! The portal's Request pattern: the Response signal on the request object is listened
-//! for (a match rule on the path the `handle_token` predicts) before OpenFile is
-//! called; a portal that hands back another path is followed there too. The answer is
-//! taken only from the connection that answered the call, and a portal that goes away
-//! before answering ends the wait (NameOwnerChanged), so Add is never left waiting.
 //!
 //! Paths are the user's data (client text): never logged or recorded. Only local
 //! `file://` URIs of pictures the wallpaper accepts are kept (sash-wm's `wallpaper`
@@ -21,10 +15,10 @@ use std::{
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
 };
 
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use sash_files::choose::{self, Answer};
+use zbus::zvariant::Value;
 
 /// The kept list holds at most this many pictures (PROPOSAL).
 pub const MAX_PICKS: usize = 34;
@@ -36,11 +30,6 @@ pub const FILE: &str = "wallpapers";
 const MAX_FILE: u64 = (MAX_PICKS * (MAX_PATH + 1)) as u64;
 /// URIs read from one answer at most (the dialog's own cap is 1024).
 const MAX_URIS: usize = 1024;
-
-const PORTAL: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
-const REQUEST: &str = "org.freedesktop.portal.Request";
 
 /// What a pick came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,161 +106,22 @@ fn filters() -> Vec<(String, Vec<(u32, String)>)> {
     vec![("Pictures".to_owned(), patterns)]
 }
 
-/// The request path a token gives: the portal's documented
-/// `/org/freedesktop/portal/desktop/request/SENDER/TOKEN`.
-fn request_path(unique: &str, token: &str) -> String {
-    let sender = unique.trim_start_matches(':').replace('.', "_");
-    format!("{PORTAL_PATH}/request/{sender}/{token}")
-}
-
-fn add_match(dbus: &zbus::blocking::fdo::DBusProxy<'_>, rule: &str) -> bool {
-    zbus::MatchRule::try_from(rule)
-        .ok()
-        .is_some_and(|r| dbus.add_match_rule(r).is_ok())
-}
-
 /// Opens the file dialog over `connection` (a connection of its own: its match rules
 /// end with it) and waits for the answer.
 pub fn pick_pictures(connection: &zbus::blocking::Connection) -> Picked {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let failed = Picked::Unavailable(Unavailable::Failed);
-    let Some(unique) = connection.unique_name().map(|n| n.as_str().to_owned()) else {
-        return Picked::Unavailable(Unavailable::NoBus);
-    };
-    let token = format!(
-        "sash_settings_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let expected = request_path(&unique, &token);
-    let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(connection) else {
-        return failed;
-    };
-    // Listened for before the call, so an answer that comes at once is not missed.
-    let messages = zbus::blocking::MessageIterator::from(connection);
-    if !add_match(
-        &dbus,
-        &format!("type='signal',interface='{REQUEST}',member='Response',path='{expected}'"),
-    ) {
-        return failed;
+    let options = HashMap::from([
+        ("multiple", Value::from(true)),
+        ("modal", Value::from(false)),
+        ("accept_label", Value::from("Add")),
+        ("filters", Value::from(filters())),
+    ]);
+    match choose::open_file(connection, "Add wallpapers", options) {
+        Answer::Uris(uris) => pictures_from(&uris),
+        Answer::Cancelled => Picked::Cancelled,
+        Answer::NoBus => Picked::Unavailable(Unavailable::NoBus),
+        Answer::NoPortal => Picked::Unavailable(Unavailable::NoPortal),
+        Answer::Failed => Picked::Unavailable(Unavailable::Failed),
     }
-    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-    options.insert("handle_token", Value::from(token.as_str()));
-    options.insert("multiple", Value::from(true));
-    options.insert("modal", Value::from(false));
-    options.insert("accept_label", Value::from("Add"));
-    options.insert("filters", Value::from(filters()));
-    let reply = connection.call_method(
-        Some(PORTAL),
-        PORTAL_PATH,
-        Some(FILE_CHOOSER),
-        "OpenFile",
-        &("", "Add wallpapers", options),
-    );
-    let reply = match reply {
-        Ok(r) => r,
-        Err(zbus::Error::MethodError(name, _, _))
-            if matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.ServiceUnknown"
-                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                    | "org.freedesktop.DBus.Error.UnknownMethod"
-                    | "org.freedesktop.DBus.Error.UnknownInterface"
-                    | "org.freedesktop.DBus.Error.UnknownObject"
-            ) =>
-        {
-            return Picked::Unavailable(Unavailable::NoPortal);
-        }
-        Err(_) => return failed,
-    };
-    let Some(portal) = reply.header().sender().map(|s| s.as_str().to_owned()) else {
-        return failed;
-    };
-    let Ok(handle) = reply.body().deserialize::<OwnedObjectPath>() else {
-        return failed;
-    };
-    let handle = handle.as_str().to_owned();
-    if handle != expected
-        && !add_match(
-            &dbus,
-            &format!("type='signal',interface='{REQUEST}',member='Response',path='{handle}'"),
-        )
-    {
-        return failed;
-    }
-    // The portal going away ends the wait.
-    if !add_match(
-        &dbus,
-        &format!(
-            "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
-             member='NameOwnerChanged',arg0='{portal}'"
-        ),
-    ) {
-        return failed;
-    }
-    let gone = |dbus: &zbus::blocking::fdo::DBusProxy<'_>| {
-        zbus::names::BusName::try_from(portal.as_str())
-            .ok()
-            .is_none_or(|n| !dbus.name_has_owner(n).unwrap_or(false))
-    };
-    if gone(&dbus) {
-        return failed;
-    }
-    for message in messages {
-        let Ok(message) = message else {
-            return failed;
-        };
-        if message.message_type() != zbus::message::Type::Signal {
-            continue;
-        }
-        let header = message.header();
-        let (Some(interface), Some(member), Some(path), Some(sender)) = (
-            header.interface(),
-            header.member(),
-            header.path(),
-            header.sender(),
-        ) else {
-            continue;
-        };
-        match (interface.as_str(), member.as_str()) {
-            ("org.freedesktop.DBus", "NameOwnerChanged")
-                if sender.as_str() == "org.freedesktop.DBus" =>
-            {
-                let Ok((name, _, new)) = message.body().deserialize::<(String, String, String)>()
-                else {
-                    continue;
-                };
-                if name == portal && new.is_empty() {
-                    return failed;
-                }
-            }
-            (REQUEST, "Response")
-                if sender.as_str() == portal
-                    && (path.as_str() == expected || path.as_str() == handle) =>
-            {
-                let Ok((code, results)) = message
-                    .body()
-                    .deserialize::<(u32, HashMap<String, OwnedValue>)>()
-                else {
-                    return failed;
-                };
-                return match code {
-                    0 => {
-                        let uris: Vec<String> = results
-                            .get("uris")
-                            .and_then(|v| v.try_clone().ok())
-                            .and_then(|v| Vec::<String>::try_from(v).ok())
-                            .unwrap_or_default();
-                        pictures_from(&uris)
-                    }
-                    1 => Picked::Cancelled,
-                    _ => failed,
-                };
-            }
-            _ => {}
-        }
-    }
-    failed
 }
 
 /// The pictures among the URIs an answer gave (the first MAX_URIS), each once.
@@ -358,7 +208,7 @@ impl Picks {
             && let Ok(meta) = std::fs::symlink_metadata(f)
             && meta.is_file()
             && meta.len() <= MAX_FILE
-            && let Ok(text) = std::fs::read_to_string(f)
+            && let Ok(text) = sash_ui::plain::read_text(f, MAX_FILE)
         {
             for line in text.lines() {
                 if list.len() == MAX_PICKS {
@@ -504,10 +354,6 @@ mod tests {
         let f = filters();
         assert!(f[0].1.contains(&(0, "*.[pP][nN][gG]".to_owned())));
         assert!(f[0].1.contains(&(1, "image/svg+xml".to_owned())));
-        assert_eq!(
-            request_path(":1.42", "t_1"),
-            "/org/freedesktop/portal/desktop/request/1_42/t_1"
-        );
     }
 
     fn scratch(tag: &str) -> PathBuf {

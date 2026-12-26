@@ -11,8 +11,8 @@
 //! the top as the lock screen does (the same 233 ms and curve; at once with animations
 //! off), over nothing: there is no session under it yet. When sash-wm keeps the last
 //! picture until the desktop's first one (`with_stay`), it does not rise: it would leave an
-//! empty screen up for that time. It fades to the clock instead (last.rs), and the desktop
-//! lets that rise.
+//! empty screen up for that time. It stays as it is, and sash-wm fades it to the clock
+//! (last.rs) when the desktop is ready, which lets that rise.
 
 use std::time::Duration;
 
@@ -139,7 +139,9 @@ impl Greeter {
                 screen.configure(size);
             }
             ctl.damage_all(surface);
-        } else if self.others.iter().any(|(_, s)| *s == surface) {
+        } else if self.others.iter().any(|(_, s)| *s == surface)
+            || self.last.is_some_and(|last| last.surface == surface)
+        {
             self.show_clock(surface, ctl);
         }
         // The picture follows the main display's size, on every display.
@@ -219,6 +221,11 @@ impl Greeter {
     /// what is typed kept.
     pub(super) fn closed(&mut self, surface: SurfaceId, ctl: &mut Ctl) {
         self.forget_surface(surface);
+        if self.last.is_some_and(|last| last.surface == surface) {
+            // Its display went, or sash-wm has no room for it: without it then.
+            ctl.quit();
+            return;
+        }
         if Some(surface) != self.surface {
             self.others.retain(|(_, s)| *s != surface);
             return;
@@ -275,10 +282,10 @@ impl Greeter {
         self.input(input, now, ctl);
     }
 
-    /// The session starts once the greeter is gone: the screens rise off the top, then
-    /// it exits.
+    /// The session starts once the greeter is gone: the screens rise off the top, or the
+    /// last picture is drawn, then it exits.
     pub(super) fn leave(&mut self, ctl: &mut Ctl) {
-        if self.fade_to_last(ctl) {
+        if self.draw_last(ctl) {
             return;
         }
         if self.stays || !self.animations() || self.size.is_none() {
@@ -299,7 +306,7 @@ impl Greeter {
             return;
         };
         if self.last.is_some() {
-            // sash-wm showed no frame of it: the session does not wait.
+            // sash-wm took no frame of it: the session does not wait.
             ctl.quit();
             return;
         }
@@ -322,7 +329,11 @@ pub(super) fn risen(h: u32, t: f32) -> [i32; 4] {
 }
 
 /// A layer surface over a whole output, above everything.
-fn full_screen(namespace: &str, keyboard: Keyboard, output: Option<OutputId>) -> PanelSpec {
+pub(super) fn full_screen(
+    namespace: &str,
+    keyboard: Keyboard,
+    output: Option<OutputId>,
+) -> PanelSpec {
     PanelSpec {
         layer: Layer::Overlay,
         anchor: Edges {

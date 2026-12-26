@@ -518,6 +518,20 @@ impl Sash {
             .map(|e| (e.handle.wl_surface().clone(), draw_origin(e)))
     }
 
+    /// The surface sash-greeter named `namespace` on `monitor`, once drawn (farewell.rs),
+    /// and where it goes.
+    pub fn greeters_surface(
+        &self,
+        monitor: crate::monitors::MonitorId,
+        namespace: &str,
+    ) -> Option<(WlSurface, Point<i32, Logical>)> {
+        self.layers
+            .entries
+            .iter()
+            .find(|e| e.namespace == namespace && e.monitor == monitor && e.mapped.is_some())
+            .map(|e| (e.handle.wl_surface().clone(), draw_origin(e)))
+    }
+
     /// Places every layer surface again, gives each monitor's usable area to its layout
     /// when its mapped surfaces changed, and configures the surfaces whose size changed.
     pub fn update_layers(&mut self) {

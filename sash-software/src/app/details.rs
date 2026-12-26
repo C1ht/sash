@@ -12,7 +12,7 @@ use sash_ui::{
 };
 
 use super::{
-    Fetched, Job, LIST, Menu, Outcome, Page, SoftwareApp, Target, insets,
+    BAR, Fetched, Job, LIST, Menu, Outcome, Page, SoftwareApp, Target, insets,
     parts::{self, Pill, SMALL, STAR, count, date, hairline, size_text, space, time_left},
 };
 use crate::{
@@ -1030,8 +1030,9 @@ impl SoftwareApp {
         self.ui.add(
             layer,
             Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Flex(1))
+                .at(0, BAR)
+                .width(Size::Fixed(w))
+                .height(Size::Fixed((h - BAR).max(1)))
                 .radius(0.0)
                 .fill(Paint::Token(sash_theme::SHOTS_SCRIM)),
         );
@@ -1088,7 +1089,7 @@ impl SoftwareApp {
         let close = self.ui.add(
             layer,
             Node::stack()
-                .at(w - 34 - 13, 10)
+                .at(w - 34 - 13, BAR + 13)
                 .width(Size::Fixed(34))
                 .height(Size::Fixed(34))
                 .align(Align::Center)

@@ -145,13 +145,13 @@ impl SettingsApp {
         );
         self.picker(group, "icon_theme", "Icon theme", None, current, options);
         self.ui.add(group, hairline());
-        // The interface font: Manrope (the only family: no choice to make) and its
+        // The interface font: DM Sans (the only family: no choice to make) and its
         // size as a dropdown (the mockup's two dropdowns; owner kept the one font).
         let size = self.value("font.size").parse::<u32>().unwrap_or(13);
         let row = self.ui.add(group, self.row_node());
         self.text_pair(row, "Interface font", None);
         self.ui
-            .add(row, Node::label("Manrope").level(TextLevel::Secondary));
+            .add(row, Node::label("DM Sans").level(TextLevel::Secondary));
         let items = FONT_SIZES
             .iter()
             .map(|s| MenuItem::new(format!("{s} px")).chosen(*s == size))

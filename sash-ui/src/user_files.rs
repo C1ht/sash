@@ -59,7 +59,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn read_list(path: &Path) -> io::Result<String> {
     match fs::metadata(path) {
         Ok(m) if m.len() > MAX_LIST_BYTES => Err(io::Error::from(io::ErrorKind::FileTooLarge)),
-        Ok(_) => fs::read_to_string(path),
+        Ok(_) => crate::plain::read_text(path, MAX_LIST_BYTES),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(e),
     }

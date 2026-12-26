@@ -163,9 +163,9 @@ fn the_defaults_then_the_first_change_writes_them() {
     select(&mut app, "Projects");
     assert!(
         app.menu_labels(MenuKind::Items)
-            .contains(&("Add to Favourites", true))
+            .contains(&("Add to places", true))
     );
-    app.menu_choose(MenuKind::Items, "Add to Favourites");
+    app.menu_choose(MenuKind::Items, "Add to places");
     assert_eq!(
         shown(&app, &home),
         ["Documents", "Downloads", "Pictures", "Projects"]
@@ -173,7 +173,7 @@ fn the_defaults_then_the_first_change_writes_them() {
     assert_eq!(
         app.message(),
         &Message::Done {
-            text: "Added to Favourites".into(),
+            text: "Added to places".into(),
             undo: false
         }
     );
@@ -190,20 +190,18 @@ fn the_defaults_then_the_first_change_writes_them() {
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&file(&home)), 0o600);
     assert_eq!(mode(file(&home).parent().unwrap()), 0o700);
-    // Already a favourite: the entry is disabled; a file: too.
+    // Already a favourite: the entry is dimmed; a file has none.
     select(&mut app, "Projects");
     assert!(
         app.menu_labels(MenuKind::Items)
-            .contains(&("Add to Favourites", false))
+            .contains(&("Add to places", false))
     );
     select(&mut app, "notes.txt");
-    assert!(
-        app.menu_labels(MenuKind::Items)
-            .contains(&("Add to Favourites", false))
-    );
+    let rows = app.menu_labels(MenuKind::Items);
+    assert!(rows.iter().all(|r| r.0 != "Add to places"));
     // A name that needs escaping round-trips through the file.
     select(&mut app, "Odd name 50%");
-    app.menu_choose(MenuKind::Items, "Add to Favourites");
+    app.menu_choose(MenuKind::Items, "Add to places");
     assert!(text(&file(&home)).contains("/Odd%20name%2050%25\n"));
     app.reread_favourites();
     assert_eq!(shown(&app, &home).last().unwrap(), "Odd name 50%");
@@ -230,13 +228,14 @@ fn removing_keeps_other_lines_and_undo_puts_it_back() {
     assert_eq!(
         app.menu_labels(MenuKind::Favourite(1)),
         [
+            ("Open in a new tab", true),
             ("Move up", true),
             ("Move down", true),
-            ("Remove from Favourites", true)
+            ("Remove from places", true)
         ]
     );
     assert!(app.menu_issues(MenuKind::Favourite(1)).is_empty());
-    app.menu_choose(MenuKind::Favourite(1), "Remove from Favourites");
+    app.menu_choose(MenuKind::Favourite(1), "Remove from places");
     assert_eq!(shown(&app, &home), ["Documents", "Pictures"]);
     assert_eq!(
         text(&path),
@@ -249,7 +248,7 @@ fn removing_keeps_other_lines_and_undo_puts_it_back() {
     assert_eq!(
         app.message(),
         &Message::Done {
-            text: "Removed from Favourites".into(),
+            text: "Removed from places".into(),
             undo: true
         }
     );
@@ -282,12 +281,12 @@ fn moving_by_menu_keys_and_drag() {
     app.menu_choose(MenuKind::Favourite(0), "Move down");
     assert_eq!(shown(&app, &home), ["Downloads", "Documents", "Pictures"]);
     assert_eq!(
-        app.menu_labels(MenuKind::Favourite(0))[0],
+        app.menu_labels(MenuKind::Favourite(0))[1],
         ("Move up", false),
         "the first cannot go up"
     );
     assert_eq!(
-        app.menu_labels(MenuKind::Favourite(2))[1],
+        app.menu_labels(MenuKind::Favourite(2))[2],
         ("Move down", false)
     );
     // Alt+Up and Alt+Down while a favourite has the keyboard; it keeps it.
@@ -416,7 +415,7 @@ fn changes_on_disk_and_missing_folders() {
     assert!(app.control("Tunes").is_none(), "a label is client text");
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
     // A missing favourite can still be removed.
-    app.menu_choose(MenuKind::Favourite(1), "Remove from Favourites");
+    app.menu_choose(MenuKind::Favourite(1), "Remove from places");
     assert_eq!(shown(&app, &home), ["Music"]);
     // An empty file: no favourites but Home.
     std::fs::write(&path, b"").unwrap();
@@ -427,7 +426,7 @@ fn changes_on_disk_and_missing_folders() {
     std::fs::write(&path, &big).unwrap();
     app.reread_favourites();
     assert_eq!(shown(&app, &home), ["Documents", "Downloads", "Pictures"]);
-    assert!(!app.menu_labels(MenuKind::Favourite(0))[2].1);
+    assert!(!app.menu_labels(MenuKind::Favourite(0))[3].1);
     app.add_favourites(vec![home.join("Music")], None);
     assert_eq!(std::fs::read(&path).unwrap(), big, "never written");
 }

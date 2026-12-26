@@ -3,6 +3,8 @@
 //! End-to-end tests: a real wayland-client talks to sash-wm over a socket.
 
 mod account_menu;
+#[cfg(debug_assertions)] // frame_of is debug-only
+mod app_bars;
 mod arrangement;
 mod arrival;
 mod brightness;
@@ -21,6 +23,7 @@ mod dnd;
 mod dock_settings;
 mod dock_use;
 mod emoji;
+mod farewell;
 mod file_chooser;
 mod files_app;
 mod files_open;
@@ -83,11 +86,13 @@ mod shell_monitors;
 mod shell_protocol;
 mod show_desktop;
 mod signals;
+mod smooth;
 mod snapping;
 mod software_open;
 mod start_up;
 mod switcher;
 mod system_monitor;
+mod terminal;
 mod text_editor;
 mod tiled_resize;
 mod tiling;
@@ -96,6 +101,9 @@ mod trust;
 mod ui_scale;
 mod usable_area;
 mod widgets;
+mod window_bar;
+mod window_menu;
+mod window_row;
 mod window_size;
 mod workspace_shell;
 mod workspaces;

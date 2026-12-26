@@ -512,6 +512,7 @@ fn the_greeters_other_keys_and_bad_values_are_refused() {
         let wrong = [
             ("appearance", "dark", READ_ONLY),
             ("pointer.scroll_speed", "200", READ_ONLY),
+            ("pointer.smooth_scrolling", "off", READ_ONLY),
             ("power.sleep", "15", READ_ONLY),
             ("notifications.dnd", "on", READ_ONLY),
             ("monitor.trial", "keep", READ_ONLY),

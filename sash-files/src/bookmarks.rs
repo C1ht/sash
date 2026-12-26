@@ -267,7 +267,7 @@ pub fn read(path: &Path) -> Read {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
         _ => return Read::Unusable,
     }
-    let file = match std::fs::File::open(path) {
+    let file = match sash_ui::plain::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
         Err(_) => return Read::Unusable,
@@ -315,7 +315,9 @@ pub fn write(path: &Path, bookmarks: &Bookmarks) -> Result<bool, WriteError> {
         Ok(m) if m.file_type().is_symlink() => return Err(WriteError::Link),
         Ok(m) if !m.is_file() => return Err(WriteError::Unusable),
         Ok(m) => {
-            if m.len() == bytes.len() as u64 && std::fs::read(path).is_ok_and(|b| b == bytes) {
+            if m.len() == bytes.len() as u64
+                && sash_ui::plain::read(path, MAX_FILE).is_ok_and(|b| b == bytes)
+            {
                 return Ok(false);
             }
             m.permissions().mode() & 0o7777
@@ -342,6 +344,9 @@ pub fn write(path: &Path, bookmarks: &Bookmarks) -> Result<bool, WriteError> {
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        // Closed before the rename: closing it afterwards would tell every watcher a
+        // second time, under the file's own name.
+        drop(file);
         std::fs::rename(&tmp, path)?;
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
@@ -367,6 +372,7 @@ pub struct Watch {
     watch: nix::sys::inotify::WatchDescriptor,
     stop: Arc<AtomicBool>,
     changed: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Watch {
@@ -392,11 +398,14 @@ impl Watch {
             | AddWatchFlags::IN_MOVED_TO
             | AddWatchFlags::IN_CLOSE_WRITE
             | AddWatchFlags::IN_ATTRIB
+            | AddWatchFlags::IN_MOVE_SELF
             | AddWatchFlags::IN_ONLYDIR;
         let watch = inotify.add_watch(dir, flags).ok()?;
         let stop = Arc::new(AtomicBool::new(false));
         let changed = Arc::new(AtomicBool::new(false));
+        let gone = Arc::new(AtomicBool::new(false));
         let (reader, stopped, flag) = (inotify.clone(), stop.clone(), changed.clone());
+        let lost = gone.clone();
         std::thread::Builder::new()
             .name("files-bookmarks".into())
             .spawn(move || {
@@ -406,9 +415,27 @@ impl Watch {
                             if stopped.load(Ordering::Acquire) {
                                 return;
                             }
-                            if events.iter().any(|e| e.name.as_deref() == Some(&*name)) {
+                            // The folder itself was removed or moved: this watch sees
+                            // nothing more.
+                            let ended = events.iter().any(|e| {
+                                e.mask.intersects(
+                                    AddWatchFlags::IN_IGNORED | AddWatchFlags::IN_MOVE_SELF,
+                                )
+                            });
+                            // Events were dropped: the file's may be among them.
+                            let dropped = events
+                                .iter()
+                                .any(|e| e.mask.contains(AddWatchFlags::IN_Q_OVERFLOW));
+                            let named = events.iter().any(|e| e.name.as_deref() == Some(&*name));
+                            if ended {
+                                lost.store(true, Ordering::Release);
+                            }
+                            if ended || dropped || named {
                                 flag.store(true, Ordering::Release);
                                 wake();
+                            }
+                            if ended {
+                                return;
                             }
                         }
                         Err(Errno::EINTR) => {}
@@ -422,7 +449,13 @@ impl Watch {
             watch,
             stop,
             changed,
+            gone,
         })
+    }
+
+    /// Whether the folder was removed or moved, so this watch sees nothing more.
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
     }
 
     /// Whether the file changed since the last call.
@@ -650,6 +683,60 @@ mod tests {
         assert!(matches!(read(&path), Read::Found(_)));
         assert_eq!(write(&path, &b), Err(WriteError::Link));
         assert_eq!(std::fs::read(&target).unwrap(), b"file:///a\n");
+    }
+
+    #[test]
+    fn a_write_is_one_event_for_the_file() {
+        use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+        let s = Scratch::new("one-event");
+        let path = path_in(&s.0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let inotify = Inotify::init(InitFlags::IN_CLOEXEC | InitFlags::IN_NONBLOCK).unwrap();
+        let flags = AddWatchFlags::IN_ALL_EVENTS & !AddWatchFlags::IN_OPEN;
+        inotify.add_watch(path.parent().unwrap(), flags).unwrap();
+        for folder in ["/a", "/b"] {
+            write(&path, &Bookmarks::of(&[p(folder)])).unwrap();
+            let mut named = Vec::new();
+            while let Ok(events) = inotify.read_events() {
+                named.extend(
+                    events
+                        .iter()
+                        .filter(|e| e.name.as_deref() == path.file_name())
+                        .map(|e| e.mask)
+                        // Reading the old file to compare is no change.
+                        .filter(|m| {
+                            !m.intersects(
+                                AddWatchFlags::IN_ACCESS | AddWatchFlags::IN_CLOSE_NOWRITE,
+                            )
+                        }),
+                );
+            }
+            assert_eq!(named, [AddWatchFlags::IN_MOVED_TO]);
+        }
+    }
+
+    #[test]
+    fn the_watch_says_when_its_folder_is_gone() {
+        for moved in [false, true] {
+            let s = Scratch::new(if moved { "moved" } else { "removed" });
+            let path = path_in(&s.0);
+            let dir = path.parent().unwrap();
+            std::fs::create_dir_all(dir).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let watch = Watch::start(&path, move || {
+                let _ = tx.send(());
+            })
+            .expect("watched");
+            assert!(!watch.is_gone());
+            if moved {
+                std::fs::rename(dir, s.0.join("elsewhere")).unwrap();
+            } else {
+                std::fs::remove_dir(dir).unwrap();
+            }
+            rx.recv_timeout(Duration::from_secs(5)).expect("woken");
+            assert!(watch.is_gone());
+            assert!(watch.take_changed());
+        }
     }
 
     #[test]

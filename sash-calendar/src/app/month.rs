@@ -12,7 +12,7 @@ use sash_ui::{
     tree::{Align, Paint},
 };
 
-use super::{Area, CalendarApp, PAGE, TOOLBAR, Target, insets, parts::RADIUS};
+use super::{Area, BAR, CalendarApp, PAGE, Target, insets, parts::RADIUS};
 use crate::{arrange, date::Date};
 
 const NAMES: i32 = 29;
@@ -69,7 +69,7 @@ impl CalendarApp {
             self.text(cell, name, TextStyle::LABEL, TextLevel::Secondary);
         }
         let head = if width < 500 { 55 } else { 76 };
-        let room = self.size.1 - TOOLBAR - 1 - head - NAMES;
+        let room = self.size.1 - BAR - head - NAMES;
         let height = (room / 6).max(LEAST);
         let scroll = self.ui.add(
             page,

@@ -152,6 +152,10 @@ fn the_login_screen_stays_with_its_picture_and_serves_nobody() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("a timeout");
     assert_eq!(daemon.read(&mut [0; 8]).expect("the end"), 0);
+    assert!(
+        super::farewell::hangs_up(&daemon, 5_000u16),
+        "no fade: no copy is left"
+    );
     drop(daemon);
     // By then sash-greeter is reaped: sash-dm finds sash-wm alone in its session.
     assert!(!std::fs::exists(&stat).expect("proc"), "still a child");

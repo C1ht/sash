@@ -60,7 +60,7 @@ impl Probe {
                 app_id: "probe".into(),
                 size: (343, 233),
                 min_size: (144, 89),
-                own_bar: false,
+                fills_bar: false,
             })
         } else {
             ctl.create_layer(PanelSpec {

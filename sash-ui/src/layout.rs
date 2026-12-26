@@ -54,10 +54,11 @@ pub(crate) fn layout(tree: &mut Tree, area: Rect, measure: &mut Measure) {
     let root = tree.root();
     content_size(tree, root, measure, &mut content);
     tree.scroll_max.clear();
-    place(tree, root, area, None, &content);
+    place(tree, root, area, Clip::default(), &content);
     // Offsets of scroll containers no longer in the tree are forgotten.
     let live = std::mem::take(&mut tree.scroll_max);
     tree.scrolls.retain(|k, _| live.contains_key(k));
+    tree.rows.retain(|k, _| live.contains_key(k));
     tree.scroll_max = live;
 }
 
@@ -167,17 +168,37 @@ fn cross(size: Size, content: i32, align: Align, start: i32, space: i32) -> (i32
     (start + offset, len)
 }
 
+/// What a node's drawing is confined to: what shows of the scroll container it is in, and
+/// what of its parents in there it did not fit in (that part scrolls with it).
+#[derive(Clone, Copy, Default)]
+struct Clip {
+    port: Option<(NodeId, Rect)>,
+    inner: Option<Rect>,
+}
+
+impl Clip {
+    fn whole(&self) -> Option<Rect> {
+        match (self.port, self.inner) {
+            (Some((_, port)), Some(inner)) => Some(cut(inner, port)),
+            (Some((_, port)), None) => Some(port),
+            (None, inner) => inner,
+        }
+    }
+}
+
 fn place(
     tree: &mut Tree,
     id: NodeId,
     frame: Rect,
-    clip: Option<Rect>,
+    clip: Clip,
     content: &HashMap<NodeId, (i32, i32)>,
 ) {
     let Some(node) = tree.get_mut(id) else { return };
     node.frame = frame;
-    node.clip = clip;
-    let shown = clip.map_or(frame, |c| cut(frame, c));
+    node.clip = clip.whole();
+    node.port = clip.port.map(|(id, _)| id);
+    node.port_clip = clip.inner;
+    let shown = node.clip.map_or(frame, |c| cut(frame, c));
     node.rect = shown;
     let Kind::Container(c) = &node.kind else {
         return;
@@ -189,7 +210,8 @@ fn place(
     let (laid, inner_clip) = match scroll {
         Some(key) => {
             let tall = content.get(&id).map_or(0, |c| c.1).max(frame.h);
-            let max = tall - frame.h;
+            // A list goes as far as its rows say, whichever of them are built.
+            let max = tree.rows.get(key).map_or(tall - frame.h, |r| r.max());
             let offset = tree.scrolls.get(key).copied().unwrap_or(0).clamp(0, max);
             if offset == 0 {
                 tree.scrolls.remove(key);
@@ -199,7 +221,10 @@ fn place(
             tree.scroll_max.insert(key, max);
             (
                 Rect::new(frame.x, frame.y - offset, frame.w, tall),
-                Some(shown),
+                Clip {
+                    port: Some((id, shown)),
+                    inner: None,
+                },
             )
         }
         None => (frame, clip),
@@ -324,15 +349,15 @@ fn place(
 /// parent's inner rectangle): the frame is cut to the area's width only; a child that
 /// does not lie inside the area (or sits in a scroll container) is clipped to the area
 /// within the parent's own clip.
-fn fit(rect: Rect, area: Rect, clip: Option<Rect>, scrolled: bool) -> (Rect, Option<Rect>) {
+fn fit(rect: Rect, area: Rect, clip: Clip, scrolled: bool) -> (Rect, Clip) {
     let wide = cut(rect, Rect::new(area.x, rect.y, area.w, rect.h.max(0)));
     let frame = Rect::new(wide.x, rect.y, wide.w, rect.h.max(0));
     let fits = frame.w == rect.w.max(0) && frame.y >= area.y && frame.y + frame.h <= area.bottom();
     if fits && !scrolled {
         return (frame, clip);
     }
-    let bound = clip.map_or(area, |c| cut(area, c));
-    (frame, Some(bound))
+    let inner = Some(clip.inner.map_or(area, |c| cut(area, c)));
+    (frame, Clip { inner, ..clip })
 }
 
 /// `rect` cut to `area`, each axis on its own (a child with no height keeps its width).

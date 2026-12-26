@@ -26,6 +26,7 @@
 | mod+. | mod | Emoji and characters: open the picker beside the text cursor, or close it | all |
 | mod+D | mod | Show the desktop, minimizing every window, and give its items the keyboard; again, bring the windows back | all |
 | mod+T | mod | Give the dock the keyboard (arrows move, Enter opens, Menu opens the menu, Escape or this again gives it back) | all |
+| mod+W | mod | The focused window's menu: minimize, maximize, keep on top, move to workspace, close | all |
 | mod+Shift+F | mod+Shift | Float all windows on the workspace | all |
 | mod+Shift+T | mod+Shift | Tile all windows on the workspace | all |
 | mod+Ctrl+H | mod+Ctrl | Move the window 34 px left (floats a tiled window) | all |
@@ -55,7 +56,7 @@
 | mod+Shift+S | mod+Shift | Open the screenshot tool, as Print does (for keyboards without a Print key) | all |
 | Shift+Print | Shift alone | Screenshot of the whole screen at once: saved to Pictures/Screenshots and copied | all |
 | Alt+Print | Alt, no Ctrl or Super | Screenshot of the focused window | all |
-| mod+Return | mod | Start a terminal (recovery: also when the shell is not running) | all |
+| mod+Return | mod | Open a Terminal; another terminal when it cannot start (also when the shell is not running) | all |
 | mod+Shift+Return | mod+Shift | Start the shell again (recovery: the dock and the launcher) | all |
 | Super+Alt+S | Super+Alt, no Ctrl or Shift | Start or stop the screen reader (also on the lock screen) | all |
 | mod+Ctrl+S | mod+Ctrl | Start or stop the screen reader, also inside another desktop that keeps Super | all |
@@ -101,6 +102,9 @@ The bar and border sash-wm draws (M11b) are used with the plain mouse. They add 
 |---|---|---|
 | click on the close button | Close the window | mod+C |
 | click on the maximize button | Maximize; on a maximized window, restore | mod+Up, mod+Down |
+| click on the minimize button | Minimize; the dock restores it | mod+M |
+| double click on the bar | Maximize; on a maximized window, restore | mod+Up, mod+Down |
+| right click on the bar | The window's menu | mod+W |
 | left drag on the bar | Move the window, with snap zones for a floating window (as mod+left drag) | mod+Ctrl+H, mod+Ctrl+J, mod+Ctrl+K, mod+Ctrl+L, mod+left drag |
 | left drag on a resize zone (edges and corners) | Resize from that edge or corner; tiled: moves the split (as mod+right drag) | mod+Ctrl+Shift+H, mod+Ctrl+Shift+J, mod+Ctrl+Shift+K, mod+Ctrl+Shift+L, mod+right drag |
 | any press on the bar or border | Focus and raise the window (never delivered to it) | mod+Left, mod+Down, mod+Up, mod+Right, Alt+Tab |

@@ -52,7 +52,7 @@ impl XdgShellHandler for Sash {
         self.add_toplevel(Window::new_wayland_window(surface.clone()));
         // A KDE server-decoration mode asked for before the toplevel existed.
         if let Some(server_side) = kde {
-            self.set_server_side(&surface, server_side, false);
+            self.set_server_side(&surface, server_side);
         }
     }
 
@@ -107,6 +107,16 @@ impl XdgShellHandler for Sash {
         self.client_drag(&surface, &seat, serial, DragKind::Move);
     }
 
+    fn show_window_menu(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: WlSeat,
+        serial: Serial,
+        _location: smithay::utils::Point<i32, Logical>,
+    ) {
+        self.client_window_menu(&surface, &seat, serial);
+    }
+
     fn resize_request(
         &mut self,
         surface: ToplevelSurface,
@@ -125,15 +135,16 @@ impl XdgShellHandler for Sash {
         self.client_state_request(surface.wl_surface(), StateRequest::Maximize(false));
     }
 
-    /// Only a first-party app that draws its own top row minimizes itself (its
-    /// minimize button: what the bar's does); any other app's request is ignored, as
-    /// before.
+    /// The minimize button an app draws itself (GTK's header bars have one since the
+    /// window bar of design 89): honoured for the window with the keyboard, which the press
+    /// on the button gave it; ignored for any other.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         let Some(id) = self
             .windows
             .by_surface(surface.wl_surface())
-            .filter(|m| m.integrated && m.mapped)
+            .filter(|m| m.mapped)
             .map(|m| m.id)
+            .filter(|id| self.windows.focused() == Some(*id))
         else {
             return;
         };

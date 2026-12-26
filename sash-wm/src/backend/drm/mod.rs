@@ -80,7 +80,7 @@ use smithay::{
             compositor::{DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
         },
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{ImportDma, element::memory::MemoryRenderBuffer, gles::GlesRenderer},
@@ -215,8 +215,8 @@ struct Drm {
 struct Waiting {
     /// One per planned head, in the same order; then those of displays that went.
     outputs: Vec<Output>,
-    /// The display under the login screen's last picture (takeover.rs, `handed_over`).
-    before: Option<Found>,
+    /// The display under the login screen's picture (takeover.rs, `handed_over`), and when.
+    before: Option<(Found, Duration)>,
     turn: Turn,
     /// The timer that asks for DRM master again is armed.
     asking: bool,
@@ -821,7 +821,7 @@ fn take_over(
     head: &Planned,
     surface: &DrmSurface,
     mode: &Mode,
-    before: Option<&Found>,
+    before: Option<&(Found, Duration)>,
 ) -> Start {
     if !device.is_atomic() {
         return Start::Reset("the driver has no atomic modesetting");
@@ -848,7 +848,9 @@ fn take_over(
         }
     };
     let found = Found {
-        handed_over: before.is_some_and(|before| takeover::handed_over(before, &found, ours)),
+        handed_over: before.is_some_and(|(before, at)| {
+            takeover::handed_over(before, &found, now().saturating_sub(*at), ours)
+        }),
         ..found
     };
     tracing::debug!(?before, ?found, ?ours, "the display as it was found");
@@ -864,10 +866,11 @@ fn take_over(
 
 /// The display while the login screen is in front, for `takeover::handed_over`. Reading
 /// needs no DRM master.
-fn look_before(device: &DrmDevice, head: &Planned) -> Option<Found> {
+fn look_before(device: &DrmDevice, head: &Planned) -> Option<(Found, Duration)> {
     look_at_display(device, (head.probed.handle, head.crtc), &head.candidates[0])
         .inspect_err(|err| tracing::warn!(err, "the display's state could not be read"))
         .ok()
+        .map(|found| (found, now()))
 }
 
 /// Whether this process is DRM master. An ioctl only the master may use, with nothing to
@@ -893,6 +896,17 @@ fn log_step(state: &Sash, step: &'static str, took: Option<Duration>) {
     );
 }
 
+/// A context whose work the graphics card takes before the apps' ("Keep the desktop
+/// smooth", owner, 2026-12-23), where the driver has priorities and grants it; else one as
+/// before. Not part of the switch: it takes nothing from anyone while nothing competes.
+/// (A driver may lower it without an error; Smithay logs what it is.)
+fn context(display: &EGLDisplay) -> Result<EGLContext, smithay::backend::egl::Error> {
+    EGLContext::new_with_priority(display, ContextPriority::High).or_else(|err| {
+        tracing::info!(%err, "no graphics context with a high priority; one without");
+        EGLContext::new(display)
+    })
+}
+
 /// What everything is drawn with, on the device's descriptor.
 fn rendering(
     fd: &DrmDeviceFd,
@@ -900,7 +914,7 @@ fn rendering(
     let gbm = GbmDevice::new(fd.clone()).map_err(|err| format!("GBM device: {err}"))?;
     // Safety: the display and context live as long as the renderer that owns them.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|err| format!("EGL: {err}"))?;
-    let context = EGLContext::new(&display).map_err(|err| format!("EGL context: {err}"))?;
+    let context = context(&display).map_err(|err| format!("EGL context: {err}"))?;
     let renderer =
         unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GLES renderer: {err}"))?;
     Ok((gbm, display, renderer))
@@ -1373,7 +1387,7 @@ fn take_display(
     device: &mut DrmDevice,
     planned: &[Planned],
     lit: &Lit,
-    before: Option<&Found>,
+    before: Option<&(Found, Duration)>,
 ) -> Result<Start, String> {
     let how = match lit.as_slice() {
         [(i, surface, mode)] if planned.len() == 1 => {
@@ -1858,6 +1872,10 @@ fn insert_sources(
             }
             let steps = match event {
                 SessionEvent::PauseSession => {
+                    if server.state.login_is_over() {
+                        // Nobody sees it any more.
+                        server.state.end_farewell();
+                    }
                     drm.resume = None;
                     drm.tracker.pause()
                 }
@@ -1998,14 +2016,15 @@ fn session_while_waiting(drm: &Rc<RefCell<Drm>>, event: SessionEvent, state: &mu
     }
 }
 
-/// The input devices while waiting (waiting.rs): with the session, from its activation.
+/// The input devices while waiting (waiting.rs): with the session, once the display lets it
+/// wait.
 fn follow_input(drm: &Rc<RefCell<Drm>>, state: &mut Sash) {
     let (step, libinput) = {
         let mut drm = drm.borrow_mut();
         let Some(waiting) = &mut drm.waiting else {
             return;
         };
-        (waiting.turn.input(), drm.libinput.clone())
+        (waiting.turn.input(now()), drm.libinput.clone())
     };
     match (step, libinput) {
         (waiting::Input::Open, _) => open_input(drm, state),
@@ -2066,7 +2085,10 @@ fn take_turn(drm: &Rc<RefCell<Drm>>, state: &mut Sash) {
             if let Some(waiting) = &mut drm.borrow_mut().waiting {
                 waiting.asking = false;
             }
-            take_turn(&drm, &mut server.state);
+            follow_input(&drm, &mut server.state);
+            if server.state.fatal.is_none() {
+                take_turn(&drm, &mut server.state);
+            }
         }
         TimeoutAction::Drop
     });
@@ -2150,6 +2172,7 @@ fn input_event(
     event: InputEvent<LibinputInputBackend>,
     server: &mut Server,
 ) {
+    let _timed = crate::stall::time(crate::stall::Part::Input);
     match event {
         InputEvent::DeviceAdded { mut device } => {
             let name = device.name().to_string();
@@ -2195,7 +2218,8 @@ impl Drm {
     }
 
     /// READY to sash-dm, if it is time: the shell has drawn, or took too long (`late`).
-    /// The login screen's last picture is looked at now, right before sash-dm may switch.
+    /// The login screen's picture is looked at now, right before it fades and sash-dm
+    /// switches.
     fn say_ready(&mut self, late: bool, state: &mut Sash) {
         let Some(waiting) = &mut self.waiting else {
             return;
@@ -2433,9 +2457,15 @@ impl Drm {
         let Some(m) = self.monitor_of(h, state) else {
             return;
         };
+        // The login is over: only a picture that fades is drawn (farewell.rs).
+        let over = state.login_is_over();
+        if over && !state.farewell_draws(m) {
+            return;
+        }
         if std::mem::take(&mut self.heads[h].modeset_pending) {
             self.force_modeset(h);
         }
+        let _timed = crate::stall::time(crate::stall::Part::Frames);
         state.flush_pending_arrange();
         let start = Instant::now();
         // The pacer's schedule counts from the start of rendering, not its end.
@@ -2453,7 +2483,7 @@ impl Drm {
         let scale = output::scale_of(&self.heads[h].output);
         // The cursor only on the head under the pointer (its cursor plane follows).
         let mut elements = Vec::new();
-        if single || state.pointer_monitor() == m {
+        if !over && (single || state.pointer_monitor() == m) {
             elements.extend(render::monitor_cursor_elements(
                 state,
                 &mut self.renderer,
@@ -2476,6 +2506,11 @@ impl Drm {
             m,
             scale,
         ));
+        if over && elements.is_empty() {
+            // It cannot be drawn: what is on the display stays.
+            state.end_farewell();
+            return;
+        }
         let locked_drawn = state.take_lock_drawn_on(m);
         let result = self.heads[h].compositor.render_frame(
             &mut self.renderer,
@@ -2584,6 +2619,11 @@ impl Drm {
             if unchanged && locked_drawn {
                 state.lock_frame_presented_on(m, true);
             }
+            if unchanged {
+                state.farewell_flipped(state.windows.monitor(m).id);
+                // The rising picture's last frame: no flip comes to look for it.
+                self.want_input(state);
+            }
             self.idle_frame_callbacks(h, state);
         }
         // (A failed frame showed nothing: the callbacks come with the one that is.)
@@ -2624,10 +2664,14 @@ impl Drm {
             return;
         }
         let paused = self.tracker.is_paused();
-        if !self
-            .startup
-            .open_input(state.shell_picture(), paused, now())
-        {
+        // The login screen's picture rises first: nothing moves while they are opened.
+        let rises = state.arrival.get_mut().is_moving(Instant::now());
+        let picture = if rises {
+            Picture::Nothing
+        } else {
+            state.shell_picture()
+        };
+        if !self.startup.open_input(picture, paused, now()) {
             return;
         }
         let this = self.this.clone();
@@ -2720,7 +2764,7 @@ impl Drm {
     /// reset, so the next frames are drawn in full. Windows' buffers and the cursor are
     /// imported into the new renderer as they are drawn: no client has to commit.
     fn rebuild_renderer(&mut self) -> Result<(), String> {
-        let context = EGLContext::new(&self.egl_display).map_err(|e| e.to_string())?;
+        let context = context(&self.egl_display).map_err(|e| e.to_string())?;
         let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| e.to_string())?;
         self.renderer = renderer;
         for head in &mut self.heads {
@@ -2926,6 +2970,7 @@ impl Drm {
         if let Some(m) = self.monitor_of(h, state) {
             let id = state.windows.monitor(m).id;
             state.arrival_flipped(id);
+            state.farewell_flipped(id);
         }
         if self.startup.flipped() {
             log_step(state, "first frame on the display", None);
@@ -3061,6 +3106,11 @@ impl Drm {
         let inserted = state.loop_handle.insert_source(timer, move |_, _, server| {
             if let Some(drm) = this.upgrade() {
                 let mut drm = drm.borrow_mut();
+                // A probe holds everything up: not while the login screen's picture rises.
+                if server.state.arrival.get_mut().is_moving(Instant::now()) {
+                    drm.arm_recheck(now() + recheck::RISING, &mut server.state);
+                    return TimeoutAction::Drop;
+                }
                 match drm.recheck.fired(now()) {
                     recheck::Fired::Run => drm.recheck_connectors(&mut server.state),
                     recheck::Fired::WaitUntil(at) => drm.arm_recheck(at, &mut server.state),

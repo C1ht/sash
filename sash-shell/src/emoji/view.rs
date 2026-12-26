@@ -40,8 +40,8 @@ const STRIP_PADDING: i32 = 5;
 const STRIP_RADIUS: f32 = 13.0;
 const EDGE: i32 = 8;
 const LABEL: i32 = 25;
-const EMOJI: TextStyle = TextStyle::new(25.0, 400).dm_sans();
-const CHARACTER: TextStyle = TextStyle::new(21.0, 500).dm_sans();
+const EMOJI: TextStyle = TextStyle::new(25.0, 400);
+const CHARACTER: TextStyle = TextStyle::new(21.0, 500);
 const SCROLL: &str = "emoji";
 
 /// The tabs: their names and glyphs. The first is Recent, the last the characters.
@@ -353,7 +353,7 @@ impl Picker {
                 TextLevel::Secondary,
             ),
         ] {
-            let label = Node::label(text).text_style(style.dm_sans()).level(level);
+            let label = Node::label(text).text_style(style).level(level);
             let label = self.ui.add(column, label);
             let most = SIZE.0 as i32 - 2 * PADDING;
             if self.ui.natural_size_of(label).0 > most {
@@ -492,7 +492,7 @@ impl Picker {
                     });
                 let row = self.ui.add(self.content, row);
                 let name = Node::label(*name)
-                    .text_style(TextStyle::HEADER.dm_sans())
+                    .text_style(TextStyle::HEADER)
                     .level(TextLevel::Secondary);
                 self.ui.add(row, name);
                 (row, Vec::new())
@@ -781,7 +781,7 @@ impl Picker {
                 .ring(Paint::Token(colors.edge), 1.0)
                 .radius(SMALL_RADIUS),
         );
-        let text = Node::label(name).text_style(TextStyle::LABEL.dm_sans());
+        let text = Node::label(name).text_style(TextStyle::LABEL);
         let text = self.ui.add(label, text);
         self.ui.end_batch();
         let most = SIZE.0 as i32 - 2 * EDGE - 20;

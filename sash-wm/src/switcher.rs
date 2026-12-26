@@ -32,6 +32,7 @@ use smithay::{
 
 use crate::{
     layout::{Rect, WindowId},
+    render::OutputElement,
     rounded::MaskedSurface,
     state::Sash,
 };
@@ -414,7 +415,7 @@ pub fn preview_elements(
     surface: &WlSurface,
     origin: Point<i32, Logical>,
     scale: Scale<f64>,
-) -> Vec<Preview> {
+) -> Vec<OutputElement> {
     let Some(open) = state.switcher.open.as_ref().filter(|o| o.shown) else {
         return Vec::new();
     };
@@ -459,7 +460,7 @@ pub(crate) fn window_into(
     program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
     scale: Scale<f64>,
     ids: &mut HashMap<Id, Id>,
-) -> Vec<Preview> {
+) -> Vec<OutputElement> {
     let mut out = Vec::new();
     if target.w <= 0 || target.h <= 0 || clip.w <= 0 || clip.h <= 0 {
         return out;
@@ -507,11 +508,30 @@ pub(crate) fn window_into(
             continue;
         };
         if let Some(cropped) = CropRenderElement::from_element(masked, scale, area) {
-            out.push(Preview {
+            out.push(OutputElement::Preview(Preview {
                 id: own,
                 inner: cropped,
-            });
+            }));
         }
+    }
+    // The bar of an app that fills it: the app's things are in its surface, the buttons
+    // and the tone are sash-wm's.
+    if managed.row.is_some()
+        && let Some(crop) = physical.intersection(crop)
+    {
+        let (mut above, behind) = crate::decorations::preview_elements(
+            state,
+            renderer,
+            id,
+            geometry.size,
+            physical,
+            crop,
+            &shape,
+            scale.x,
+        );
+        above.append(&mut out);
+        above.extend(behind);
+        out = above;
     }
     out
 }

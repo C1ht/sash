@@ -16,7 +16,7 @@ use sash_ui::{
 };
 
 use super::{
-    CalendarApp, Kind, ListOf, PickFor, STEP, Target, View, What, client, fill,
+    BAR, CalendarApp, Kind, ListOf, PickFor, STEP, Target, View, What, client,
     frame::CELL,
     insets,
     parts::{
@@ -98,6 +98,7 @@ impl CalendarApp {
             Pick(PickFor, Date),
             List(ListOf),
             Menu(Key, Option<(i32, i32)>),
+            BarMenu(super::BarMenu),
             Which(bool),
             Add,
             Calendar,
@@ -110,6 +111,7 @@ impl CalendarApp {
             What::Pick(p, m) => Is::Pick(*p, *m),
             What::List(l) => Is::List(*l),
             What::Menu(k, at) => Is::Menu(k.clone(), *at),
+            What::BarMenu(which) => Is::BarMenu(*which),
             What::Which(c) => Is::Which(matches!(c, super::Change::Delete(_))),
             What::Add => Is::Add,
             What::Calendar(_) => Is::Calendar,
@@ -167,9 +169,19 @@ impl CalendarApp {
                 let card = self.build_menu(layer, &key);
                 self.place(card, at, Side::Below);
             }
+            Is::BarMenu(which) => self.build_bar_menu(layer, which, anchor),
             Is::Which(delete) => {
-                self.ui
-                    .add(layer, fill(Node::stack()).fill(Paint::Scrim).radius(0.0));
+                // Not over the bar: the compositor's buttons stay there.
+                let (w, h) = self.size;
+                self.ui.add(
+                    layer,
+                    Node::stack()
+                        .at(0, BAR)
+                        .width(Size::Fixed(w))
+                        .height(Size::Fixed((h - BAR).max(1)))
+                        .fill(Paint::Scrim)
+                        .radius(0.0),
+                );
                 let card = self.build_which(layer, delete);
                 self.place(card, None, Side::Below);
             }
@@ -220,7 +232,8 @@ impl CalendarApp {
     }
 
     /// Puts a card by what it opened from, inside the window; it scrolls when it is
-    /// higher than that. With no anchor it stands in the middle.
+    /// higher than that, and it never covers the bar (the compositor's buttons are over
+    /// it). With no anchor it stands in the middle.
     fn place(&mut self, card: NodeId, anchor: Option<Rect>, side: Side) {
         let (w, h) = self.size;
         let (cw, ch) = self.ui.natural_size_of(card);
@@ -233,9 +246,10 @@ impl CalendarApp {
                 _ => None,
             })
             .unwrap_or(ch);
-        let ch = least.min(h - 2 * EDGE);
+        let top = BAR + EDGE;
+        let ch = least.min(h - top - EDGE);
         let (x, y) = match (anchor, side) {
-            (None, _) => ((w - cw) / 2, (h - ch) / 2),
+            (None, _) => ((w - cw) / 2, (h + BAR - ch) / 2),
             (Some(a), Side::Beside) => {
                 let x = if a.right() + EDGE + cw + EDGE <= w {
                     a.right() + EDGE
@@ -248,7 +262,7 @@ impl CalendarApp {
             }
             (Some(a), Side::Below) => {
                 let below = a.bottom() + 5;
-                let y = if below + ch + EDGE <= h || a.y - 5 - ch < EDGE {
+                let y = if below + ch + EDGE <= h || a.y - 5 - ch < top {
                     below
                 } else {
                     a.y - 5 - ch
@@ -257,7 +271,7 @@ impl CalendarApp {
             }
         };
         let x = x.min(w - EDGE - cw).max(EDGE);
-        let y = y.min(h - EDGE - ch).max(EDGE);
+        let y = y.min(h - EDGE - ch).max(top);
         self.ui.set_height(card, Size::Fixed(ch));
         self.ui.set_at(card, x, y);
     }

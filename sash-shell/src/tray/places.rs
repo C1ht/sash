@@ -58,7 +58,7 @@ impl Places {
             std::fs::metadata(p)
                 .ok()
                 .filter(|m| m.is_file() && m.len() <= MAX_FILE)?;
-            std::fs::read_to_string(p).ok()
+            sash_ui::plain::read_text(p, MAX_FILE).ok()
         });
         if let Some(places) = text.as_deref().and_then(Self::parse) {
             return Self {

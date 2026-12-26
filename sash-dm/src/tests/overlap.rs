@@ -129,6 +129,109 @@ fn the_desktop_takes_over() {
     and_again(&world, dm);
 }
 
+/// The same with a login screen whose picture is still to fade.
+fn behind_a_picture(world: &World) -> (Screen, Program) {
+    let screen = accept(world);
+    screen.hang_up_but_listen();
+    let session = world.program();
+    assert_eq!(session.user, "alice");
+    (screen, session)
+}
+
+/// The login screen's picture fades once the desktop is ready and no sooner, and the
+/// desktop comes to the front as soon as it has.
+#[test]
+fn the_picture_fades_right_before_the_switch() {
+    let mut world = World::new();
+    world.limits.fade = Duration::from_secs(5);
+    let dm = world.run();
+    let (mut screen, mut session) = behind_a_picture(&world);
+    before(&world, "clear", "alice prepare");
+    let mut news = session.news();
+    assert!(!screen.told(MS(80)), "not before the desktop is ready");
+    news.write_all(b"R").unwrap();
+    assert!(screen.told(MS(1000)));
+    assert!(!screen.told(MS(60)), "once, and the socket stays open");
+    assert_eq!(count(&world, "second show"), 0, "it is waited for");
+    let from = Instant::now();
+    screen.faded();
+    world.wait_for("second show");
+    assert!(from.elapsed() < MS(1000), "{:?}", from.elapsed());
+    news.write_all(b"S").unwrap();
+    world.wait_for("vt park");
+    session.end(true);
+    and_again(&world, dm);
+}
+
+/// Nobody waits long for it: not once it was told, not beyond the time the desktop has to
+/// be ready, and not if someone is at another console, where nothing can fade.
+#[test]
+fn a_picture_that_does_not_fade() {
+    for (ready, fade, says) in [(5000, 100, true), (300, 200, false), (200, 5000, true)] {
+        let mut world = World::new();
+        world.limits.ready = MS(ready);
+        world.limits.fade = MS(fade);
+        let dm = world.run();
+        let (mut screen, mut session) = behind_a_picture(&world);
+        let mut news = session.news();
+        let from = Instant::now();
+        if says {
+            news.write_all(b"R").unwrap();
+        }
+        assert!(screen.told(MS(1000)));
+        world.wait_for("second show");
+        let took = from.elapsed();
+        assert!(took >= MS(80) && took < MS(1000), "{took:?}");
+        // Never more than without a picture.
+        assert!(says || took >= MS(280), "{took:?}");
+        news.write_all(&b"RS"[usize::from(says)..]).unwrap();
+        world.wait_for("vt park");
+        session.end(true);
+        and_again(&world, dm);
+    }
+    let mut world = World::new();
+    world.limits.fade = Duration::from_secs(60);
+    let dm = world.run();
+    let (mut screen, mut session) = behind_a_picture(&world);
+    let mut news = session.news();
+    world.set(Stage::Behind(true));
+    news.write_all(b"R").unwrap();
+    world.wait_for("vt park");
+    assert!(!screen.told(MS(50)));
+    assert_eq!(count(&world, "second show"), 0, "they stay there");
+    world.set(Stage::Behind(false));
+    session.end(true);
+    and_again(&world, dm);
+}
+
+/// The login screen's half of the socket is shut for good: whoever still has it can say
+/// nothing, and what the session does or fails to do is as without a picture.
+#[test]
+fn a_picture_has_no_say() {
+    let world = World::new();
+    let dm = world.run();
+    let (mut screen, mut session) = behind_a_picture(&world);
+    assert!(!screen.try_send(Request::Hello(7)));
+    assert!(!screen.try_send(begin("bob")));
+    let mut news = session.news();
+    news.write_all(b"R").unwrap();
+    assert!(screen.told(MS(1000)));
+    // It dies instead of fading: the desktop does not wait.
+    screen.program.end(false);
+    world.wait_for("second show");
+    world.wait_for("vt park");
+    session.end(true);
+    and_again(&world, dm);
+    // The session is over before it was ready: the login screen comes back.
+    let world = World::new();
+    let dm = world.run();
+    let (screen, session) = behind_a_picture(&world);
+    session.end(false);
+    world.wait_for("sash-dm asked to end");
+    drop(screen);
+    and_again(&world, dm);
+}
+
 /// Any other session never overlaps: the login screen's session is closed first, and it
 /// gets no pipe.
 #[test]
@@ -423,6 +526,7 @@ fn a_desktop_that_gives_itself_up() {
 fn the_deadlines_fit_sash_wms() {
     let l = crate::daemon::Limits::REAL;
     assert!(l.open + l.ready + l.shown <= Duration::from_secs(13));
+    assert!(l.fade < l.ready, "part of it");
     assert!(l.early >= MS(8200) + Duration::from_secs(5));
 }
 

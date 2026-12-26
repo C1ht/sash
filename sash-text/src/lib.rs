@@ -8,7 +8,7 @@
 //! - [`ClientText`]: untrusted text (window titles, app ids), validated once: lossy
 //!   UTF-8, no control characters, at most [`MAX_TEXT_BYTES`] bytes. It has no `Debug`
 //!   or `Display`, so it cannot reach a log by accident.
-//! - [`TextStack::line`]: shapes one line with Manrope and the fallback fonts
+//! - [`TextStack::line`]: shapes one line with DM Sans and the fallback fonts
 //!   ([`fonts::FALLBACK`]), at most [`MAX_GLYPHS`] glyphs, cut with an ellipsis to fit
 //!   a width.
 //! - [`TextStack::draw`]: rasterises a line to ARGB8888 at a scale factor, through a
@@ -35,7 +35,7 @@ mod raster;
 mod shape;
 mod untrusted;
 
-pub use raster::Image;
+pub use raster::{CellGlyph, Image};
 pub use shape::Line;
 
 pub use markup::{Marks, Segment, StyledText};
@@ -74,11 +74,9 @@ pub const MIN_SCALE: f32 = 0.1;
 /// The typeface a line is set in first (the fallback fonts follow either).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Family {
-    /// Manrope: every UI text.
+    /// DM Sans: every UI text (owner, 2026-12-26). Its optical size follows the text
+    /// size.
     #[default]
-    Manrope,
-    /// DM Sans: the lock screen (owner, 2026-12-14). Its optical size follows the
-    /// text size.
     DmSans,
     /// JetBrains Mono: the Text Editor's text (owner, 2026-12-14), monospaced.
     JetBrainsMono,
@@ -92,7 +90,7 @@ pub const MAX_TRACKING: f32 = 8.0;
 pub struct Style {
     /// Font size in logical pixels.
     pub size: f32,
-    /// The weight axis (Manrope 200 to 800, DM Sans 100 to 1000; 400 regular, 500
+    /// The weight axis (DM Sans 100 to 1000; 400 regular, 500
     /// medium). The fallback fonts are static and ignore it.
     pub weight: u16,
     pub family: Family,
@@ -115,12 +113,12 @@ impl Default for Style {
 }
 
 impl Style {
-    /// Manrope at `size` and `weight`, no letter spacing.
+    /// DM Sans at `size` and `weight`, no letter spacing.
     pub const fn new(size: f32, weight: u16) -> Self {
         Self {
             size,
             weight,
-            family: Family::Manrope,
+            family: Family::DmSans,
             tracking: 0.0,
             slant: false,
         }
@@ -134,7 +132,6 @@ impl Style {
             UI_SIZE
         };
         let (low, high) = match self.family {
-            Family::Manrope => (200, 800),
             Family::DmSans => (100, 1000),
             Family::JetBrainsMono => (100, 800),
         };
@@ -168,7 +165,7 @@ impl Default for TextStack {
 }
 
 impl TextStack {
-    /// Manrope (always) and the fallback fonts found under /usr/share/fonts (each read
+    /// DM Sans (always) and the fallback fonts found under /usr/share/fonts (each read
     /// when first needed).
     pub fn new() -> Self {
         Self::with_fonts(fonts::Fonts::system())
@@ -401,6 +398,21 @@ impl TextStack {
             line,
             scale,
             color,
+        )
+    }
+
+    /// One character as it stands in a terminal's cell, for a caller that keeps and paints
+    /// it itself: `cluster` is one user-perceived character (a letter with its accents, an
+    /// emoji); of more only what falls on the first is drawn where it falls. Empty for a
+    /// space and for what no font has a picture of.
+    pub fn cell(&mut self, cluster: &str, style: Style, scale: f32) -> CellGlyph {
+        let line = self.line(&ClientText::from(cluster), style, None);
+        raster::cell(
+            &mut self.fonts,
+            &mut self.scaler,
+            &mut self.cache,
+            &line,
+            scale,
         )
     }
 

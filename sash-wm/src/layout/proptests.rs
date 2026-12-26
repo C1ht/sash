@@ -97,6 +97,10 @@ enum Op {
     },
     /// The client negotiates (or drops) server-side decorations later.
     SetServerSide(usize, bool),
+    /// Its app fills the bar, or gives it back.
+    SetRow(usize, bool),
+    /// Keep on top.
+    SetOnTop(usize, bool),
     /// Gives an unplaced floating window its size (the client's first buffer).
     Place(usize, (i32, i32)),
     Close(usize),
@@ -275,6 +279,8 @@ fn op() -> impl Strategy<Value = Op> {
                 server_side,
             }),
         1 => (index, any::<bool>()).prop_map(|(i, s)| Op::SetServerSide(i, s)),
+        1 => (index, any::<bool>()).prop_map(|(i, s)| Op::SetRow(i, s)),
+        1 => (index, any::<bool>()).prop_map(|(i, s)| Op::SetOnTop(i, s)),
         3 => (index, size()).prop_map(|(i, s)| Op::Place(i, s)),
         2 => index.prop_map(Op::Close),
         2 => index.prop_map(Op::Toggle),
@@ -341,7 +347,7 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
                 parent: parent.and_then(|p| pick(layout, p)),
                 limits,
                 server_side,
-                integrated: false,
+                row: false,
                 pointer,
             };
             // Placement (owner, 2026-12-19, R1): a new tiled window splits the focused
@@ -718,6 +724,20 @@ fn apply(layout: &mut MonitorLayout, world: &mut World, op: &Op) {
         Op::SetServerSide(i, on) => {
             if let Some(w) = pick(layout, i) {
                 layout.set_server_side(w, on);
+            }
+        }
+        Op::SetRow(i, on) => {
+            if let Some(w) = pick(layout, i) {
+                layout.set_row(w, on);
+            }
+        }
+        Op::SetOnTop(i, on) => {
+            if let Some(w) = pick(layout, i) {
+                let may = layout.can_be_on_top(w);
+                layout.set_on_top(w, on);
+                if may && on {
+                    assert!(layout.is_on_top(w));
+                }
             }
         }
         Op::Maximize(i, on) => {

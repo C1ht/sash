@@ -181,10 +181,11 @@ fn rename_in_place_and_undo() {
         "the keyboard is in the field"
     );
     assert_eq!(app.ui.field_text(field), Some("Notes.txt"));
-    for _ in 0.."txt".len() + 1 {
-        send(&mut app, Input::Key(Key::Backspace));
-    }
-    send(&mut app, Input::Text(" 2026.md".into()));
+    // Only the part before the dot is selected: typing replaces it.
+    send(&mut app, Input::Text("Memo".into()));
+    let field = app.control("New name").unwrap();
+    assert_eq!(app.ui.field_text(field), Some("Memo.txt"));
+    app.ui.set_field_text(field, "Notes 2026.md");
     send(&mut app, Input::Key(Key::Enter));
     assert!(home.join("Documents/Notes 2026.md").exists());
     assert!(!home.join("Documents/Notes.txt").exists());
@@ -345,7 +346,7 @@ fn empty_trash_asks_and_shift_delete_asks() {
     app.go(Place::Folder(home.join(".local/share/Trash/files")));
     app.empty_trash();
     assert!(matches!(app.message(), Message::Confirm { .. }));
-    let yes = app.control("Delete").unwrap();
+    let yes = app.control("Empty Trash").unwrap();
     click(&mut app, yes);
     assert!(trash_files(&home).is_empty());
     assert!(app.shown.is_empty());
@@ -452,7 +453,7 @@ fn goldens_of_the_message_rows_and_rename() {
     );
     send(&mut app, Input::Key(Key::Escape));
     app.go(Place::Folder(home.join("Documents")));
-    let list = app.control("List view").unwrap();
+    let list = app.control("Show as a list").unwrap();
     click(&mut app, list);
     select(&mut app, "Plan.txt");
     send(&mut app, Input::Key(Key::F2));
@@ -802,33 +803,33 @@ fn every_control_of_the_operations_is_named() {
     let s = Scratch::new("opsnamed");
     let home = home(&s.0);
     let mut app = app(&home);
-    let check = |app: &FilesApp, what: &str| {
+    let check = |app: &mut FilesApp, what: &str| {
         assert!(app.ui.issues().is_empty(), "{what}: {:?}", app.ui.issues());
         for kind in [MenuKind::Toolbar, MenuKind::Items, MenuKind::Background] {
             assert_eq!(app.menu_issues(kind), "", "{what}: the {kind:?} menu");
         }
     };
-    check(&app, "nothing selected");
+    check(&mut app, "nothing selected");
     select(&mut app, "Notes.txt");
-    check(&app, "a file selected");
-    assert!(app.control("More actions").is_some());
+    check(&mut app, "a file selected");
+    assert!(app.control("Menu").is_some());
     // Renaming.
     send(&mut app, Input::Key(Key::F2));
-    check(&app, "renaming");
+    check(&mut app, "renaming");
     assert!(app.control("New name").is_some());
     send(&mut app, Input::Key(Key::Escape));
     // The Undo row.
     send(&mut app, Input::Key(Key::Delete));
-    check(&app, "undo row");
+    check(&mut app, "undo row");
     assert!(app.control("Undo").is_some());
     // The Trash, with a confirmation row.
     app.go(Place::Folder(home.join(".local/share/Trash/files")));
     app.reload();
-    check(&app, "the Trash");
+    check(&mut app, "the Trash");
     select(&mut app, "Notes.txt");
-    check(&app, "the Trash, an item selected");
+    check(&mut app, "the Trash, an item selected");
     send(&mut app, Input::Key(Key::Delete));
-    check(&app, "confirmation row");
+    check(&mut app, "confirmation row");
     for name in ["Delete", "Cancel"] {
         assert!(app.control(name).is_some(), "{name}");
     }

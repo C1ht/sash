@@ -46,12 +46,28 @@ pub(super) fn shared(dir: &Scratch) -> PathBuf {
 
 /// `program` with an environment made here, in a view where only `dir` can be written.
 pub(super) fn sealed(program: &Path, dir: &Scratch, harness: &Harness) -> Command {
+    seal(program, dir, harness, false)
+}
+
+/// The Terminal's window with a fixed shell (sash-terminal/examples/measured.rs), sealed in
+/// `dir`, where it can make terminals of its own; the computer's are not there.
+pub(super) fn terminal(dir: &Scratch, harness: &Harness) -> Command {
+    let built = built("sash-terminal", "--example", "measured");
+    seal(&built, dir, harness, true)
+}
+
+fn seal(program: &Path, dir: &Scratch, harness: &Harness, terminals: bool) -> Command {
     for made in ["home", "run", "empty", "var/greeter", "dev/shm"] {
         std::fs::create_dir_all(dir.file(made)).expect("a scratch folder");
     }
     let socket = &harness.server.socket_name;
     let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"));
-    let view = View::new(dir, &run.join(socket), &dir.file("run").join(socket));
+    let mut view = View::new(dir, &run.join(socket), &dir.file("run").join(socket));
+    if terminals {
+        std::fs::create_dir_all(dir.file("dev/pts")).expect("a scratch folder");
+        std::os::unix::fs::symlink("pts/ptmx", dir.file("dev/ptmx")).expect("a link");
+        view.terminals = true;
+    }
     let no_bus = format!("unix:path={}", dir.file("no-bus").display());
     let mut command = Command::new(program);
     command
@@ -79,6 +95,8 @@ struct View {
     /// What lies where, in this order.
     binds: Vec<(CString, CString)>,
     shared: Option<CString>,
+    /// With terminals of its own.
+    terminals: bool,
     uid_map: String,
     gid_map: String,
 }
@@ -110,6 +128,7 @@ impl View {
             scratch: c(&dir.file("")),
             binds,
             shared,
+            terminals: false,
             uid_map: format!("{uid} {uid} 1"),
             gid_map: format!("{gid} {gid} 1"),
         }
@@ -130,6 +149,12 @@ impl View {
         mount(Some(&self.scratch), &self.scratch, libc::MS_BIND)?;
         for (from, to) in &self.binds {
             mount(Some(from), to, libc::MS_BIND | libc::MS_REC)?;
+        }
+        if self.terminals {
+            let kind = c"devpts".as_ptr();
+            let how = c"newinstance,ptmxmode=0666,mode=0620".as_ptr().cast();
+            // SAFETY: every string ends with a zero.
+            done(unsafe { libc::mount(kind, c"/dev/pts".as_ptr(), kind, 0, how) })?;
         }
         read_only(c"/", true, libc::AT_RECURSIVE)?;
         read_only(&self.scratch, false, 0)?;
@@ -206,9 +231,13 @@ fn built_executable(messages: &str, name: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The shell binary for this profile, built now; cargo says where it put it (the
-/// directory layout differs between cargo versions).
 fn shell_binary() -> PathBuf {
+    built("sash-shell", "--bin", "sash-shell")
+}
+
+/// A program for this profile, built now; cargo says where it put it (the directory layout
+/// differs between cargo versions).
+fn built(package: &str, kind: &str, name: &str) -> PathBuf {
     let release = !cfg!(debug_assertions);
     let mut build = Command::new(env!("CARGO"));
     build
@@ -216,9 +245,9 @@ fn shell_binary() -> PathBuf {
             "build",
             "-q",
             "-p",
-            "sash-shell",
-            "--bin",
-            "sash-shell",
+            package,
+            kind,
+            name,
             "--message-format=json",
             "--manifest-path",
         ])
@@ -227,11 +256,11 @@ fn shell_binary() -> PathBuf {
         build.arg("--release");
     }
     let output = build.output().expect("cargo build");
-    assert!(output.status.success(), "sash-shell builds");
-    let shell = built_executable(&String::from_utf8_lossy(&output.stdout), "sash-shell")
-        .expect("cargo reports the sash-shell executable");
-    assert!(shell.exists(), "{shell:?}");
-    shell
+    assert!(output.status.success(), "{name} builds");
+    let program = built_executable(&String::from_utf8_lossy(&output.stdout), name)
+        .expect("cargo reports the executable");
+    assert!(program.exists(), "{program:?}");
+    program
 }
 
 /// What a sealed program finds, asked of a shell script in the same view.
@@ -244,7 +273,9 @@ fn a_sealed_program_reaches_nothing_real() {
     let mut command = sealed(Path::new("/bin/sh"), &dir, &harness);
     // Only looks at the real places; `-w` asks the kernel, and writes nothing.
     let script = r#"
-        for place in "$REAL_HOME" "$REAL_RUN" /tmp /var/tmp /var/lib/sash "$HOME"; do
+        mine=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+        for place in "$REAL_HOME" "$REAL_RUN" /tmp /var/tmp /var/lib/sash "$HOME" \
+            /sys/fs/cgroup "$mine" "$mine/cgroup.procs" "$mine/memory.high"; do
             if [ -w "$place" ]; then echo "written $place"; fi
         done
         echo "run $(ls -A /run | wc -l)"
@@ -326,4 +357,56 @@ fn a_shell_that_shares_does_not_reach_the_real_folder() {
         nix::sys::signal::Signal::SIGTERM,
     );
     assert!(real() == before, "the real folder changed");
+}
+
+/// "Keep the desktop smooth" in the real shell, told that it runs the session: it starts its
+/// holder, and no systemd answers either of them here, so sash-wm hears that nothing should
+/// wait. The apps' group of whoever runs the tests is not made, and the holder goes with
+/// the shell.
+#[test]
+fn a_shell_that_keeps_memory_does_not_reach_the_real_systemd() {
+    let dir = Scratch::new();
+    let mut harness = super::trust::process_harness();
+    // SAFETY: always succeeds.
+    let uid = unsafe { libc::getuid() };
+    let real = || {
+        Path::new(&format!(
+            "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/sashapps.slice"
+        ))
+        .exists()
+    };
+    let before = real();
+    let mut command = shell(&dir, &harness);
+    command.env("SASH_OWN_SESSION", "1");
+    let pid = harness
+        .server
+        .state
+        .spawn_privileged(command, crate::trust::Role::Shell)
+        .expect("spawn the shell");
+    let run = dir.file("run").display().to_string();
+    // This test's holders alone: they have its scratch folder.
+    let holders = || {
+        let has = |text: std::io::Result<Vec<u8>>, what: &str| {
+            text.is_ok_and(|t| t.windows(what.len()).any(|w| w == what.as_bytes()))
+        };
+        std::fs::read_dir("/proc")
+            .expect("/proc")
+            .flatten()
+            .map(|p| p.path())
+            .filter(|p| {
+                has(std::fs::read(p.join("cmdline")), "--hold-reserve")
+                    && has(std::fs::read(p.join("environ")), &run)
+            })
+            .count()
+    };
+    harness.run_until("the holder runs and nothing answers it", |h| {
+        h.server.state.apps_apart() == Some(std::time::Duration::ZERO) && holders() == 1
+    });
+    // Only what sash-wm recorded starting is killed: the shell's pid.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    );
+    harness.run_until("no holder is left", |_| holders() == 0);
+    assert!(real() == before, "the real apps' group");
 }

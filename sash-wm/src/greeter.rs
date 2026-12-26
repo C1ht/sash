@@ -25,17 +25,23 @@
 //!   exits with an error, so the console takes over instead of a blank screen with
 //!   every key off;
 //! - with SASH_DM_STAY=1 (sash-dm can start a session while the login screen is still in
-//!   front) stays after that exit instead: its last picture is kept, never drawn again,
-//!   and it holds nothing of the daemon's socket, starts nothing, serves no client and
-//!   gives input to nobody (only the VT switch keys work). It ends on sash-dm's SIGTERM,
-//!   or after STAY by itself. sash-dm decides alone what happens meanwhile: sash-wm is
-//!   told nothing and says nothing;
+//!   front) stays after that exit instead: its last picture is kept, and it starts
+//!   nothing, serves no client and gives input to nobody (only the VT switch keys work).
+//!   The daemon's socket is shut for sending before anything else: nobody here can say
+//!   anything any more, whatever holds a copy. If the picture is still to fade
+//!   (farewell.rs) sash-wm keeps it to hear when (whatever arrives means now), and closes
+//!   it when that is done; else it closes it at once. It ends on sash-dm's SIGTERM, or
+//!   after STAY by itself. sash-dm decides alone what happens meanwhile;
 //! - exits, without an error and with the console restored, when the daemon's end
 //!   closes: nobody could log in any more.
 
 use std::{
     ffi::OsStr,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    net::Shutdown,
+    os::{
+        fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     process::Command,
     time::{Duration, Instant},
 };
@@ -201,6 +207,12 @@ pub struct Greeter {
     pub stopped: bool,
 }
 
+impl Greeter {
+    pub fn stays(&self) -> bool {
+        self.stays
+    }
+}
+
 impl Sash {
     /// Whether sash-wm runs the login screen.
     pub fn greeter_mode(&self) -> bool {
@@ -248,7 +260,8 @@ impl Sash {
     }
 
     /// Asked before every frame on the hardware: whether what is on the display is to be
-    /// kept as it is instead. So it is once the login is over, and, in a login screen that
+    /// kept as it is instead. So it is once the login is over, unless it fades just then
+    /// (farewell.rs; `farewell_draws` says where), and, in a login screen that
     /// will stay, while the surfaces it has shown are gone (sash-greeter is ending, or
     /// being started again).
     pub fn keeps_picture(&mut self) -> bool {
@@ -258,7 +271,10 @@ impl Sash {
             return false;
         };
         greeter.shown |= there;
-        over || (greeter.stays && greeter.shown && !there)
+        if over {
+            return !self.farewell.get_mut().is_told();
+        }
+        greeter.stays && greeter.shown && !there
     }
 
     /// Watches for the daemon's end closing, and for nothing else: what crosses the
@@ -395,6 +411,8 @@ impl Sash {
             self.stop_greeter_mode();
             return;
         }
+        // Its next one draws its own end.
+        *self.farewell.get_mut() = Default::default();
         if greeter.daemon_gone {
             self.stop_greeter_mode();
             return;
@@ -431,16 +449,21 @@ impl Sash {
 
 /// The login screen stays until sash-dm ends it (owner, 2026-12-23).
 impl Sash {
-    /// sash-greeter exited with 0: every copy of the daemon's socket is closed (its end
-    /// hangs up: how sash-dm sees that nobody here can talk to it any more), every client
+    /// sash-greeter exited with 0: the daemon's socket is shut for sending, for every copy
+    /// there is (how sash-dm sees that nobody here can talk to it any more), every client
     /// goes and none is taken again, and STAY starts.
     fn stay(&mut self) {
         tracing::info!("sash-greeter finished; the login screen stays until it is ended");
         if let Some(greeter) = &mut self.greeter {
-            greeter.socket = None;
             greeter.asked.clear();
             if let Some(watch) = greeter.watch.take() {
                 self.loop_handle.remove(watch);
+            }
+            let socket = greeter.socket.take().map(UnixStream::from);
+            let shut = socket.filter(|s| s.shutdown(Shutdown::Write).is_ok());
+            match shut.filter(|_| self.farewell.get_mut().is_kept()) {
+                Some(socket) => self.hear_daemon(socket),
+                None => self.end_farewell(),
             }
         }
         // After this pass of the event loop, so a connection accepted in it goes too.
@@ -470,6 +493,41 @@ impl Sash {
             // Never without an end.
             tracing::warn!(%err, "no timer for the login screen's end; stopping now");
             self.stop_greeter_mode();
+        }
+    }
+}
+
+/// The word to fade (farewell.rs).
+impl Sash {
+    /// Waits for anything at all to come over `socket`, its end too; the source holds the
+    /// only copy.
+    fn hear_daemon(&mut self, socket: UnixStream) {
+        let source = Generic::new(socket, Interest::READ, Mode::OneShot);
+        let heard = self.loop_handle.insert_source(source, |_, _, server| {
+            if server.state.say_farewell() {
+                // Kept, not read and not looked at again: closing it says that it is done.
+                return Ok(PostAction::Continue);
+            }
+            if let Some(greeter) = &mut server.state.greeter {
+                greeter.watch = None;
+            }
+            Ok(PostAction::Remove)
+        });
+        match (heard, &mut self.greeter) {
+            (Ok(token), Some(greeter)) => greeter.watch = Some(token),
+            (heard, _) => {
+                if let Err(err) = heard {
+                    tracing::warn!(%err, "cannot wait for the display manager's word");
+                }
+                self.end_farewell();
+            }
+        }
+    }
+
+    /// Closes the last copy of the daemon's socket.
+    pub fn hang_up_on_daemon(&mut self) {
+        if let Some(watch) = self.greeter.as_mut().and_then(|g| g.watch.take()) {
+            self.loop_handle.remove(watch);
         }
     }
 }

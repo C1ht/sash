@@ -840,9 +840,7 @@ impl SettingsApp {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                !e.no_display
-                    && e.name.contains_caseless(q)
-                    && !self.apps_state.startups.iter().any(|s| s.id == e.id)
+                autostart::can_add(e, &self.apps_state.startups) && e.name.contains_caseless(q)
             })
             .map(|(i, _)| i)
             .take(FOUND)

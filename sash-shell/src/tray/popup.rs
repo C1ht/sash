@@ -311,7 +311,6 @@ pub fn label(theme: Theme, name: Text, status: &ClientText) -> (Ui, (u32, u32)) 
         .named("Tray icon");
     let mut ui = Ui::new(root, theme, Surface::Raised);
     ui.set_transparent();
-    ui.set_dm_sans(true);
     let root = ui.root();
     let mut line = |text: Text, style: TextStyle, level: TextLevel| {
         let node = ui.add(root, Node::label(text).text_style(style).level(level));

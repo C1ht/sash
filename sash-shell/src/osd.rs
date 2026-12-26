@@ -28,7 +28,7 @@ const PADDING_LEFT: i32 = 10;
 const PADDING_RIGHT: i32 = 16;
 const GAP: i32 = 13;
 const VALUE_WIDTH: i32 = 34;
-const VALUE: TextStyle = TextStyle::new(17.0, 600).dm_sans();
+const VALUE: TextStyle = TextStyle::new(17.0, 600);
 /// The fill is never narrower than this.
 const FLOOR: i32 = 40;
 /// Above a bottom dock; above the bottom edge with the dock on a side.
