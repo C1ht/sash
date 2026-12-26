@@ -1548,7 +1548,7 @@ fn the_volume_indicator() {
 }
 
 /// Sash's own apps in the dock with their own icons (owner, 2026-12-15): Files,
-/// Software, the Text Editor and Settings, full colour, no stand-in plate.
+/// Software, the Text Editor, Settings and the Terminal, full colour, no stand-in plate.
 #[test]
 fn the_dock_with_sash_apps() {
     let mut apps = Apps::from_entries(Vec::new());
@@ -1556,11 +1556,13 @@ fn the_dock_with_sash_apps() {
     apps.add_software();
     apps.add_text_editor();
     apps.add_settings();
+    apps.add_terminal();
     apps.set_pinned_ids(&[
         "sash-files.desktop".into(),
         "sash-software.desktop".into(),
         "sash-text-editor.desktop".into(),
         "sash-settings.desktop".into(),
+        "sash-terminal.desktop".into(),
     ]);
     let loader = Rc::new(RefCell::new(IconLoader::system()));
     let mut dock = Dock::new(Theme::dark(), loader, dock::Side::Bottom);
@@ -1584,7 +1586,7 @@ fn the_dock_with_sash_apps() {
 #[test]
 fn the_window_switcher() {
     use sash_shell::switcher::{Entry, Panel};
-    use sash_ui::icon::{Symbol, SymbolIcon};
+    use sash_ui::icon::{AppIcon, Symbol, SymbolIcon};
     let loader = Rc::new(RefCell::new(IconLoader::system()));
     let entries = || {
         [
@@ -1598,7 +1600,11 @@ fn the_window_switcher() {
         .into_iter()
         .map(|(title, size)| Entry {
             title: title.into(),
-            icon: SymbolIcon::new(loader.clone(), Symbol::App),
+            icon: match title {
+                "Terminal" => AppIcon::Terminal.source(),
+                "Files" => AppIcon::Files.source(),
+                _ => SymbolIcon::new(loader.clone(), Symbol::App),
+            },
             size,
         })
         .collect::<Vec<_>>()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Text Editor's protocol, sash_text_editor_v1 (owner, 2026-12-14; CLAUDE.md,
-//! "Text Editor"): the shell and Files open a file in the editor through sash-wm. sash-wm
+//! "Text Editor"): the shell, Files and the Terminal open a file in the editor through sash-wm. sash-wm
 //! starts the editor (from the fixed list, with its own small role) when it is not
 //! running, keeps the paths until it binds, passes them on, and brings its window
 //! forward. A path is the user's own data: never opened, logged or recorded here, and
@@ -27,6 +27,20 @@ pub const MAX_PATH: usize = 4096;
 enum Ask {
     New,
     Open(String),
+    /// At a line and a column (from 1; 0: not said).
+    OpenAt(String, u32, u32),
+}
+
+impl Ask {
+    fn tell(self, editor: &SashTextEditorV1) {
+        match self {
+            Self::New => editor.new_document(),
+            Self::OpenAt(path, line, column) if editor.version() >= 2 => {
+                editor.open_at(path, line, column)
+            }
+            Self::Open(path) | Self::OpenAt(path, ..) => editor.open(path),
+        }
+    }
 }
 
 /// The editor's bindings and what waits for it.
@@ -47,14 +61,14 @@ impl Relay {
 }
 
 pub fn advertise(display: &DisplayHandle) {
-    display.create_global::<Sash, SashTextEditorV1, ()>(1, ());
+    display.create_global::<Sash, SashTextEditorV1, ()>(2, ());
 }
 
-/// Who may see the global: the shell and Files (they send) and the editor (it gets).
+/// Who may see the global: the shell, Files and the Terminal (they send) and the editor (it gets).
 fn may_bind(client: &Client) -> bool {
     matches!(
         crate::trust::role_of(client),
-        Some(Role::Shell | Role::Files | Role::TextEditor)
+        Some(Role::Shell | Role::Files | Role::Terminal | Role::TextEditor)
     )
 }
 
@@ -64,16 +78,13 @@ fn valid(path: &str) -> bool {
 }
 
 impl Sash {
-    /// The shell or Files asked: pass it on to the editor (bringing its window forward),
+    /// The shell, Files or the Terminal asked: pass it on to the editor (bringing its window forward),
     /// or start the editor and keep it until the editor binds.
     fn ask_editor(&mut self, ask: Ask) {
         self.text_editor.editors.retain(|e| e.is_alive());
         let live = self.text_editor.editors.clone();
         if let Some(editor) = self.relay_target(&live) {
-            match &ask {
-                Ask::New => editor.new_document(),
-                Ask::Open(path) => editor.open(path.clone()),
-            }
+            ask.tell(&editor);
             return;
         }
         if self.text_editor.waiting.len() >= MAX_WAITING {
@@ -108,10 +119,7 @@ impl GlobalDispatch<SashTextEditorV1, ()> for Sash {
         crate::limits::count_bind(dh, client);
         if crate::trust::role_of(client) == Some(Role::TextEditor) {
             for ask in std::mem::take(&mut state.text_editor.waiting) {
-                match ask {
-                    Ask::New => bound.new_document(),
-                    Ask::Open(path) => bound.open(path),
-                }
+                ask.tell(&bound);
             }
             state.text_editor.editors.push(bound);
         }
@@ -133,16 +141,22 @@ impl Dispatch<SashTextEditorV1, ()> for Sash {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         use sash_text_editor_v1::Request;
-        let sender = matches!(
-            crate::trust::role_of(client),
-            Some(Role::Shell | Role::Files)
-        );
+        let role = crate::trust::role_of(client);
+        let sender = matches!(role, Some(Role::Shell | Role::Files | Role::Terminal));
         match request {
             Request::Destroy => {}
             _ if !sender => tracing::debug!("a Text Editor request from the editor: ignored"),
+            Request::Start if role == Some(Role::Terminal) => {
+                tracing::debug!("a new document asked for by the Terminal: ignored")
+            }
             Request::Start => state.ask_editor(Ask::New),
             Request::Open { path } if valid(&path) => state.ask_editor(Ask::Open(path)),
-            Request::Open { .. } => tracing::debug!("a path for the Text Editor refused"),
+            Request::OpenAt { path, line, column } if valid(&path) => {
+                state.ask_editor(Ask::OpenAt(path, line, column))
+            }
+            Request::Open { .. } | Request::OpenAt { .. } => {
+                tracing::debug!("a path for the Text Editor refused")
+            }
         }
     }
 

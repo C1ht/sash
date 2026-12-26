@@ -56,6 +56,12 @@ pub(super) fn terminal(dir: &Scratch, harness: &Harness) -> Command {
     seal(&built, dir, harness, true)
 }
 
+/// One of Sash's apps as built now, sealed in `dir`.
+#[cfg(debug_assertions)]
+pub(super) fn app(name: &str, dir: &Scratch, harness: &Harness) -> Command {
+    sealed(&built(name, "--bin", name), dir, harness)
+}
+
 fn seal(program: &Path, dir: &Scratch, harness: &Harness, terminals: bool) -> Command {
     for made in ["home", "run", "empty", "var/greeter", "dev/shm"] {
         std::fs::create_dir_all(dir.file(made)).expect("a scratch folder");

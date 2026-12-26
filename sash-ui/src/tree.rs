@@ -1618,6 +1618,15 @@ impl Tree {
         id
     }
 
+    /// Puts `id` at place `at` among its parent's children (the last at most).
+    pub(crate) fn place(&mut self, id: NodeId, at: usize) {
+        let parent = self.get(id).and_then(|n| n.parent);
+        if let Some(p) = parent.and_then(|p| self.get_mut(p)) {
+            p.children.retain(|&c| c != id);
+            p.children.insert(at.min(p.children.len()), id);
+        }
+    }
+
     /// Removes `id` and its subtree (the root stays).
     pub(crate) fn remove(&mut self, id: NodeId) {
         if id == self.root() {

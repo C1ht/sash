@@ -569,7 +569,7 @@ impl FilesApp {
                 .icon_size(GLYPH)
                 .level(TextLevel::Primary),
         );
-        self.targets.push((new, Target::NewTab));
+        self.targets.push((new, Target::NewTabInRow));
     }
 
     fn build_tab(&mut self, strip: NodeId, i: usize, x: i32, width: i32) {

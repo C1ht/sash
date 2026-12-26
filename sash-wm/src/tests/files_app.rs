@@ -642,3 +642,136 @@ fn a_drag_refused_for_a_late_start_leaves_nothing_behind() {
         assert!(!drag_running(&server));
     });
 }
+
+/// The middle of a control of Files (window 1), wherever the window is.
+fn in_window(server: &Remote, rt: &Runtime<FilesApp>, name: &str) -> (f64, f64) {
+    let node = rt.app().control(name).expect(name);
+    let r = rt.app().ui.tree().get(node).unwrap().rect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    server.on_server(move |h| {
+        let layout = &h.server.state.windows.layout;
+        let _ = tx.send(layout.shown_rect(WindowId(1)).expect("it shows"));
+    });
+    // Its surface starts inside the outline.
+    let at = rx.recv().unwrap();
+    (
+        f64::from(at.x + 1 + r.x + r.w / 2),
+        f64::from(at.y + 1 + r.y + r.h / 2),
+    )
+}
+
+/// A click as a hand does it: the button is down for a while, and the pointer moves a
+/// little meanwhile.
+fn click_by_hand(server: &Remote, rt: &mut Runtime<FilesApp>, (x, y): (f64, f64)) {
+    server.on_server(move |h| {
+        h.pointer_to(x - 3.0, y);
+        h.pointer_to(x, y);
+    });
+    settle(rt);
+    server.on_server(|h| h.button(BTN_LEFT, ButtonState::Pressed));
+    settle(rt);
+    server.on_server(move |h| h.pointer_to(x + 2.0, y + 1.0));
+    settle(rt);
+    // An answer from the disk just then: the window is built again under the press.
+    rt.app_mut().rebuild();
+    server.on_server(|h| h.button(BTN_LEFT, ButtonState::Released));
+    settle(rt);
+}
+
+/// Whether window 1's one popup is drawn, ending where the dots at `at` end, 4 under its bar
+/// (above it where the screen ends).
+fn menu_shown(h: &crate::tests::harness::Harness, at: (f64, f64)) -> bool {
+    let state = &h.server.state;
+    let window = state.windows.by_id(WindowId(1)).expect("Files");
+    let rect = state.windows.layout.shown_rect(WindowId(1)).unwrap();
+    // Its surface starts inside the outline.
+    let client = crate::layout::Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2);
+    let menus = crate::popups::popups_of(&window.window, client);
+    let [(menu, from)] = &menus[..] else {
+        return false;
+    };
+    let drawn = menu.wl_surface();
+    let size = smithay::desktop::utils::bbox_from_surface_tree(drawn, (0, 0)).size;
+    // The dots are 28 wide, in the middle of the 34 high bar.
+    let across = from.x + size.w == at.0 as i32 + 14;
+    let clear = from.y == rect.y + 1 + 38 || from.y + size.h <= rect.y + 34;
+    size.w > 200 && size.h > 200 && across && clear
+}
+
+/// The three dots in the bar open their menu under them, and it stays, however the window
+/// lies (the owner's report, 2026-12-26: they did nothing). Pressed again it closes.
+#[test]
+fn the_three_dots_open_their_menu() {
+    use crate::layout::Rect;
+    let (_scratch, home, docs) = scratch("dots");
+    let empty = home.join("Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    harness.server.state.set_layout_area((1600, 1000).into());
+    let socket = harness.socket_path();
+    let state = &mut harness.server.state;
+    let stream = state.privileged_connection_for_tests_as(Role::Files);
+    harness.run_with_remote(move |server| {
+        let (mut rt, _other, _w) = files_and_other(stream, &socket, home, docs.clone());
+        let check = |rt: &mut Runtime<FilesApp>, what: &str| {
+            for again in 0..2 {
+                let at = in_window(&server, rt, "Menu");
+                click_by_hand(&server, rt, at);
+                settle(rt);
+                assert!(rt.app().menu_open(), "{what}, {again}: the menu is open");
+                pump(rt, "sash-wm shows the menu", |_| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    server.on_server(move |h| {
+                        let _ = tx.send(menu_shown(h, at));
+                    });
+                    rx.recv().unwrap()
+                });
+                click_by_hand(&server, rt, at);
+                assert!(!rt.app().menu_open(), "{what}, {again}: closed");
+            }
+        };
+        check(&mut rt, "a tile");
+        server.on_server(|h| {
+            h.server.state.windows.layout.float_all();
+            h.server.state.arrange();
+        });
+        for rect in [
+            Rect::new(60, 40, 1200, 760),
+            // As small as it goes, in the corner: the menu fits only above the bar's end.
+            Rect::new(1070, 600, 508, 342),
+        ] {
+            server.on_server(move |h| {
+                h.server.state.focus_window(WindowId(1));
+                let layout = &mut h.server.state.windows.layout;
+                layout.set_floating_rect(WindowId(1), rect);
+                h.server.state.arrange();
+            });
+            settle(&mut rt);
+            check(&mut rt, &format!("floating at {rect:?}"));
+        }
+        server.on_server(|h| {
+            let layout = &mut h.server.state.windows.layout;
+            layout.set_floating_rect(WindowId(1), Rect::new(60, 40, 900, 700));
+            h.maximize_button(1);
+        });
+        settle(&mut rt);
+        check(&mut rt, "maximized");
+        server.on_server(|h| {
+            h.maximize_button(1);
+            h.chord(&[ALT, RIGHT]);
+        });
+        settle(&mut rt);
+        check(&mut rt, "snapped");
+        let view = in_window(&server, &rt, "Show as a list");
+        click_by_hand(&server, &mut rt, view);
+        check(&mut rt, "a list");
+        rt.app_mut().go(Place::Folder(empty.clone()));
+        settle(&mut rt);
+        check(&mut rt, "an empty folder");
+        let plus = in_window(&server, &rt, "New tab");
+        click_by_hand(&server, &mut rt, plus);
+        assert_eq!(rt.app().tabs(), (2, 1), "the bar's plus");
+        check(&mut rt, "two tabs");
+    });
+}

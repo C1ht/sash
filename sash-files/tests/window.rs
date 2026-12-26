@@ -406,6 +406,66 @@ fn the_window_bar_holds_the_path_and_the_tools() {
     );
 }
 
+/// The buttons "New tab": the bar's, then the one after the tabs.
+fn pluses(app: &FilesApp) -> Vec<sash_ui::tree::NodeId> {
+    let all = app.ui.semantics().into_iter();
+    all.filter(|s| matches!(s.name, Some(sash_ui::Text::Own(o)) if o == "New tab"))
+        .map(|s| s.id)
+        .collect()
+}
+
+/// The bar's plus (owner, 2026-12-26): there with one tab too; a click opens another, and it
+/// stays where it is. What does not fit is behind the three dots, New tab once.
+#[test]
+fn the_bar_has_a_plus() {
+    let s = Scratch::new("plus");
+    let home = home(&s.0);
+    let (loader, mime) = fixtures(&s.0);
+    let mut app = app(&s.0, &home, mime, loader);
+    app.set_bar(sash_ui::window_bar::Place {
+        buttons: Some(102),
+        focused: true,
+    });
+    app.set_size((1280, 760));
+    let rect = |app: &FilesApp, n| app.ui.tree().get(n).unwrap().rect();
+    let plus = pluses(&app);
+    assert_eq!(plus.len(), 1);
+    let at = rect(&app, plus[0]);
+    assert!(app.bar_items().contains(&at), "a press on it is Files'");
+    assert!(at.x < rect(&app, app.control("Search in this folder").unwrap()).x);
+    click(&mut app, plus[0], Duration::ZERO);
+    assert_eq!(app.tabs(), (2, 1));
+    let plus = pluses(&app);
+    assert_eq!(plus.len(), 2, "and the one after the tabs");
+    assert_eq!(rect(&app, plus[0]), at);
+    click(&mut app, plus[1], Duration::ZERO);
+    assert_eq!(app.tabs(), (3, 2));
+    let rows = |app: &mut FilesApp| {
+        let labels = app.menu_labels(MenuKind::Toolbar);
+        labels.iter().filter(|(l, _)| *l == "New tab").count()
+    };
+    let mut moved = false;
+    for width in (506..=1280).step_by(9) {
+        for search in [false, true] {
+            app.set_size((width, 400));
+            if search {
+                app.toggle_search();
+            }
+            assert_eq!(rows(&mut app), 1, "{width}");
+            moved |= pluses(&app).len() == 1;
+            assert!(app.ui.issues().is_empty(), "{width}");
+            if search {
+                app.toggle_search();
+            }
+        }
+    }
+    assert!(moved, "behind the dots in a narrow window");
+    // In the Trash the menu has no New tab of its own.
+    app.set_size((1280, 760));
+    app.go(Place::Folder(s.0.join("alex/.local/share/Trash/files")));
+    assert_eq!(pluses(&app).len(), 2);
+}
+
 #[test]
 fn every_control_is_named() {
     let s = Scratch::new("named");
@@ -1278,8 +1338,9 @@ fn tabs_keep_their_own_place() {
         send(&mut app, Input::Shortcut('t'), t);
     }
     assert_eq!(app.tabs().0, sash_files::app::MAX_TABS);
-    let new = app.control("New tab").unwrap();
-    assert!(app.ui.tree().is_disabled(new));
+    let all = pluses(&app);
+    assert_eq!(all.len(), 2, "in the bar and after the tabs");
+    assert!(all.iter().all(|n| app.ui.tree().is_disabled(*n)));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }
 
@@ -1384,12 +1445,7 @@ fn many_tabs_scroll() {
             .collect()
     };
     let inside = |app: &FilesApp| {
-        let new = app
-            .ui
-            .tree()
-            .get(app.control("New tab").unwrap())
-            .unwrap()
-            .rect();
+        let new = app.ui.tree().get(pluses(app)[1]).unwrap().rect();
         for r in tabs(app) {
             assert!(r.x >= 238 && r.x + r.w <= new.x, "{r:?}");
         }
@@ -2722,6 +2778,16 @@ mod gliding;
 
 /// A folder of `n` made-up files as a window of its own.
 fn many_files(s: &Scratch, n: usize, size: (i32, i32), scale: f32) -> gliding::Window<FilesApp> {
+    many_of(s, "text/plain", n, size, scale)
+}
+
+fn many_of(
+    s: &Scratch,
+    mime_type: &str,
+    n: usize,
+    size: (i32, i32),
+    scale: f32,
+) -> gliding::Window<FilesApp> {
     let (loader, mime) = fixtures(&s.0);
     let home = s.0.join("alex");
     std::fs::create_dir_all(&home).unwrap();
@@ -2743,7 +2809,7 @@ fn many_files(s: &Scratch, n: usize, size: (i32, i32), scale: f32) -> gliding::W
                 link: false,
             },
             path: home.join(format!("Made up file {i}.txt")),
-            mime: "text/plain".into(),
+            mime: mime_type.into(),
             count: None,
         })
         .collect();
@@ -2804,10 +2870,146 @@ fn a_click_while_it_glides_takes_what_is_seen() {
     assert!(!laid_out.contains(700, 400), "it is drawn elsewhere");
     w.input(Input::Pointer(Pointer::Press { x: at.0, y: at.1 }));
     assert!(!w.app.ui.scrolling());
+    // An answer from the disk builds the window again before the button is let go.
+    w.app.rebuild();
     w.input(Input::Pointer(Pointer::Release { x: at.0, y: at.1 }));
     assert!(w.app.selected.len() == 1 && w.app.cursor == Some(item));
     let now = w.app.item_node(item).expect("it still shows");
     assert_eq!(w.app.ui.hit(at.0, at.1), Some(now));
+}
+
+/// The folder scrolls as far for a notch as a page does, however high its rows are, and
+/// rows are cut at the bar: the room above the first scrolls away with it.
+#[test]
+fn a_notch_goes_as_far_as_in_a_page() {
+    let s = Scratch::new("notch");
+    for smooth in [false, true] {
+        let _on = gliding::Smooth::on();
+        sash_ui::scroll::set_smooth(smooth);
+        for list in [false, true] {
+            let mut w = many_files(&s, 300, SIZE, 1.0);
+            if list {
+                let b = w.app.control("Show as a list").unwrap();
+                click(&mut w.app, b, Duration::ZERO);
+            }
+            w.point((700.0, 400.0));
+            for i in 1..=7 {
+                w.wheel(55.0);
+                w.settle();
+                assert_eq!(w.app.ui.drawn_scroll("files.items"), 55.0 * i as f32);
+            }
+        }
+    }
+}
+
+/// Scrolling builds only the rows that come to show: every other widget stays the one it
+/// was (its text and icon are not made again), and the window is the one a build of it
+/// all gives, going down, up and to the ends.
+#[test]
+fn rows_come_and_go_in_place() {
+    let s = Scratch::new("in-place");
+    let _on = gliding::Smooth::on();
+    for list in [false, true] {
+        let make = || {
+            let mut w = many_files(&s, 300, SIZE, 1.0);
+            if list {
+                let b = w.app.control("Show as a list").unwrap();
+                click(&mut w.app, b, Duration::ZERO);
+            }
+            w.point((700.0, 400.0));
+            w
+        };
+        // The second is built again whole after each scroll.
+        let (mut w, mut whole) = (make(), make());
+        let details = w.app.control("Details").unwrap();
+        for by in [
+            55.0, 55.0, 300.0, -120.0, 900.0, -55.0, 20000.0, -300.0, -30000.0,
+        ] {
+            let before: Vec<_> = (0..300).map(|i| w.app.item_node(i)).collect();
+            w.wheel(by);
+            w.settle();
+            let mut kept = 0;
+            for (i, was) in before.into_iter().enumerate() {
+                if let (Some(was), Some(is)) = (was, w.app.item_node(i)) {
+                    assert_eq!(was, is, "item {i} stays");
+                    kept += 1;
+                }
+            }
+            assert!(kept > 0 || by.abs() > 300.0, "{by}: {kept} kept");
+            assert_eq!(w.app.control("Details"), Some(details));
+            whole.wheel(by);
+            whole.settle();
+            whole.app.rebuild();
+            whole.app.ui.point_again();
+            let order = |w: &gliding::Window<FilesApp>| -> Vec<Rect> {
+                w.app.ui.semantics().iter().map(|s| s.rect).collect()
+            };
+            assert_eq!(order(&w), order(&whole), "{by}: read out alike");
+            assert!(w.picture() == whole.picture(), "{by}: as built whole");
+        }
+    }
+}
+
+/// A row with the keyboard that scrolls away takes it along; the arrows go on from it.
+#[test]
+fn the_keyboards_item_may_scroll_away() {
+    let s = Scratch::new("scroll-focus");
+    let _on = gliding::Smooth::on();
+    let mut w = many_files(&s, 300, SIZE, 1.0);
+    let first = w.app.item_node(0).unwrap();
+    click(&mut w.app, first, Duration::ZERO);
+    let at = w.app.cursor;
+    w.point((700.0, 400.0));
+    w.wheel(1500.0);
+    w.settle();
+    assert!(w.app.item_node(0).is_none() && w.app.cursor == at);
+    w.input(Input::Key(Key::Down));
+    w.settle();
+    let now = w.app.cursor.expect("an item");
+    assert!(now != 0 && w.app.item_node(now).is_some());
+}
+
+/// A picture that arrives takes its icon's place and nothing else is built again; the
+/// ones a screen further are asked for before they show.
+#[test]
+fn a_picture_arrives_in_its_place() {
+    let s = Scratch::new("arrives");
+    let _on = gliding::Smooth::on();
+    for list in [false, true] {
+        let mut w = many_of(&s, "image/png", 300, SIZE, 1.0);
+        let file = s.0.join("a.png");
+        png(&file);
+        if list {
+            let b = w.app.control("Show as a list").unwrap();
+            click(&mut w.app, b, Duration::ZERO);
+        }
+        w.point((700.0, 400.0));
+        w.wheel(1100.0);
+        w.settle();
+        let shown = (0..300).filter(|&i| w.app.item_node(i).is_some()).count();
+        let asked = w.app.asked_thumbnails();
+        assert!(asked.len() > shown, "{} asked, {shown} shown", asked.len());
+        let nodes: Vec<_> = (0..300).map(|i| w.app.item_node(i)).collect();
+        let before = w.picture();
+        for key in &asked {
+            let mut thumb = io::make_fitted(ThumbKey {
+                path: file.clone(),
+                ..key.clone()
+            });
+            thumb.key = key.clone();
+            w.app.thumbnail(thumb);
+        }
+        assert!(w.app.show_pictures(&asked));
+        let after = w.picture();
+        assert!(before != after);
+        assert_eq!(
+            nodes,
+            (0..300).map(|i| w.app.item_node(i)).collect::<Vec<_>>()
+        );
+        w.app.rebuild();
+        w.app.ui.point_again();
+        assert!(after == w.picture(), "as built whole");
+    }
 }
 
 /// Measurement only: `cargo test --release -p sash-files --test window -- --ignored

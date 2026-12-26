@@ -200,6 +200,144 @@ fn typing_survives_updates_but_not_idle() {
     assert_eq!(s.ui.field_text(s.field().unwrap()), Some(""));
 }
 
+/// The screen as the runtime keeps it: only what `take` says is drawn again.
+struct Seen {
+    screen: LockScreen,
+    paper: Vec<u8>,
+    size: (u32, u32),
+    scale: f32,
+    pixels: Vec<u8>,
+}
+
+impl Seen {
+    fn new(mut screen: LockScreen, scale: f32) -> Self {
+        let size = ((1280.0 * scale) as u32, (800.0 * scale) as u32);
+        screen.ui.set_scale(scale);
+        screen.configure(size);
+        let _ = screen.ui.take_damage();
+        let mut seen = Self {
+            screen,
+            paper: wallpaper(size.0, size.1),
+            size,
+            scale,
+            pixels: Vec::new(),
+        };
+        seen.pixels = seen.whole();
+        seen
+    }
+
+    fn draw(&mut self, pixels: &mut [u8], clip: Rect) {
+        let (w, h) = self.size;
+        let mut canvas = Canvas::new(pixels, w, h, clip)
+            .expect("canvas")
+            .with_scale(self.scale);
+        self.screen
+            .draw(&mut canvas, Wallpaper::Pixels(&self.paper, self.size));
+    }
+
+    /// All of it drawn anew.
+    fn whole(&mut self) -> Vec<u8> {
+        let (w, h) = self.size;
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        self.draw(&mut out, Rect::sized(w as i32, h as i32));
+        out
+    }
+
+    /// Gives `input`, draws what it says, and checks that the screen is what a full
+    /// drawing gives. Returns the device rectangles drawn (None: everything).
+    fn give(&mut self, input: Input, what: &str) -> Option<Vec<Rect>> {
+        let taken = self.screen.take(input, Duration::ZERO);
+        let rects = match taken.redraw {
+            Redraw::Nothing => Some(Vec::new()),
+            Redraw::Rects(rects) => Some(rects),
+            Redraw::All => None,
+        };
+        let mut pixels = std::mem::take(&mut self.pixels);
+        match &rects {
+            Some(rects) => rects.iter().for_each(|r| self.draw(&mut pixels, *r)),
+            None => pixels = self.whole(),
+        }
+        self.pixels = pixels;
+        let left = self
+            .whole()
+            .chunks(4)
+            .zip(self.pixels.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(left, 0, "{what}, x{}: old pixels left", self.scale);
+        rects
+    }
+}
+
+/// The login screen with two people and two sessions, on the password view.
+fn login_screen() -> LockScreen {
+    let person = |name: &str| LoginUser {
+        name: name.into(),
+        initial: "M".into(),
+        picture: None,
+    };
+    let mut login = LockScreen::login(
+        loader(),
+        shown(),
+        Login {
+            users: vec![person("Made Up"), person("Made Too")],
+            user: 0,
+            sessions: vec!["Sash".into(), "Other".into()],
+            session: 0,
+        },
+        Look::standard(),
+    );
+    login.set_mode(Mode::Active, Duration::ZERO);
+    login
+}
+
+/// Escape empties the field on the screen too, at once (found in the test guest,
+/// 2026-12-26: the dots and the caret stayed until something else was drawn), and no
+/// other key leaves anything old behind.
+fn escape_takes_the_dots_off(screen: fn() -> LockScreen) {
+    for (scale, message) in [
+        (1.0, None),
+        (1.0, Some(Message::Wrong)),
+        (1.5, None),
+        (1.5, Some(Message::Wrong)),
+    ] {
+        let mut screen = screen();
+        screen.update(Shown { message, ..shown() });
+        let mut s = Seen::new(screen, scale);
+        let empty = s.pixels.clone();
+        s.give(Input::Text("made-up".into()), "typed");
+        assert!(s.pixels != empty, "the dots show");
+        let drawn = s.give(Input::Key(Key::Escape), "Escape");
+        assert_eq!(s.screen.mode(), Mode::Active);
+        assert!(s.pixels == empty, "the empty field again");
+        // Only the field's surroundings, not the whole screen.
+        let area: i64 = drawn
+            .expect("not everything")
+            .iter()
+            .map(|r| i64::from(r.w) * i64::from(r.h))
+            .sum();
+        let all = i64::from(s.size.0) * i64::from(s.size.1);
+        assert!(area > 0 && area * 20 < all, "{area} of {all}");
+        // The other keys: Enter without a text and with one, the focus moving, a button.
+        for key in [Key::Enter, Key::Tab, Key::Tab, Key::Space, Key::Escape] {
+            s.give(Input::Key(key), "a key");
+        }
+        s.give(Input::Text("made-up".into()), "typed again");
+        s.give(Input::Key(Key::Enter), "Enter");
+        s.give(Input::Key(Key::Escape), "Escape again");
+    }
+}
+
+#[test]
+fn escape_takes_the_dots_off_the_lock_screen() {
+    escape_takes_the_dots_off(|| screen(Mode::Active));
+}
+
+#[test]
+fn escape_takes_the_dots_off_the_login_screen() {
+    escape_takes_the_dots_off(login_screen);
+}
+
 /// Escape empties the field first, then goes idle.
 #[test]
 fn escape_empties_then_goes_idle() {

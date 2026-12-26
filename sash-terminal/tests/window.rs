@@ -10,18 +10,24 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use sash_files::mime::Mime;
 use sash_terminal::{
     app::{Do, MIN_WINDOW, TEXT_RANGE, TerminalApp, WINDOW},
     front::Front,
+    opener::{Places, Started},
     shell::{self, Spec},
 };
 use sash_ui::{
     Canvas, Rect,
     app::{App, Asked, Ctl, Event, Received, WindowLook},
+    apps::Apps,
     input::{Input, Key, Modifiers, Pointer, RawKey, Stroke},
 };
 
@@ -51,6 +57,8 @@ struct Desk {
     dir: Scratch,
 }
 
+/// 5, 55 to drag by, 3, the plus, 3, the dots, 5: a tile this wide has the plus in its row.
+const PLUS_FITS: i32 = 127;
 const NONE: Modifiers = Modifiers {
     shift: false,
     ctrl: false,
@@ -232,6 +240,26 @@ impl Desk {
         self.click_at(f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
     }
 
+    /// Letters typed into a field.
+    fn enter(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press(c as u32, NONE, Some(Input::Text(c.into())));
+        }
+    }
+
+    fn names(&self) -> Vec<String> {
+        let all = self.app.tab_names().into_iter();
+        all.map(|(_, name, shown)| if shown { format!("[{name}]") } else { name })
+            .collect()
+    }
+
+    /// The middle of a cell of the view.
+    fn cell(&mut self, column: usize, line: usize) -> (f64, f64) {
+        let cell = self.app.cell_size();
+        let of = |n: usize, size: f64| 13.0 + (n as f64 + 0.5) * size;
+        (of(column, cell.0), 34.0 + of(line, cell.1))
+    }
+
     fn paste(&mut self, text: &str) {
         self.event(Event::Pasted {
             tag: 1,
@@ -343,6 +371,61 @@ fn running(name: &str) -> Front {
     }
 }
 
+fn four_tabs(d: &mut Desk) {
+    let away = Front {
+        host: Some("homeserver".into()),
+        ..running("ssh")
+    };
+    let secret = Front {
+        hidden: true,
+        ..running("sudo")
+    };
+    for front in [away, running("vim"), secret] {
+        d.app.add_tab_for_tests(front);
+    }
+}
+
+const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+const ALT: Modifiers = Modifiers { alt: true, ..NONE };
+
+impl Desk {
+    /// Made-up apps, and what of them was started; the scratch folder.
+    fn openers(&mut self) -> (PathBuf, Started) {
+        let dir = self.dir.0.clone();
+        let started = Started::default();
+        let (at, all) = (dir.clone(), started.clone());
+        self.ctl.set_openers_for_tests();
+        self.app.set_places_for_tests(Arc::new(move || {
+            let apps = at.join("share/applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            let web = "[Desktop Entry]\nType=Application\nName=Browser\nExec=/usr/bin/web %u\n\
+                       MimeType=x-scheme-handler/https;text/html;\n";
+            std::fs::write(apps.join("web.desktop"), web).unwrap();
+            let mut apps = Apps::scan_in(vec![at.join("share")], "en".into(), None);
+            apps.add_text_editor();
+            apps.add_files();
+            Places {
+                apps,
+                lists: Vec::new(),
+                mime: Mime::system(),
+                started: Some(all.clone()),
+            }
+        }));
+        (dir, started)
+    }
+
+    /// The pointer goes there with Ctrl held, and what is there is known.
+    fn point_with_ctrl(&mut self, x: f64, y: f64) {
+        self.pointer(Pointer::Motion { x, y });
+        self.stroke(Stroke::Press, 0xFFE3, CTRL, None);
+        let start = Instant::now();
+        while self.app.link_words().is_none() && start.elapsed() < Duration::from_secs(5) {
+            self.event(Event::Woken { tag: 2 });
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 fn sound(d: &mut Desk, when: &str) {
     assert_eq!(
         d.app.ui.layout_issues(),
@@ -375,6 +458,16 @@ fn goldens_of_the_window() {
         for (scale, tag) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {
             golden(&format!("window-{theme}-{tag}"), d.render(scale));
         }
+        if theme == "dark" {
+            // The tabs' marks and the search's box on other scales.
+            d.front(running("cargo"));
+            four_tabs(&mut d);
+            d.press('f' as u32, CTRL_SHIFT, None);
+            d.enter("test");
+            for (scale, tag) in [(1.5, "x1_5"), (2.0, "x2")] {
+                golden(&format!("tabs-search-dark-{tag}"), d.render(scale));
+            }
+        }
     }
 }
 
@@ -382,7 +475,7 @@ fn goldens_of_the_window() {
 #[test]
 fn goldens_of_every_state_at_two_sizes() {
     type Make = fn(&mut Desk);
-    let states: [(&str, Make); 9] = [
+    let states: [(&str, Make); 16] = [
         ("password", |d| {
             d.front(Front {
                 hidden: true,
@@ -397,6 +490,11 @@ fn goldens_of_every_state_at_two_sizes() {
         }),
         ("tile", |d| {
             d.app.set_look(look(0));
+        }),
+        ("tile-narrow", |d| {
+            d.app.set_look(look(0));
+            let high = d.app.size().1;
+            d.app.set_size((144, high));
         }),
         ("tile-admin", |d| {
             d.app.set_look(look(0));
@@ -433,6 +531,40 @@ fn goldens_of_every_state_at_two_sizes() {
         ("menu", |d| {
             d.click(Do::Menu);
         }),
+        ("menu-text", |d| {
+            d.app.set_has_files_for_tests();
+            d.pointer(Pointer::Menu { x: 100.0, y: 80.0 });
+        }),
+        ("away", |d| {
+            d.front(Front {
+                host: Some("homeserver".into()),
+                ..running("ssh")
+            });
+        }),
+        ("tabs", |d| {
+            d.front(running("cargo"));
+            four_tabs(d);
+        }),
+        ("tile-tabs", |d| {
+            d.app.set_look(look(0));
+            four_tabs(d);
+        }),
+        ("search", |d| {
+            d.press('f' as u32, CTRL_SHIFT, None);
+            d.enter("test");
+            d.key(Key::Enter);
+        }),
+        ("link", |d| {
+            let (dir, _) = d.openers();
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/raster.rs"), "").unwrap();
+            d.front(Front {
+                place: Some(dir),
+                ..folder()
+            });
+            let (x, y) = d.cell(10, 10);
+            d.point_with_ctrl(x, y);
+        }),
     ];
     for (name, make) in states {
         for theme in ["dark", "light"] {
@@ -460,7 +592,7 @@ fn goldens_of_every_state_at_two_sizes() {
 #[test]
 fn it_fits_any_size() {
     for size in [MIN_WINDOW, (300, 200), (377, 144), (420, 300), (1280, 720)] {
-        for state in 0..5 {
+        for state in 0..8 {
             let mut d = quiet();
             d.app.set_size((size.0 as i32, size.1 as i32));
             d.front(running(
@@ -471,11 +603,22 @@ fn it_fits_any_size() {
                 1 => d.click(Do::Menu),
                 2 => d.paste(&"sudo make\n".repeat(30)),
                 3 => d.app.ask_to_close(),
+                4 => four_tabs(&mut d),
+                5 => {
+                    d.app.set_look(look(0));
+                    four_tabs(&mut d);
+                }
+                6 => {
+                    d.app.engine().read(b"word ".repeat(400).as_slice());
+                    d.press('f' as u32, CTRL_SHIFT, None);
+                    d.enter("word");
+                }
                 _ => d.pointer(Pointer::Menu { x: 100.0, y: 80.0 }),
             }
             let when = format!("{size:?} state {state}");
             sound(&mut d, &when);
-            if state == 0 {
+            if matches!(state, 0 | 4 | 5) {
+                // The keys are the program's.
                 continue;
             }
             for _ in 0..12 {
@@ -718,7 +861,7 @@ fn the_shells_end_leaves_the_text_and_can_start_again() {
     d.until(|d| d.screen().matches("bye").count() == 2);
     d.until(|d| d.app.shell().is_none());
     d.asked.clear();
-    d.click(Do::CloseWindow);
+    d.click(Do::CloseTab(0));
     assert!(d.asked.contains(&Asked::Quit));
 }
 
@@ -770,23 +913,102 @@ fn the_menus_do_what_they_say() {
     assert!(d.asked.contains(&Asked::Paste));
 }
 
-/// In a tile there is no bar, but for what the user must see (decision 6).
+/// Where a control lies.
+fn rect_of(d: &Desk, what: Do) -> Option<Rect> {
+    Some(d.app.ui.tree().get(d.app.control(what)?)?.rect())
+}
+
+/// In a tile the bar's row is always there (owner, 2026-12-26): the plus and the dots where
+/// the floating bar has them, and nothing that comes or goes in it moves the text.
 #[test]
-fn a_tile_has_a_row_only_for_what_matters() {
+fn a_tile_keeps_its_row_and_the_text_stays_put() {
     let mut d = quiet();
-    let lines = d.app.engine().size().lines;
-    d.app.set_look(look(0));
-    assert!(!d.app.has_row());
-    assert_eq!(d.app.engine().size().lines, lines + 2);
-    let red = d.app.bar_tone();
-    d.front(Front {
+    let (plus, dots) = (rect_of(&d, Do::NewTab), rect_of(&d, Do::Menu));
+    assert!(plus.is_some() && dots.is_some());
+    let grid = d.app.engine().size();
+    let tone = d.app.bar_tone();
+    let away = Front {
+        host: Some("homeserver".into()),
+        ..running("ssh")
+    };
+    let password = Front {
+        hidden: true,
+        ..running("sudo")
+    };
+    let admin = Front {
         admin: true,
         ..running("bash")
-    });
-    assert!(d.app.has_row() && d.app.bar_tone() != red);
-    assert_eq!(d.app.engine().size().lines, lines);
-    d.front(folder());
-    assert!(!d.app.has_row());
+    };
+    let fullscreen = WindowLook {
+        fullscreen: true,
+        ..look(0)
+    };
+    for look in [look(0), look(102), fullscreen, look(0)] {
+        d.app.set_look(look);
+        for front in [folder(), away.clone(), password.clone(), admin.clone()] {
+            let red = front.admin;
+            d.front(front);
+            assert_eq!(d.app.bar_tone() != tone, red);
+            assert_eq!(
+                (rect_of(&d, Do::NewTab), rect_of(&d, Do::Menu)),
+                (plus, dots)
+            );
+            assert_eq!(d.app.engine().size(), grid);
+        }
+        d.press('t' as u32, CTRL_SHIFT, None);
+        assert_eq!(d.app.engine().size(), grid);
+        d.press('w' as u32, CTRL_SHIFT, None);
+        d.front(folder());
+    }
+    assert_eq!(d.app.shell().unwrap().times_resized(), 0);
+}
+
+/// The shell is told its size once for each change of the window's, whatever comes first.
+#[test]
+fn the_shell_is_told_its_size_once() {
+    let mut d = quiet();
+    let surface = d.app.surface().unwrap();
+    for (i, (buttons, size)) in [(0, (700, 400)), (102, (900, 600)), (0, (300, 200))]
+        .into_iter()
+        .enumerate()
+    {
+        // As a configure brings them.
+        d.event(Event::WindowLook {
+            surface,
+            look: look(buttons),
+        });
+        d.event(Event::Configured { surface, size });
+        assert_eq!(d.app.shell().unwrap().times_resized(), i as u32 + 1);
+    }
+}
+
+/// However narrow or low a tile is, the plus is in its row, or in the dots' menu where the
+/// row has no room for it.
+#[test]
+fn the_plus_is_there_in_any_tile() {
+    for h in [600, 144, 60] {
+        for w in [1200, 377, 233, 167, 166, 144, 127, 126, 100, 72] {
+            let mut d = quiet();
+            d.app.set_look(look(0));
+            d.app.set_size((w, h));
+            let when = format!("{w}x{h}");
+            sound(&mut d, &when);
+            let dots = rect_of(&d, Do::Menu).expect(&when);
+            assert!(
+                dots.x >= 0 && dots.right() <= w && dots.bottom() <= 34,
+                "{when}"
+            );
+            let room = w >= PLUS_FITS;
+            assert_eq!(rect_of(&d, Do::NewTab).is_some(), room, "{when}");
+            if let Some(plus) = rect_of(&d, Do::NewTab) {
+                assert!(plus.x >= 0 && plus.right() <= dots.x, "{when}");
+            }
+            d.click(Do::Menu);
+            assert!(d.app.control(Do::NewTab).is_some(), "{when}: in the menu");
+            d.click(Do::NewTab);
+            assert_eq!(d.app.tab_names().len(), 2, "{when}");
+        }
+    }
 }
 
 /// Wakes come one after another while a program prints: they read nothing themselves, so
@@ -832,6 +1054,317 @@ fn a_program_cannot_name_the_window() {
             .all(|t| *t != Asked::Title("Administrator".into()))
     );
     assert!(d.dir.0.exists());
+}
+
+/// With one tab the way to a second is there to see: the plus in the bar, and first in the
+/// menu. The new one is in the same folder, and it shows.
+#[test]
+fn one_tab_leads_to_a_second_in_the_same_folder() {
+    let mut d = desk("mkdir -p sub; cd sub; pwd; exec sleep 600");
+    d.until_text("/sub");
+    let plus = d.app.control(Do::NewTab).expect("in the bar");
+    let plus = d.app.ui.tree().get(plus).unwrap().rect();
+    let menu = d.app.control(Do::Menu).unwrap();
+    let menu = d.app.ui.tree().get(menu).unwrap().rect();
+    assert!(plus.right() <= menu.x && plus.bottom() <= 34);
+    d.click(Do::NewTab);
+    assert_eq!(d.app.tab_names().len(), 2);
+    d.until_text("/sub/sub");
+    // The first is as it was.
+    d.click(Do::Tab(0));
+    assert!(d.screen().contains("/sub") && !d.screen().contains("/sub/sub"));
+    d.click(Do::Menu);
+    d.click(Do::NewTab);
+    assert_eq!(d.app.tab_names().len(), 3);
+    assert_eq!(d.app.tab_names()[1].0, 2, "beside the one it came from");
+}
+
+#[test]
+fn the_keys_go_through_the_tabs_and_are_the_programs_with_one() {
+    const TAB: u32 = 0xFF09;
+    let mut d = desk("stty raw -echo; printf ready; exec cat -v");
+    d.until_text("ready");
+    // Alone: the program's.
+    d.press('1' as u32, ALT, None);
+    d.until_text("^[1");
+    d.press('t' as u32, CTRL_SHIFT, None);
+    d.until_text("ready");
+    d.press('t' as u32, CTRL_SHIFT, None);
+    let shown = |d: &Desk| d.app.tab_names().iter().position(|t| t.2).unwrap();
+    assert_eq!((d.app.tab_names().len(), shown(&d)), (3, 2));
+    d.press(TAB, CTRL, None);
+    assert_eq!(shown(&d), 0, "round");
+    d.press(TAB, CTRL_SHIFT, None);
+    assert_eq!(shown(&d), 2);
+    d.press('2' as u32, ALT, None);
+    assert_eq!(shown(&d), 1);
+    // Held, it is one tab, not many; past the last nothing happens.
+    d.stroke(Stroke::Repeat, 't' as u32, CTRL_SHIFT, None);
+    d.press('9' as u32, ALT, None);
+    assert_eq!((d.app.tab_names().len(), shown(&d)), (3, 1));
+    assert!(!d.screen().contains("^["), "none of it was typed");
+    // The one after it shows, or the one before the last.
+    let ids: Vec<u32> = d.app.tab_names().iter().map(|t| t.0).collect();
+    for left in [vec![ids[0], ids[2]], vec![ids[0]]] {
+        d.press('w' as u32, CTRL_SHIFT, None);
+        let now: Vec<u32> = d.app.tab_names().iter().map(|t| t.0).collect();
+        assert_eq!(now, left);
+    }
+    d.asked.clear();
+    d.press('w' as u32, CTRL_SHIFT, None);
+    assert!(d.asked.contains(&Asked::Quit), "the last takes the window");
+}
+
+/// What does not show is read all the same, and an end there is only a tab's.
+#[test]
+fn a_tab_behind_goes_on() {
+    let mut d =
+        desk("if [ -e two ]; then exec sleep 600; fi; : > two; read x; echo got $x; read x");
+    d.until(|d| d.dir.0.join("two").exists());
+    d.app.shell().unwrap().send(b"it\r");
+    d.click(Do::NewTab);
+    for _ in 0..60 {
+        d.shell_printed();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!d.screen().contains("got"));
+    d.click(Do::Tab(0));
+    d.until_text("got it");
+    d.app.shell().unwrap().send(b"\r");
+    d.click(Do::Tab(1));
+    std::thread::sleep(Duration::from_millis(200));
+    d.shell_printed();
+    assert!(d.app.shell().is_some() && d.app.pill_text().is_none());
+    d.click(Do::Tab(0));
+    d.until(|d| d.app.shell().is_none());
+    assert_eq!(d.app.pill_text().as_deref(), Some("The shell has ended"));
+    d.asked.clear();
+    d.key(Key::Escape);
+    d.press('w' as u32, CTRL_SHIFT, None);
+    assert_eq!(d.app.tab_names().len(), 1);
+    assert!(!d.asked.contains(&Asked::Quit));
+}
+
+#[test]
+fn closing_a_tab_names_what_would_stop() {
+    let mut d = desk("set -m; sleep 600; echo never");
+    let surface = d.app.surface().unwrap();
+    d.until(|d| {
+        d.event(Event::Closed { surface });
+        d.app.asked().is_some()
+    });
+    assert_eq!(d.names(), ["[sleep]"]);
+    d.key(Key::Escape);
+    d.click(Do::NewTab);
+    d.until(|d| {
+        d.event(Event::Closed { surface });
+        d.app.asked().is_some_and(|a| a.1.contains(" are "))
+    });
+    let (title, about) = d.app.asked().unwrap();
+    assert_eq!(title, "Close this window?");
+    assert_eq!(
+        about,
+        "sleep and sleep are still running and will be stopped."
+    );
+    d.key(Key::Escape);
+    // Another tab than the one that shows: it is brought to the front, and asked about.
+    let ids = d.app.tab_names();
+    assert!(ids[1].2);
+    let tab = d.app.control(Do::Tab(ids[0].0)).unwrap();
+    let r = d.app.ui.tree().get(tab).unwrap().rect();
+    d.pointer(Pointer::Motion {
+        x: f64::from(r.x + 30),
+        y: 17.0,
+    });
+    d.click(Do::CloseTab(ids[0].0));
+    assert!(d.app.tab_names()[0].2);
+    let (title, about) = d.app.asked().unwrap();
+    assert_eq!(title, "Close this tab?");
+    assert_eq!(about, "sleep is still running and will be stopped.");
+    d.asked.clear();
+    d.click(Do::Yes);
+    assert_eq!(d.app.tab_names().len(), 1);
+    assert!(!d.asked.contains(&Asked::Quit));
+}
+
+/// Only what shows may put something on the clipboard.
+#[test]
+fn a_tab_behind_copies_nothing() {
+    let copy = "printf '\\033]52;c;aGk=\\007done'";
+    let mut d = desk(&format!("read x; {copy}; read x"));
+    d.app.shell().unwrap().send(b"\r");
+    d.click(Do::NewTab);
+    d.asked.clear();
+    for _ in 0..60 {
+        d.shell_printed();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    d.click(Do::Tab(0));
+    d.until_text("done");
+    assert!(!d.asked.iter().any(|a| matches!(a, Asked::Clipboard(_))));
+    d.click(Do::Tab(1));
+    d.app.shell().unwrap().send(b"\r");
+    d.until_text("done");
+    assert!(d.asked.contains(&Asked::Clipboard(b"hi".to_vec())));
+}
+
+#[test]
+fn searching_goes_back_from_the_last_place() {
+    let mut d = quiet();
+    for i in 0..200 {
+        d.app.engine().read(format!("line {i}\r\n").as_bytes());
+    }
+    d.press('f' as u32, CTRL_SHIFT, None);
+    assert_eq!(d.app.search_count().as_deref(), Some(""));
+    d.enter("line 1");
+    // 1, 10 to 19 and 100 to 199.
+    assert_eq!(d.app.search_count().as_deref(), Some("111 of 111"));
+    d.key(Key::Enter);
+    assert_eq!(d.app.search_count().as_deref(), Some("110 of 111"));
+    d.press(
+        0xFF0D,
+        Modifiers {
+            shift: true,
+            ..NONE
+        },
+        Some(Input::Key(Key::Enter)),
+    );
+    d.click(Do::Found { up: false });
+    assert_eq!(d.app.search_count().as_deref(), Some("1 of 111"), "round");
+    d.now += Duration::from_secs(1);
+    assert!(d.screen().contains("line 1\n"), "it is in view");
+    // More is printed: the same place.
+    d.app.engine().read(b"line 1\r\n");
+    std::thread::sleep(Duration::from_millis(150));
+    d.click(Do::Found { up: false });
+    assert_eq!(d.app.search_count().as_deref(), Some("2 of 112"));
+    d.enter("x");
+    assert_eq!(d.app.search_count().as_deref(), Some("None"));
+    d.key(Key::Enter);
+    d.key(Key::Escape);
+    assert_eq!(d.app.search_count(), None);
+    assert!(d.app.control(Do::SearchField).is_none());
+}
+
+#[test]
+fn what_is_searched_for_is_not_typed() {
+    let mut d = desk("stty raw -echo; printf ready; exec cat -v");
+    d.until_text("ready");
+    d.press('f' as u32, CTRL_SHIFT, None);
+    d.enter("secret");
+    d.key(Key::Escape);
+    d.typed("z");
+    d.until_text("z");
+    assert_eq!(d.screen().lines().next(), Some("readyz"));
+}
+
+#[test]
+fn a_link_opens_only_with_ctrl_and_a_click() {
+    let mut d = quiet();
+    let (dir, started) = d.openers();
+    std::fs::write(dir.join("a.rs"), "").unwrap();
+    d.front(Front {
+        place: Some(dir.clone()),
+        ..folder()
+    });
+    d.app.engine().read(
+        b"a.rs:57:9 gone.rs https://a.dk/x\r\n\x1b]8;;https://bad.dk\x1b\\good.dk\x1b]8;;\x1b\\ .",
+    );
+    let (x, y) = d.cell(2, 0);
+    d.click_at(x, y);
+    d.event(Event::Woken { tag: 2 });
+    assert!(d.app.link_words().is_none(), "without Ctrl there are none");
+    d.point_with_ctrl(x, y);
+    assert_eq!(
+        d.app.link_words().as_deref(),
+        Some("Ctrl and click opens it in Text Editor, line 57")
+    );
+    d.asked.clear();
+    // Let go somewhere else: nothing.
+    let away = d.cell(40, 4);
+    d.pointer(Pointer::Press { x, y });
+    d.pointer(Pointer::Motion {
+        x: away.0,
+        y: away.1,
+    });
+    d.pointer(Pointer::Release {
+        x: away.0,
+        y: away.1,
+    });
+    assert!(!d.asked.iter().any(|a| matches!(a, Asked::InTextEditor(..))));
+    d.point_with_ctrl(x, y);
+    d.pointer(Pointer::Press { x, y });
+    d.pointer(Pointer::Release { x, y });
+    let file = dir.join("a.rs").to_str().unwrap().to_owned();
+    assert!(d.asked.contains(&Asked::InTextEditor(file, 57, 9)));
+    // The real address shows, whatever the text says, and the browser gets it.
+    let (x, y) = d.cell(2, 1);
+    d.point_with_ctrl(x, y);
+    assert_eq!(d.app.link_words().as_deref(), Some("https://bad.dk"));
+    d.pointer(Pointer::Press { x, y });
+    d.pointer(Pointer::Release { x, y });
+    assert!(d.asked.contains(&Asked::Token(1)));
+    assert!(started.lock().unwrap().is_empty());
+    d.event(Event::Token {
+        tag: 1,
+        token: "t".into(),
+    });
+    let start = Instant::now();
+    while started.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(started.lock().unwrap()[0].1, "https://bad.dk");
+    // Ctrl let go: nothing is marked.
+    d.stroke(Stroke::Release, 0xFFE3, NONE, None);
+    assert!(d.app.link_words().is_none());
+}
+
+/// The way without a mouse: search for it, then Ctrl+Enter.
+#[test]
+fn the_keyboard_opens_the_link_that_was_found() {
+    let mut d = quiet();
+    let (dir, _) = d.openers();
+    std::fs::write(dir.join("a.rs"), "").unwrap();
+    d.front(Front {
+        place: Some(dir),
+        ..folder()
+    });
+    d.app.engine().read(b"see a.rs:5 now");
+    d.press('f' as u32, CTRL_SHIFT, None);
+    d.enter("rs:");
+    d.press(0xFF0D, CTRL, Some(Input::Key(Key::Enter)));
+    d.until(|d| {
+        d.event(Event::Woken { tag: 2 });
+        let opened = |a: &Asked| matches!(a, Asked::InTextEditor(_, 5, 0));
+        d.asked.iter().any(opened)
+    });
+}
+
+#[test]
+fn a_dropped_file_is_typed_with_quotes_and_no_enter() {
+    let mut d = desk("stty raw -echo; printf ready; exec cat -v");
+    d.until_text("ready");
+    let surface = d.app.surface().unwrap();
+    let dropped = |d: &mut Desk, uris: &str| {
+        d.event(Event::Dropped {
+            surface,
+            x: 100.0,
+            y: 100.0,
+            action: sash_ui::app::DropAction::Copy,
+            data: Some(Received {
+                mime: "text/uri-list".into(),
+                bytes: uris.as_bytes().to_vec(),
+            }),
+        });
+    };
+    dropped(&mut d, "file:///a%20b\r\nfile:///c\r\n");
+    d.until_text("ready'/a b' /c");
+    // A name that would end the line is not typed.
+    dropped(&mut d, "file:///x%0Aid\r\n");
+    assert_eq!(d.app.pill_text().as_deref(), Some("This cannot be typed"));
+    d.typed("z");
+    d.until_text("/c z");
 }
 
 #[path = "../../sash-ui/tests/support/gliding.rs"]
@@ -945,5 +1478,33 @@ fn glide_speed() {
     for size in gliding::SIZES {
         let mut w = long(&kept, size);
         gliding::measure("Terminal", &mut w, (300.0, 200.0));
+    }
+}
+
+/// What tabs that print without a pause cost the one that shows (release, `--ignored
+/// --nocapture`): the longest the window is away from its keys.
+#[test]
+#[ignore = "a measurement"]
+fn tabs_behind_measured() {
+    for behind in [0, 1, 8, 33] {
+        let mut d =
+            desk("if [ -e go ]; then exec yes some words that are printed; fi; exec sleep 600");
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(d.dir.0.join("go"), "").unwrap();
+        for _ in 0..behind {
+            d.click(Do::NewTab);
+        }
+        d.press('1' as u32, ALT, None);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut times: Vec<u128> = (0..2000)
+            .map(|_| {
+                let t = Instant::now();
+                d.shell_printed();
+                t.elapsed().as_micros()
+            })
+            .collect();
+        times.sort_unstable();
+        let of = |p: usize| times[times.len() * p / 100];
+        println!("{behind} behind: {}/{}/{} us", of(50), of(95), of(99));
     }
 }

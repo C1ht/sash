@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Text Editor in sash-wm (owner, 2026-12-14; CLAUDE.md "Text Editor"): Sash's bar
-//! (owner, 2026-12-18), and sash_text_editor_v1 (only the shell and Files send; paths wait for the editor and
+//! (owner, 2026-12-18), and sash_text_editor_v1 (only the shell, Files and the Terminal send; paths wait for the editor and
 //! are passed on unchanged).
 
 use wayland_client::Connection;
@@ -24,10 +24,10 @@ fn client(stream: std::os::unix::net::UnixStream) -> TestClient {
     TestClient::from_connection(Connection::from_socket(stream).expect("connection"))
 }
 
-/// Who sees sash_text_editor_v1: the shell, Files and the editor; not Settings, not
+/// Who sees sash_text_editor_v1: the shell, Files, the Terminal and the editor; not Settings, not
 /// Software, not Gallery, not an ordinary client.
 #[test]
-fn only_the_shell_files_and_the_editor_see_the_protocol() {
+fn only_the_shell_files_the_terminal_and_the_editor_see_the_protocol() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     let streams: Vec<_> = [
@@ -49,7 +49,10 @@ fn only_the_shell_files_and_the_editor_see_the_protocol() {
             let mut c = client(stream);
             c.roundtrip();
             let sees = c.events.text_editor.object.is_some();
-            let should = matches!(role, Role::Shell | Role::Files | Role::TextEditor);
+            let should = matches!(
+                role,
+                Role::Shell | Role::Files | Role::Terminal | Role::TextEditor
+            );
             assert_eq!(sees, should, "{role:?}");
         }
         let mut c = TestClient::connect(&socket);
@@ -122,6 +125,58 @@ fn paths_wait_for_the_editor_and_are_passed_on() {
     });
 }
 
+/// The Terminal opens a file at a line: kept until the editor binds, then at once; an
+/// editor that knows only version 1 gets the file. The Terminal starts no empty document.
+#[test]
+fn the_terminal_opens_a_file_at_a_line() {
+    for old in [false, true] {
+        let mut harness = Harness::new();
+        let terminal = privileged(&mut harness, Role::Terminal);
+        let editor = privileged(&mut harness, Role::TextEditor);
+        harness
+            .server
+            .state
+            .trust
+            .running
+            .push((u32::MAX, Role::TextEditor));
+        harness.run_with_remote(move |server| {
+            let mut terminal = client(terminal);
+            terminal.roundtrip();
+            let to = terminal.events.text_editor.object.clone().expect("bound");
+            to.open_at("/srv/grid.rs".into(), 57, 9);
+            to.open_at("grid.rs".into(), 57, 9);
+            to.open_at(String::new(), 1, 1);
+            terminal.roundtrip();
+            server.on_server(|h| assert_eq!(h.server.state.text_editor.waiting(), 1));
+            let mut editor = if old {
+                TestClient::with_old_editor(Connection::from_socket(editor).expect("connection"))
+            } else {
+                client(editor)
+            };
+            editor.roundtrip();
+            editor.roundtrip();
+            to.start();
+            to.open_at("/srv/lib.rs".into(), 0, 0);
+            to.open("/srv/main.rs".into());
+            terminal.roundtrip();
+            editor.roundtrip();
+            let got = &editor.events.text_editor.got;
+            let paths = ["/srv/grid.rs", "/srv/lib.rs", "/srv/main.rs"];
+            assert_eq!(*got, paths.map(|p| Some(p.to_owned())));
+            let at: &[(u32, u32)] = if old { &[] } else { &[(57, 9), (0, 0)] };
+            assert_eq!(editor.events.text_editor.at, at);
+            // The editor's own does nothing.
+            let own = editor.events.text_editor.object.clone().expect("bound");
+            if !old {
+                own.open_at("/srv/own.rs".into(), 1, 1);
+            }
+            editor.roundtrip();
+            editor.roundtrip();
+            assert_eq!(editor.events.text_editor.got.len(), 3);
+        });
+    }
+}
+
 /// At most 16 asks wait for the editor; the rest are dropped.
 #[test]
 fn at_most_sixteen_wait() {
@@ -179,6 +234,7 @@ mod fuzz {
     enum Step {
         Start(usize),
         Open(usize, String),
+        OpenAt(usize, String, u32, u32),
         Destroy(usize),
         Roundtrip,
     }
@@ -195,9 +251,11 @@ mod fuzz {
 
     fn step() -> impl Strategy<Value = Step> {
         prop_oneof![
-            (0..4usize).prop_map(Step::Start),
-            ((0..4usize), path()).prop_map(|(c, p)| Step::Open(c, p)),
-            (0..4usize).prop_map(Step::Destroy),
+            (0..5usize).prop_map(Step::Start),
+            ((0..5usize), path()).prop_map(|(c, p)| Step::Open(c, p)),
+            ((0..5usize), path(), any::<u32>(), any::<u32>())
+                .prop_map(|(c, p, l, n)| Step::OpenAt(c, p, l, n)),
+            (0..5usize).prop_map(Step::Destroy),
             Just(Step::Roundtrip),
         ]
     }
@@ -207,7 +265,13 @@ mod fuzz {
         #[test]
         fn any_requests_from_any_role(steps in proptest::collection::vec(step(), 1..40)) {
             let mut harness = Harness::new();
-            let roles = [Role::Shell, Role::Files, Role::TextEditor, Role::Settings];
+            let roles = [
+                Role::Shell,
+                Role::Files,
+                Role::TextEditor,
+                Role::Settings,
+                Role::Terminal,
+            ];
             let streams: Vec<_> = roles.iter().map(|r| privileged(&mut harness, *r)).collect();
             harness
                 .server
@@ -221,6 +285,7 @@ mod fuzz {
                     c.roundtrip();
                 }
                 let mut valid = 0usize;
+                let sends = |i: usize| [0, 1, 4].contains(&i);
                 for step in steps {
                     match step {
                         Step::Start(i) => {
@@ -230,10 +295,18 @@ mod fuzz {
                         }
                         Step::Open(i, p) => {
                             if let Some(o) = &clients[i].events.text_editor.object {
-                                if i < 2 && p.starts_with('/') && p.len() <= MAX_PATH {
+                                if sends(i) && p.starts_with('/') && p.len() <= MAX_PATH {
                                     valid += 1;
                                 }
                                 o.open(p);
+                            }
+                        }
+                        Step::OpenAt(i, p, line, column) => {
+                            if let Some(o) = &clients[i].events.text_editor.object {
+                                if sends(i) && p.starts_with('/') && p.len() <= MAX_PATH {
+                                    valid += 1;
+                                }
+                                o.open_at(p, line, column);
                             }
                         }
                         Step::Destroy(i) => {

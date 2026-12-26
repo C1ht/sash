@@ -5,6 +5,8 @@
 //! does not want. `Codes` holds back what is longer than anything honest; `Guarded` hands
 //! every other request on to the engine and caps the ones that need it.
 
+use std::collections::VecDeque;
+
 use alacritty_terminal::{
     Term,
     event::EventListener,
@@ -29,7 +31,47 @@ pub const PUT_ASIDE: usize = 16;
 /// Accents on one character (PROPOSAL); the engine has no limit.
 pub const ACCENTS: usize = 9;
 
+/// A link's address longer than this is dropped, and the oldest addresses when all of them
+/// take more than `LINKS` (PROPOSAL): their text stays, it leads nowhere then.
+pub const LINK: usize = crate::link::LONGEST;
+pub const LINKS: usize = 4 * 1024 * 1024;
+
 const ESC: u8 = 0x1B;
+
+/// The links programs made (OSC 8). The engine keeps one in every cell, for as long as it
+/// is in the history, so it gets only a number; the addresses are here.
+#[derive(Default)]
+pub struct Links {
+    /// The first one's number.
+    first: u32,
+    all: VecDeque<Box<str>>,
+    bytes: usize,
+}
+
+impl Links {
+    /// What it costs beside its text.
+    const EACH: usize = 32;
+
+    fn keep(&mut self, address: &str) -> u32 {
+        if self.all.back().is_none_or(|l| **l != *address) {
+            self.bytes += address.len() + Self::EACH;
+            self.all.push_back(address.into());
+            while self.bytes > LINKS
+                && let Some(old) = self.all.pop_front()
+            {
+                self.bytes -= old.len() + Self::EACH;
+                self.first = self.first.wrapping_add(1);
+            }
+        }
+        self.first.wrapping_add(self.all.len() as u32 - 1)
+    }
+
+    pub fn get(&self, n: u32) -> Option<&str> {
+        self.all
+            .get(n.wrapping_sub(self.first) as usize)
+            .map(|l| &**l)
+    }
+}
 
 #[derive(Default)]
 enum At {
@@ -154,6 +196,7 @@ pub struct Aside {
 pub struct Guarded<'a, L: EventListener> {
     pub term: &'a mut Term<L>,
     pub aside: &'a mut Aside,
+    pub links: &'a mut Links,
 }
 
 impl<L: EventListener> Guarded<'_, L> {
@@ -251,8 +294,14 @@ impl<L: EventListener> Handler for Guarded<'_, L> {
         Handler::reset_state(self.term);
     }
 
-    /// Links come with step 2; until then none is kept (each cell would hold one).
-    fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
+    fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        let link = link.filter(|l| !l.uri.is_empty() && l.uri.len() <= LINK);
+        let link = link.map(|l| Hyperlink {
+            id: Some(self.links.keep(&l.uri).to_string()),
+            uri: String::new(),
+        });
+        Handler::set_hyperlink(self.term, link);
+    }
 
     /// Attention in the dock comes with step 3.
     fn bell(&mut self) {}
@@ -366,6 +415,26 @@ mod tests {
         assert_eq!(passed(&[&long]), b"a\x1b\x18b");
         let long = [b"a\x1b]2;".as_slice(), &vec![b'x'; LONGEST], b"\x1b\\b"].concat();
         assert_eq!(passed(&[&long]), b"a\x1b\x18\x1b\\b");
+    }
+
+    #[test]
+    fn links_are_kept_up_to_a_limit() {
+        let mut links = Links::default();
+        assert_eq!(
+            (links.keep("a"), links.keep("a"), links.keep("b")),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            (links.get(0), links.get(1), links.get(2)),
+            (Some("a"), Some("b"), None)
+        );
+        let mut last = 0;
+        for n in 0..10_000 {
+            last = links.keep(&format!("{n}{}", "x".repeat(LINK)));
+            assert!(links.bytes <= LINKS);
+        }
+        assert!(links.get(last).is_some_and(|l| l.starts_with("9999")));
+        assert_eq!(links.get(0), None, "the oldest are gone");
     }
 
     #[test]

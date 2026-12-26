@@ -296,6 +296,36 @@ fn replace_all_through_the_window_is_one_undo() {
     assert_eq!(app.text_for_tests(1), TOML);
 }
 
+/// A file opened at a line and a column (the Terminal's paths): the caret is there and in
+/// view, in a tab that was open too; past the end it is at the end.
+#[test]
+fn a_file_opens_at_a_line() {
+    let scratch = Scratch::new("at");
+    let mut app = design_window(&scratch, 1.0, false);
+    let path = scratch.0.join("long.txt");
+    let text: String = (1..=300).map(|n| format!("linjen æ {n}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    let caret = |app: &mut EditorApp| app.with_doc_for_tests(1, |d| d.sel.caret);
+    app.open_at_for_tests(path.clone(), (257, 9));
+    let at = caret(&mut app);
+    assert_eq!((at.line, at.col), (256, 9), "the column counts letters");
+    let top = app.scroll_for_tests(1).1;
+    assert!(top > 100.0 * 17.0, "{top}");
+    app.show_tab_for_tests(1, 0);
+    for (asked, want) in [
+        ((3, 0), (2, 0)),
+        ((3, 9999), (2, "linjen æ 3".len())),
+        ((0, 7), (2, "linjen æ 3".len())),
+        ((u32::MAX, u32::MAX), (299, "linjen æ 300".len())),
+        ((1, 1), (0, 0)),
+    ] {
+        app.open_at_for_tests(path.clone(), asked);
+        let at = caret(&mut app);
+        assert_eq!((at.line, at.col), want, "{asked:?}");
+    }
+    assert_eq!(app.scroll_for_tests(1).1, 0.0);
+}
+
 #[test]
 fn tabs_open_switch_and_close_one_at_a_time() {
     let scratch = Scratch::new("tabs");

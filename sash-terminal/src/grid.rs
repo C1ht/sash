@@ -4,6 +4,8 @@
 //! that look different are drawn again; painting is plain pixel work into the window's own
 //! buffer, on several threads when there is much of it.
 
+use std::sync::Arc;
+
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Line, Point},
@@ -17,6 +19,7 @@ use sash_ui::{Canvas, Rect};
 use crate::{
     atlas::{Atlas, BOLD, Cell, SLANTED},
     engine::{Engine, GridSize},
+    find::Span,
 };
 
 /// From this many pixels on, painting is shared between threads.
@@ -24,6 +27,8 @@ const MANY: i32 = 700_000;
 const THREADS: usize = 4;
 /// Faint text's strength (the secondary text's).
 const FAINT: u8 = 62;
+/// The line under a link: this far below the letters' foot.
+const LINK_BELOW: i32 = 3;
 /// A cursor that is a line: its width.
 const BEAM: i32 = 2;
 
@@ -96,8 +101,29 @@ mod rule {
     pub const CURLY: u8 = 3;
     pub const DOTTED: u8 = 4;
     pub const DASHED: u8 = 5;
+    /// A link the pointer is on, with Ctrl held.
+    pub const LINK: u8 = 6;
     pub const UNDER: u8 = 7;
     pub const STRUCK: u8 = 8;
+}
+
+/// What the window marks in the text, over what programs print (places from the oldest
+/// line on).
+#[derive(Clone, Default, PartialEq)]
+pub struct Marks {
+    /// What a search found, in order, and which one it is at.
+    pub found: Arc<Vec<Span>>,
+    pub now: Option<usize>,
+    pub link: Option<Span>,
+}
+
+/// How a cell is marked.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Marked {
+    selected: bool,
+    found: bool,
+    now: bool,
+    link: bool,
 }
 
 /// What a cell shows.
@@ -135,6 +161,7 @@ pub struct Picture {
     /// The view is drawn this many device pixels further down the text than the engine
     /// has it (gliding there): whole lines, and what is over of one.
     away: (i32, i32),
+    marks: Marks,
 }
 
 impl Picture {
@@ -151,6 +178,7 @@ impl Picture {
             stale: true,
             row: Vec::new(),
             away: (0, 0),
+            marks: Marks::default(),
         }
     }
 
@@ -188,6 +216,14 @@ impl Picture {
         let away = (by.div_euclid(h), by.rem_euclid(h));
         self.stale |= away != self.away;
         self.away = away;
+    }
+
+    /// Marks these from the next `update` on (which has to look at every line then); false
+    /// when they are marked already.
+    pub fn set_marks(&mut self, marks: Marks) -> bool {
+        let new = self.marks != marks;
+        self.marks = marks;
+        new
     }
 
     /// The lines kept: one more while the first and the last show in part.
@@ -232,13 +268,26 @@ impl Picture {
                 self.row.resize(size.columns, Shown::default());
             }
             let cells = &term.grid()[if there { at } else { Line(0) }];
+            let abs = (at.0 - term.topmost_line().0).max(0) as usize;
+            let mut found = self.marks.found.partition_point(|s| s.to.0 < abs);
             for column in 0..if there { size.columns } else { 0 } {
                 let cell = &cells[Column(column)];
                 let point = Point::new(at, Column(column));
-                let selected = selection.as_ref().is_some_and(|s| s.contains(point));
+                let place = (abs, column);
+                let all = &self.marks.found;
+                while all.get(found).is_some_and(|s| s.to < place) {
+                    found += 1;
+                }
+                let is_found = all.get(found).is_some_and(|s| s.has(place));
+                let marked = Marked {
+                    selected: selection.as_ref().is_some_and(|s| s.contains(point)),
+                    found: is_found,
+                    now: is_found && self.marks.now == Some(found),
+                    link: self.marks.link.is_some_and(|s| s.has(place)),
+                };
                 let shown = shown(
                     cell,
-                    selected,
+                    marked,
                     term.colors(),
                     &self.colors,
                     &mut self.atlas,
@@ -363,7 +412,7 @@ fn of_rgb(c: alacritty_terminal::vte::ansi::Rgb) -> Color {
 
 fn shown(
     cell: &alacritty_terminal::term::cell::Cell,
-    selected: bool,
+    marked: Marked,
     set: &alacritty_terminal::term::color::Colors,
     colors: &Colors,
     atlas: &mut Atlas,
@@ -375,7 +424,7 @@ fn shown(
         && !flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
     if cell.c == ' '
         && plain
-        && !selected
+        && marked == Marked::default()
         && set[BACKGROUND].is_none()
         && cell.zerowidth().is_none()
     {
@@ -402,8 +451,15 @@ fn shown(
     if flags.contains(Flags::DIM) {
         ink = ink.at((u32::from(ink.alpha) * u32::from(FAINT) / 100) as u8);
     }
+    if marked.now {
+        let [behind, on] = colors.terminal.found_now;
+        (back, ink) = (Some(behind), on);
+    }
     let mut back = back.map_or(0, packed);
-    if selected {
+    if marked.found && !marked.now {
+        back = over(packed(colors.terminal.found), back);
+    }
+    if marked.selected {
         back = over(packed(colors.terminal.selection), back);
     }
     let mut rules = match () {
@@ -414,6 +470,9 @@ fn shown(
         _ if flags.contains(Flags::UNDERLINE) => rule::SINGLE,
         _ => 0,
     };
+    if marked.link {
+        rules = rule::LINK;
+    }
     if flags.contains(Flags::STRIKEOUT) {
         rules |= rule::STRUCK;
     }
@@ -438,7 +497,8 @@ fn shown(
     let rule_ink = if rules == 0 {
         0
     } else {
-        packed(cell.underline_color().and_then(find).unwrap_or(ink))
+        let own = cell.underline_color().filter(|_| !marked.link);
+        packed(own.and_then(find).unwrap_or(ink))
     };
     Shown {
         glyph,
@@ -585,6 +645,10 @@ impl Part<'_> {
         let y = (r.y + cell.baseline + t).min(r.bottom() - t);
         match c.rules & rule::UNDER {
             rule::SINGLE => self.fill(Rect::new(r.x, y, r.w, t), ink),
+            rule::LINK => {
+                let y = (r.y + cell.baseline + LINK_BELOW * t).min(r.bottom() - t);
+                self.fill(Rect::new(r.x, y, r.w, t), ink);
+            }
             rule::DOUBLE => {
                 let low = (y + 2 * t).min(r.bottom() - t);
                 self.fill(Rect::new(r.x, low - 2 * t, r.w, t), ink);

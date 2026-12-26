@@ -506,6 +506,9 @@ pub enum Asked {
     BarTone(Option<sash_theme::Color>),
     Blur(bool),
     Clipboard(Vec<u8>),
+    Token(u64),
+    InTextEditor(String, u32, u32),
+    InFiles(String),
 }
 
 impl std::fmt::Debug for ShellEvent {
@@ -600,6 +603,8 @@ pub enum EditorEvent {
     NewDocument,
     /// Open this file (an absolute path).
     Open(PathBuf),
+    /// The same at a line and a column (from 1; 0: not said).
+    OpenAt(PathBuf, u32, u32),
 }
 
 /// What sash-wm tells the System monitor (sash_system_monitor_v1): an app whose
@@ -617,6 +622,7 @@ impl std::fmt::Debug for EditorEvent {
         match self {
             EditorEvent::NewDocument => write!(f, "NewDocument"),
             EditorEvent::Open(_) => write!(f, "Open"),
+            EditorEvent::OpenAt(..) => write!(f, "OpenAt"),
         }
     }
 }
@@ -929,6 +935,7 @@ enum Command {
     WindowSize(SurfaceId, (u32, u32)),
     StartTextEditor,
     OpenInTextEditor(String),
+    OpenInTextEditorAt(String, u32, u32),
     MoveWindow(SurfaceId),
     SetMaximized(SurfaceId, bool),
     SetFullscreen(SurfaceId, bool),
@@ -1018,6 +1025,11 @@ impl Ctl {
             scales: HashMap::new(),
             surface_outputs: HashMap::new(),
         }
+    }
+
+    /// A detached Ctl has the Text Editor and Files to open things in (apps' tests).
+    pub fn set_openers_for_tests(&mut self) {
+        (self.text_editor_bound, self.files_bound) = (true, true);
     }
 
     /// A detached Ctl's `surface` is on a display of `scale` (apps' tests).
@@ -1278,6 +1290,9 @@ impl Ctl {
                 Command::SetTitle(_, title) => Asked::Title(title),
                 Command::SetBarTone(_, tone) => Asked::BarTone(tone),
                 Command::SetBlur(_, region) => Asked::Blur(region.is_some()),
+                Command::Token(tag, _) => Asked::Token(tag),
+                Command::OpenInTextEditorAt(path, l, c) => Asked::InTextEditor(path, l, c),
+                Command::OpenInFiles(path) => Asked::InFiles(path),
                 Command::SetClipboard(t) => {
                     let first = t.data.into_iter().next().map(|d| d.1);
                     Asked::Clipboard(first.unwrap_or_default())
@@ -1545,7 +1560,7 @@ impl Ctl {
     }
 
     /// Whether files can be opened in the Text Editor through sash-wm
-    /// (sash_text_editor_v1 bound: the shell and Files).
+    /// (sash_text_editor_v1 bound: the shell, Files and the Terminal).
     pub fn has_text_editor(&self) -> bool {
         self.text_editor_bound
     }
@@ -1559,6 +1574,13 @@ impl Ctl {
     pub fn open_in_text_editor(&mut self, path: &str) {
         self.commands
             .push(Command::OpenInTextEditor(path.to_owned()));
+    }
+
+    /// The same with the caret at a line and a column (from 1; 0: not said).
+    pub fn open_in_text_editor_at(&mut self, path: &str, line: u32, column: u32) {
+        let path = path.to_owned();
+        self.commands
+            .push(Command::OpenInTextEditorAt(path, line, column));
     }
 
     /// Starts moving the window `surface` with the pointer (its own top row: a press
@@ -2199,7 +2221,7 @@ impl<A: App> Runtime<A> {
             .ok();
         // Version 2 adds set_tone and set_content.
         let window_bar = globals.bind::<SashWindowBarV1, _, _>(&qh, 1..=2, ()).ok();
-        let text_editor = bind_optional::<SashTextEditorV1, A>(&globals, &qh);
+        let text_editor = globals.bind::<SashTextEditorV1, _, _>(&qh, 1..=2, ()).ok();
         let gallery = bind_optional::<SashGalleryV1, A>(&globals, &qh);
         let files = globals.bind::<SashFilesV1, _, _>(&qh, 1..=2, ()).ok();
         let software = bind_optional::<SashSoftwareV1, A>(&globals, &qh);
@@ -3113,6 +3135,11 @@ impl<A: App> Inner<A> {
                     editor.open(path);
                 }
             }
+            Command::OpenInTextEditorAt(path, line, column) => match &self.text_editor {
+                Some(editor) if editor.version() >= 2 => editor.open_at(path, line, column),
+                Some(editor) => editor.open(path),
+                None => {}
+            },
             Command::SetTitle(id, title) => {
                 if let Some(Surf {
                     layer: Role::Window(window),
@@ -3571,8 +3598,9 @@ impl<A: App> Inner<A> {
         for rect in region.rects() {
             if let Some(canvas) = Canvas::new(pixels, width, height, *rect) {
                 let mut canvas = canvas.with_scale(scale as f32);
-                canvas.clear();
+                canvas.clear_later();
                 self.app.draw(id, &mut canvas);
+                canvas.pay();
             }
         }
         let surface = s.layer.wl_surface();
@@ -4977,6 +5005,9 @@ impl<A: App> Dispatch<SashTextEditorV1, ()> for Inner<A> {
         let event = match event {
             sash_text_editor_v1::Event::NewDocument => EditorEvent::NewDocument,
             sash_text_editor_v1::Event::Open { path } => EditorEvent::Open(PathBuf::from(path)),
+            sash_text_editor_v1::Event::OpenAt { path, line, column } => {
+                EditorEvent::OpenAt(PathBuf::from(path), line, column)
+            }
         };
         inner.tell(Event::Editor(event));
     }

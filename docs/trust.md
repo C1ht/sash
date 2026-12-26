@@ -69,8 +69,8 @@ Therefore:
   /usr/bin/sash-files (Files, owner 2026-12-13: reading the settings and blur; owner
   2026-12-16: it also gets sash_files_v1's events, the folders the shell opens in it
   when Files is the default app for folders: an absolute path of at most 4096 bytes, at
-  most 16 waiting while Files starts, sent by the shell only (Files' own requests are
-  ignored); sash-wm never opens, logs or records them; tested by tests::files_open and
+  most 16 waiting while Files starts, sent by the shell and (2026-12-26: the folder it is
+  in, and folders named in its text) the Terminal only (Files' own requests are ignored); sash-wm never opens, logs or records them; tested by tests::files_open and
   `files_paths_never_reach_a_bundle`), /usr/bin/sash-software (Software, owner 2026-12-14: the same role as Files; owner
   2026-12-16: it also gets sash_software_v1's events, the places Settings and the shell open it at:
   exactly "updates" or a Flatpak app id by Software's own rule (3 to 255 bytes of
@@ -81,7 +81,9 @@ Therefore:
   the shell and Software only;
   sash-wm never logs or records a place; tested by tests::software_open),
   /usr/bin/sash-text-editor (Text Editor, owner 2026-12-14: the same role as Files; it
-  also gets sash_text_editor_v1's events, the paths the shell and Files send),
+  also gets sash_text_editor_v1's events, the paths the shell, Files and (2026-12-26) the
+  Terminal send; version 2 adds a line and a column, numbers passed on unread; the
+  Terminal's `start` is ignored),
   /usr/bin/sash-gallery (Gallery, owner 2026-12-15: the same role as Files, and it may
   set exactly one setting, `wallpaper` ("Set as wallpaper"; sash-wm validates the value
   as for Settings: an absolute .png, .jpg, .jpeg or .svg path, never opened by
@@ -108,7 +110,9 @@ Therefore:
   shell's `start_terminal` (sash_shell_v1 version 30, a request with no argument) or the
   global keybind mod+Return. The shell it runs gets an environment and descriptors of its
   own: no privileged connection, only its terminal as 0, 1 and 2; what runs in it is an
-  ordinary client; tested by `it_inherits_no_descriptor_and_no_secret_variable` and sash-wm's
+  ordinary client. Beside Files' role it may send sash_files_v1's `open` and
+  sash_text_editor_v1's `open` and `open_at`: only on the user's own click or key on a path
+  that is there, never because a program printed it; tested by `it_inherits_no_descriptor_and_no_secret_variable` and sash-wm's
   `terminal` tests),
   /usr/bin/sash-greeter (the login screen, owner 2026-12-16: in `sash-wm --greeter`
   only, below; layer-shell and the few settings listed there), a terminal for recovery

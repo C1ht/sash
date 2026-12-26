@@ -5651,6 +5651,46 @@ in both directions as far as each app's content allows.
   by time, so it takes as long with fewer pictures. Moving the pixels already drawn and
   drawing only the new strip is not built. sash-wm's upload of the frame is not in these.
 
+### Files scrolls like the others (owner, 2026-12-26)
+
+- The owner found Files' scrolling worse than the other apps'. Measured as the real
+  program under sash-wm (`tests/scroll_run.rs`, ignored, needs a GPU: a real wheel, glass
+  on, a fresh app each time, a made-up folder with 4000 x 3000 photos), Files next to
+  Settings. The table above had missed it: its folder had one kind of file and its icons
+  were already looked up.
+- What it was: the icon theme was searched again for every item, each time the window was
+  built; the whole window was built again for each row that came to show and each
+  thumbnail that arrived; a notch went one or two rows (138 or 276 px of icons, 55 in a
+  page), unevenly; thumbnails were made one after the other and only once their row
+  showed; their shadows were worked out anew each frame; a window's ground was painted
+  three times over.
+- As built: `IconLoader::has_named` keeps its answers (until the theme or the app list
+  changes); Files builds the rows that come and takes away the ones that go
+  (`follow_lines`, `Ui::place`), and a thumbnail replaces only its icon (`show_pictures`);
+  `Ui::scroll_rows` scrolls a row list by the wheel's pixels (Files and its
+  dialog); three threads make thumbnails, the ones that show first, then a screen
+  further each way, 1024 kept; `Canvas::box_shadow` keeps its masks;
+  `Canvas::clear_later` clears only what the first fill does not cover.
+- It was not the blur (sash-wm blurs nothing again while a list scrolls), nor the damage
+  (only the list's area is drawn and uploaded, as in Settings).
+- Work for one frame of a fast spin (30 notches 12 ms apart) in a folder of 1000, median /
+  worst in ms, before and after (a frame at 240 Hz is 4.17):
+
+  | | 900 x 600 | 1400 x 900 | 2560 x 1440 |
+  |---|---|---|---|
+  | Settings (Keyboard), before | 1.6 / 2.0 | 3.1 / 4.0 | nothing scrolls |
+  | Settings (Keyboard), after | 0.7 / 1.4 | 1.1 / 2.9 | nothing scrolls |
+  | Files, icons, before | 5.3 / 23.1 | 38.1 / 73.3 | 143.4 / 273.0 |
+  | Files, icons, after | 0.5 / 1.6 | 1.2 / 2.9 | 6.9 / 10.3 |
+  | Files, list, before | 1.8 / 13.2 | 4.7 / 20.9 | 22.9 / 38.6 |
+  | Files, list, after | 0.6 / 2.0 | 1.1 / 3.3 | 3.3 / 8.4 |
+
+- Gallery's timeline is unchanged: it still goes one or two rows of tiles a notch (40 of the
+  wheel's 55 a row).
+- Known limits: at 2560 x 1440 and above a very fast spin through icons may still miss
+  frames at 240 Hz; the file dialog still builds its whole window for a new row. Moving
+  the pixels already drawn is not built: what is left is mostly the new rows.
+
 ## Multi-monitor build plan (2026-12-19)
 
 - docs/multi-monitor-plan.md turns section 5 of docs/display-workspaces-investigation.md
@@ -8337,6 +8377,28 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   plain fills and lines now (`Ui::theme_at`); its text keeps the glass's tokens, so dark is
   unchanged. Most apps' kept pictures have the glass off, so they never showed it. Files has
   its own tokens and is unchanged.
+- Lock screen and login screen: Escape emptied the password field, but its dots and caret stayed
+  on the screen until something else was drawn. What a key's answer changes is drawn again with
+  what the key itself changed now (`LockScreen::take`); the tick of the keyring dialog's choice
+  had the same fault (`Dialog::take`). The polkit prompt is drawn whole after every input.
+  Tests compare the pixels with a full drawing.
+
+## Files' three dots and the bar's plus (owner, 2026-12-26), as built
+
+- The three dots in Files' bar did nothing since Files' new window (82ab81b): the menu opens at
+  its button, and the field that kept the button was never set again once the shared window bar
+  made it. The button is now looked up by what it does, and the field is gone. The menu ends
+  where the dots end, 4 under the bar ("WINDOW BAR"); it was centred under them in the code.
+- Found beside it: when a page was built again between a press and its release (an answer from
+  the disk, the System monitor's every second), the click was lost, in every app. `Ui` now
+  remembers the pressed widget's name and place; the same one still there at the release is
+  clicked, and nothing else that came there is.
+- "New tab" in the bar, first of the right's things (docs/design.md, "FILES"). Behind the three
+  dots it takes the place of the menu's own row, so New tab is there once.
+- Tests: `the_three_dots_open_their_menu` (real presses through sash-wm: tiled, floating, small,
+  maximized, snapped, icons and list, an empty folder, two tabs, a page built again under the
+  press), `a_page_built_again_under_a_press_keeps_the_click`, `the_bar_has_a_plus`; and by hand
+  `gpu_the_three_dots_of_every_app`, the seven real programs that have such a menu.
 
 ## Terminal, step 1 (owner, 2026-12-26; design 91), as built
 
@@ -8344,8 +8406,8 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   0.26.0 (default features off, pinned) and what it brings (vte, parking_lot, parking_lot_core,
   lock_api, signal-hook, rustix-openpty, home, a second base64; miow is in Cargo.lock for
   Windows and never built); the crate and program `sash-terminal`, shown as "Terminal"; Super+Enter;
-  foot behind it; the slim row in a tile for a password and an administrator. Not asked, so not
-  built: one process for windows made of tabs, any setting. Tabs, splits, marks, links, search,
+  foot behind it; the slim row in a tile for a password and an administrator (always there since
+  step 2). Not asked, so not built: one process for windows made of tabs, any setting. Tabs, splits, marks, links, search,
   the finished notice, settings and the drop-down are steps 2 to 5.
 - Parts (sash-terminal/src): `shell` (the pseudoterminal and its thread), `guard` and `engine`
   (alacritty_terminal behind our own interface; its own processes and event loop are not used),
@@ -8412,3 +8474,62 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   several; the pointer stays an arrow over the text; the text's size is forgotten with the window;
   an administrator is seen when the program in front runs as root, not a root shell on another
   computer (step 2).
+
+## Terminal, step 2 (owner, 2026-12-26; design 91), as built
+
+- Step 2 of docs/terminal-investigation.md: tabs, search, links and paths, dropped files, "another
+  computer" and the menu's new rows. Not built, as planned: splits, marks and the command strip,
+  settings, the drop-down, dragging a tab out of the window.
+- Its icon is the owner's own terminal.svg (sash-ui/icons/apps), unchanged.
+- Parts (sash-terminal/src): `app/tab` (one shell and all that is its own), `app/search` and `find`,
+  `app/links`, `link` (what a place in the text names) and `opener` (what that opens in).
+- Tabs: each has its own shell, screen, history and search; one store of letters and one picture
+  for all. What does not show is read all the same, 1 ms a turn for all of those together (2 ms
+  for the one that shows), and never drawn. Only the one that shows may put something on the
+  clipboard, and only while the window is in use. A new tab starts in the folder the shown shell is
+  in (from the kernel), else the home folder; at most 34.
+- The keys: Ctrl+Shift+T and W, Ctrl+Tab and Ctrl+Shift+Tab, Alt+1 to 9. With one tab the last
+  three are the program's. In a nested sash-wm Alt+1 to 9 are the workspaces' (its modifier).
+- Closing asks only while a program runs, and names it: the kernel's name of the program in front
+  ("cargo", never its arguments, which can hold secrets).
+- Another computer: the program in front is `ssh`; the name is the one typed, from its arguments
+  (nothing is asked of the network). No file there is ours: only web links open. A lock for a
+  password and the shield come first. Other ways to another computer (mosh, a container) and what
+  runs there are not seen.
+- Search is Sash's own, letter by letter over wrapped lines: the engine's never ends on some text
+  (half of a wide letter; alacritty's issue 9134). At most 256 letters looked for and the last
+  9999 places kept; while something prints it looks again at most every 144 ms. Never logged, gone
+  with the tab.
+- Links (OSC 8), web addresses and paths are looked for only at the place pointed at, only with
+  Ctrl held, and open only on a click (or Ctrl+Enter in the search). http and https go to the
+  default browser; a path only when it is there, by its type: text in the Text Editor at the line,
+  folders in Files, the rest in their app. Never: programs, installers, .desktop files, pipes and
+  devices, `file://` links of another computer, any other kind of link. What it opens in shows
+  first; for a link the real address. Whether a path is there is looked up on a thread of its own.
+  A link's address is kept once (2048 bytes each, 4 MiB together), not in every cell.
+- sash_text_editor_v1 version 2: `open_at` (a path, a line, a column), checked as `open` is and
+  passed on; an editor that knows only version 1 gets `open`. The Terminal may send it and
+  sash_files_v1's `open`, nothing else of either.
+- Dropped files are typed as a paste, in quotes that sh, bash, zsh and fish read alike; a name with
+  a line's end or a hidden character is refused.
+- Measured (release, this computer). `the_real_window_measured`, in microseconds p50/p95/p99, all of
+  the window's own work for a picture, as after step 1 or a little less: 2558x1438 typing 26/66/71,
+  everything new 2539/2844/2898, printed without a pause 2051/2850/3974; 5118x1438 33/70/84,
+  5188/5542/5779, 6110/7666/7757; memory 18 / 43 MB at 826x570, 40 / 116 MB at 2558x1438; idle 0
+  pictures in 3 s. Tabs behind that print without a pause (`tabs_behind_measured`) keep the window
+  from its keys for 1.1/1.5/1.6 ms with 33 of them (7.6 at the 99th before they were read in turns).
+  Looking through a full history (`a_full_history_measured`): 2.4 ms at 100 columns, 9.3 at 316,
+  16.5 at 636, each time the searched letters change or, while something prints, every 144 ms.
+- The row in a tile (owner, 2026-12-26: "do so theres always a plus like in files"), superseding
+  the slim row that came only for several tabs, another computer, a password or an administrator:
+  it is always there, so the text starts at the same place in every window and nothing that comes
+  or goes in the row moves it. A tile that floats at its place keeps its lines, and the shell is
+  told a size only when the window's changes, once. The Terminal no longer sends
+  sash_window_bar_v1's `set_content` (nothing does now; the request stays in the protocol), and the
+  menu on the text no longer repeats the bar's. Tests: `a_tile_with_one_tab_leads_to_a_second`
+  (real presses through sash-wm), `a_tile_keeps_its_row_and_the_text_stays_put`,
+  `the_shell_is_told_its_size_once`, `the_plus_is_there_in_any_tile`. sash-wm's tests use
+  sash-terminal (a dev-dependency only, as sash-files).
+- Known limits: the ring of a running program stands still; no tab can be moved or dragged out; a
+  path with spaces is found only as a program's own link; a search does not find what is split
+  by a program's own line ends; nothing says that a tab behind has something new (step 3).

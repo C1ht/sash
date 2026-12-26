@@ -11,10 +11,13 @@
 pub mod app;
 pub mod atlas;
 pub mod engine;
+pub mod find;
 pub mod front;
 pub mod grid;
 pub mod guard;
 pub mod keys;
+pub mod link;
 pub mod mouse;
+pub mod opener;
 pub mod paste;
 pub mod shell;

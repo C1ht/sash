@@ -2590,8 +2590,10 @@ impl LockScreen {
                 pressed: Vec::new(),
             };
         }
-        let damage = View::input(&mut self.ui, input, now);
+        let mut damage = View::input(&mut self.ui, input, now);
         let pressed = self.handle(now);
+        // What the answer to it changed too: Escape empties the field there.
+        damage.add_all(&self.ui.take_damage());
         let redraw = if self.mode != before {
             Redraw::All
         } else {

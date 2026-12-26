@@ -12,6 +12,8 @@
 //! a scratch pixmap of their bounds inside the clip and then blended in, so their soft
 //! edges never reach past the clip.
 
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
 use sash_text::Image;
 use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapMut,
@@ -65,6 +67,8 @@ pub struct Canvas<'a> {
     pixmap: PixmapMut<'a>,
     clip: Rect,
     scale: f32,
+    /// Still to be cleared (`clear_later`).
+    owed: Option<Rect>,
 }
 
 /// A logical rectangle in device pixels at `scale`: each edge is rounded on its own,
@@ -187,6 +191,7 @@ impl<'a> Canvas<'a> {
             pixmap,
             clip,
             scale: 1.0,
+            owed: None,
         })
     }
 
@@ -235,7 +240,7 @@ impl<'a> Canvas<'a> {
             return None;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         let (from, to) = (rect.y as usize * stride, rect.bottom() as usize * stride);
         Some(Block {
             rect,
@@ -251,7 +256,7 @@ impl<'a> Canvas<'a> {
             self.pixmap.height() as i32,
         ));
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         let mut out = Vec::with_capacity((rect.w.max(0) * rect.h.max(0) * 4) as usize);
         for y in rect.y..rect.bottom() {
             let start = y as usize * stride + rect.x as usize * 4;
@@ -273,7 +278,7 @@ impl<'a> Canvas<'a> {
         let a = (alpha.clamp(0.0, 1.0) * 256.0).round() as u32;
         let stride = self.pixmap.width() as usize * 4;
         let row = rect.w as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for (i, y) in (rect.y..rect.bottom()).enumerate() {
             let start = y as usize * stride + rect.x as usize * 4;
             let now = &mut data[start..start + row];
@@ -284,14 +289,37 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Sets the clip to transparent once something is drawn there, or at `pay`: a surface
+    /// whose first fill covers all of it is written once and not twice (a large window's
+    /// clearing took as long as all that is drawn in it).
+    pub fn clear_later(&mut self) {
+        self.pay();
+        self.owed = Some(self.clip).filter(|c| !c.is_empty());
+    }
+
+    /// Clears what `clear_later` left.
+    pub fn pay(&mut self) {
+        if let Some(rect) = self.owed.take() {
+            let before = std::mem::replace(&mut self.clip, rect);
+            self.clear();
+            self.clip = before;
+        }
+    }
+
+    /// The pixels, to draw on.
+    fn data(&mut self) -> &mut [u8] {
+        self.pay();
+        self.pixmap.data_mut()
+    }
+
     /// Sets the clip to transparent.
     pub fn clear(&mut self) {
         let clip = self.clip;
-        if clip.is_empty() {
+        if clip.is_empty() || self.owed == Some(clip) {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for y in clip.y..clip.bottom() {
             let start = y as usize * stride + clip.x as usize * 4;
             data[start..start + clip.w as usize * 4].fill(0);
@@ -313,6 +341,17 @@ impl<'a> Canvas<'a> {
         paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         // Whole pixels: no anti-aliasing, so nothing bleeds past the clip.
         paint.anti_alias = false;
+        if self.owed == Some(rect)
+            && let Some(mut pixel) = Pixmap::new(1, 1)
+            && let Some(one) = tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0)
+        {
+            // Over nothing: the colour itself.
+            self.owed = None;
+            pixel.fill_rect(one, &paint, Transform::identity(), None);
+            self.write(rect, pixel.data());
+            return;
+        }
+        self.pay();
         self.pixmap
             .fill_rect(area, &paint, Transform::identity(), None);
     }
@@ -551,6 +590,23 @@ impl<'a> Canvas<'a> {
         self.paint_path(bounds, path, rule, &paint);
     }
 
+    /// Sets every pixel of `rect` (inside the clip) to `pixel` (premultiplied), copied in
+    /// doubling runs (a few memcpy calls a row, fast in debug builds too).
+    fn write(&mut self, rect: Rect, pixel: &[u8]) {
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.data();
+        for y in rect.y..rect.bottom() {
+            let row = &mut data[y as usize * stride + rect.x as usize * 4..][..rect.w as usize * 4];
+            row[..4].copy_from_slice(&pixel[..4]);
+            let mut done = 4;
+            while done < row.len() {
+                let n = done.min(row.len() - done);
+                row.copy_within(..n, done);
+                done += n;
+            }
+        }
+    }
+
     /// Blends `solid` over `rect` (cut to the clip): what the anti-aliased path gives
     /// a fully covered pixel, to the last bit (the colour as a shape leaves it in the
     /// scratch pixmap, source-over with a rounded division by 255, as `paint_path`
@@ -563,22 +619,14 @@ impl<'a> Canvas<'a> {
         }
         let src = solid.0.data();
         let (sr, sg, sb, sa) = (src[0], src[1], src[2], src[3]);
+        if sa == 255 {
+            self.write(rect, src);
+            return;
+        }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for y in rect.y..rect.bottom() {
             let row = &mut data[y as usize * stride + rect.x as usize * 4..][..rect.w as usize * 4];
-            if sa == 255 {
-                // Opaque: the colour itself, copied in doubling runs (a few memcpy calls
-                // a row, fast in debug builds too, where this crate is not optimised).
-                row[..4].copy_from_slice(&[sr, sg, sb, sa]);
-                let mut done = 4;
-                while done < row.len() {
-                    let n = done.min(row.len() - done);
-                    row.copy_within(..n, done);
-                    done += n;
-                }
-                continue;
-            }
             let keep = 255 - u32::from(sa);
             for px in row.as_chunks_mut::<4>().0 {
                 for (d, s) in px.iter_mut().zip([sr, sg, sb, sa]) {
@@ -609,6 +657,7 @@ impl<'a> Canvas<'a> {
         let Some(part) = part else {
             return;
         };
+        self.pay();
         self.pixmap.draw_pixmap(
             area.x,
             area.y,
@@ -627,7 +676,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         let ca = u32::from(color.a);
         for py in area.y..area.bottom() {
             for px in area.x..area.right() {
@@ -659,7 +708,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         let ca = f32::from(color.a) / 255.0;
         for py in area.y..area.bottom() {
             for px in area.x..area.right() {
@@ -675,12 +724,48 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A box shadow of `shape` (as [`ShadowMask::new`] and `shadow`), its mask kept: many
+    /// boxes of a few sizes, drawn again and again while a list scrolls.
+    pub fn box_shadow(&mut self, shape: Rect, radius: f32, dy: i32, blur: f32, color: Color) {
+        if shape.is_empty() || color.a == 0 {
+            return;
+        }
+        let key = (shape.w, shape.h, radius.to_bits(), dy, blur.to_bits());
+        let fall = FALLS.with_borrow_mut(|kept| {
+            if kept.len() >= FALLS_KEPT && !kept.contains_key(&key) {
+                kept.clear();
+            }
+            kept.entry(key)
+                .or_insert_with(|| {
+                    Rc::new(Fall::new(Rect::sized(shape.w, shape.h), radius, dy, blur))
+                })
+                .clone()
+        });
+        let clip = self.clip;
+        let stride = self.pixmap.width() as usize * 4;
+        let data = self.data();
+        let ca = f32::from(color.a) / 255.0;
+        for (y, x, run) in &fall.runs {
+            let (y, x) = (y + shape.y, x + shape.x);
+            if y < clip.y || y >= clip.bottom() {
+                continue;
+            }
+            let run = &fall.part[run.clone()];
+            let from = (clip.x - x).clamp(0, run.len() as i32);
+            let to = (clip.right() - x).clamp(from, run.len() as i32);
+            for i in from..to {
+                let a = ((run[i as usize] * ca) * 255.0).round() as u32;
+                blend_pixel(data, y as usize * stride + (x + i) as usize * 4, color, a);
+            }
+        }
+    }
+
     /// Takes away what is drawn inside the rounded `shape` (device pixels, corners of
     /// `radius`), its edge anti-aliased: a shadow that must not lie on what is there.
     pub fn cut(&mut self, shape: Rect, radius: f32) {
         let area = shape.intersect(&self.clip);
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for py in area.y..area.bottom() {
             for px in area.x..area.right() {
                 let keep = 1.0 - rounded_coverage(shape, radius, px, py);
@@ -722,7 +807,7 @@ impl<'a> Canvas<'a> {
         for (x, end) in [(rect.x, rect.x + curve), (right, rect.right())] {
             let corner = Rect::new(x, rect.y, end - x, (curve + down).min(rect.h));
             let area = corner.intersect(&self.clip);
-            let data = self.pixmap.data_mut();
+            let data = self.data();
             for py in area.y..area.bottom() {
                 for px in area.x..area.right() {
                     let lit =
@@ -745,7 +830,7 @@ impl<'a> Canvas<'a> {
         }
         let r = radius.clamp(0.0, w.min(h) as f32 / 2.0);
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for py in area.y..area.bottom() {
             let ly = (py - y) as f32 + 0.5;
             if ly >= r && ly <= h as f32 - r {
@@ -807,7 +892,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for py in area.y..area.bottom() {
             let s = (((py - y) as u32 * w + (area.x - x) as u32) * 4) as usize;
             let d = py as usize * stride + area.x as usize * 4;
@@ -828,7 +913,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         if k == 255 {
             let n = area.w as usize * 4;
             for py in area.y..area.bottom() {
@@ -867,7 +952,7 @@ impl<'a> Canvas<'a> {
             return;
         }
         let stride = self.pixmap.width() as usize * 4;
-        let data = self.pixmap.data_mut();
+        let data = self.data();
         for py in area.y..area.bottom() {
             let s = (py - top) as usize * image.stride as usize + (area.x - left) as usize * 4;
             let d = py as usize * stride + area.x as usize * 4;
@@ -1009,6 +1094,52 @@ impl OuterEdge {
             line,
             crate::theme::color(edge.outer),
         );
+    }
+}
+
+/// The shadows `Canvas::box_shadow` keeps (a few KiB each at a thumbnail's size).
+const FALLS_KEPT: usize = 256;
+
+/// A shadow's size, radius, fall and blur.
+type FallKey = (i32, i32, u32, i32, u32);
+
+thread_local! {
+    static FALLS: RefCell<HashMap<FallKey, Rc<Fall>>> = RefCell::default();
+}
+
+/// What of a box's shadow shows outside the box, for a box at (0, 0).
+struct Fall {
+    /// Row, first pixel and where in `part` its run is.
+    runs: Vec<(i32, i32, std::ops::Range<usize>)>,
+    part: Vec<f32>,
+}
+
+impl Fall {
+    fn new(shape: Rect, radius: f32, dy: i32, blur: f32) -> Self {
+        let mask = ShadowMask::new(shape, radius, dy, blur);
+        let b = mask.bounds;
+        let (mut runs, mut part) = (Vec::new(), Vec::new());
+        for y in b.y..b.bottom() {
+            let mut open = None;
+            for x in b.x..b.right() {
+                let m = f32::from(mask.alpha[((y - b.y) * b.w + (x - b.x)) as usize]) / 255.0;
+                let shown = if m == 0.0 {
+                    0.0
+                } else {
+                    m * (1.0 - rounded_coverage(shape, radius, x, y))
+                };
+                if shown > 0.0 {
+                    open.get_or_insert((x, part.len()));
+                    part.push(shown);
+                } else if let Some((x, from)) = open.take() {
+                    runs.push((y, x, from..part.len()));
+                }
+            }
+            if let Some((x, from)) = open {
+                runs.push((y, x, from..part.len()));
+            }
+        }
+        Self { runs, part }
     }
 }
 
@@ -1202,6 +1333,68 @@ mod tests {
                 }
                 assert!(rows == one, "{n} pixels, runs of {run}");
             }
+        }
+    }
+
+    #[test]
+    fn a_kept_shadow_is_the_same_wherever_it_falls() {
+        let (w, h) = (90u32, 80u32);
+        let color = Color::rgb(0).with_alpha(0.45);
+        for (x, y) in [(20, 15), (3, 4), (-9, 50), (70, -6)] {
+            let shape = Rect::new(x, y, 41, 30);
+            let draw = |kept: bool| {
+                let mut px = vec![90u8; (w * h * 4) as usize];
+                let clip = Rect::new(2, 3, 80, 70);
+                let mut canvas = Canvas::new(&mut px, w, h, clip).unwrap();
+                if kept {
+                    canvas.box_shadow(shape, 4.0, 1, 3.0, color);
+                } else {
+                    let mask = ShadowMask::new(shape, 4.0, 1, 3.0);
+                    canvas.shadow(&mask, shape, 4.0, color);
+                }
+                px
+            };
+            let (a, b) = (draw(true), draw(false));
+            assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 1));
+            assert!(a.iter().any(|v| *v != 90), "something falls at ({x}, {y})");
+        }
+    }
+
+    /// Clearing put off gives the pixels of clearing first, whatever is drawn.
+    #[test]
+    fn clearing_later_draws_the_same() {
+        let (w, h) = (40u32, 30u32);
+        let clip = Rect::new(4, 3, 30, 20);
+        type Draw = fn(&mut Canvas);
+        let draws: [Draw; 5] = [
+            |_| {},
+            |c| c.fill(c.clip(), Color::rgb(0x336699).with_alpha(0.4)),
+            |c| c.fill(Rect::new(6, 6, 9, 9), Color::rgb(0x336699).with_alpha(0.4)),
+            |c| {
+                c.clear();
+                c.fill_rounded(c.clip(), 6.0, Color::rgb(0x336699));
+            },
+            |c| {
+                let before = c.narrow_clip(Rect::new(10, 10, 5, 5));
+                c.clear();
+                c.fill(Rect::sized(40, 30), Color::rgb(0x336699).with_alpha(0.7));
+                c.restore_clip(before);
+            },
+        ];
+        for (i, draw) in draws.into_iter().enumerate() {
+            let go = |later: bool| {
+                let mut px = vec![77u8; (w * h * 4) as usize];
+                let mut canvas = Canvas::new(&mut px, w, h, clip).unwrap();
+                if later {
+                    canvas.clear_later();
+                } else {
+                    canvas.clear();
+                }
+                draw(&mut canvas);
+                canvas.pay();
+                px
+            };
+            assert!(go(true) == go(false), "drawing {i}");
         }
     }
 

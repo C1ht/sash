@@ -11,9 +11,12 @@
 //! - A yes-or-no question starts on Cancel: Enter alone never agrees.
 //! - The texts are client text; typed passwords leave the fields without a copy.
 
+use std::time::Duration;
+
 use sash_text::ClientText;
 use sash_ui::{
-    Align, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui, UiEvent,
+    Align, Damage, Input, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui,
+    UiEvent, View,
     theme::{Surface, TextLevel, Theme},
 };
 
@@ -250,6 +253,15 @@ impl Dialog {
         }
     }
 
+    /// An input at `now`: what to draw again (device px), what it changed in answer
+    /// included (the choice's tick), and the answer, once one is given.
+    pub fn take(&mut self, input: Input, now: Duration) -> (Damage, Option<Answer>) {
+        let mut damage = View::input(&mut self.ui, input, now);
+        let answer = self.handle();
+        damage.add_all(&self.ui.take_damage());
+        (damage, answer)
+    }
+
     /// The answer, once one was given since the last call. Enter in a field goes to the
     /// next empty one, else on; Escape cancels.
     pub fn handle(&mut self) -> Option<Answer> {
@@ -317,8 +329,7 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sash_ui::{Input, Key, View};
-    use std::time::Duration;
+    use sash_ui::{Canvas, Key, Rect};
 
     fn shown(kind: Kind) -> Shown {
         Shown {
@@ -401,6 +412,34 @@ mod tests {
         assert_eq!(d.ui.focused(), d.parts().1);
         View::input(&mut d.ui, Input::Key(Key::Escape), Duration::ZERO);
         assert!(matches!(d.handle(), Some(Answer::No)));
+    }
+
+    /// The choice pressed shows its tick at once: what is drawn again gives the pixels
+    /// of the whole dialog drawn anew.
+    #[test]
+    fn the_choice_is_drawn_again_when_pressed() {
+        const SIZE: (u32, u32) = (1280, 800);
+        let draw = |d: &mut Dialog, pixels: &mut [u8], clip: Rect| {
+            d.ui.draw(&mut Canvas::new(pixels, SIZE.0, SIZE.1, clip).expect("canvas"));
+        };
+        let all = Rect::sized(SIZE.0 as i32, SIZE.1 as i32);
+        let mut s = shown(Kind::Password);
+        s.ask.choice = Some(("Open it when I log in".into(), false));
+        let mut d = dialog(&s);
+        d.ui.set_focus(d.choice);
+        let _ = d.ui.take_damage();
+        let mut screen = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
+        draw(&mut d, &mut screen, all);
+        let before = screen.clone();
+        let (damage, answer) = d.take(Input::Key(Key::Space), Duration::ZERO);
+        assert!(answer.is_none() && d.on);
+        for rect in damage.rects() {
+            draw(&mut d, &mut screen, *rect);
+        }
+        let mut whole = vec![0u8; screen.len()];
+        draw(&mut d, &mut whole, all);
+        assert!(before != whole, "the tick shows");
+        assert!(screen == whole, "nothing old is left");
     }
 
     #[test]

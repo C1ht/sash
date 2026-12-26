@@ -73,6 +73,8 @@ pub struct Harness {
     pub frames_on: Vec<u32>,
     /// How long `run_until` waits (TIMEOUT; longer for replays).
     pub timeout: Duration,
+    /// How long a step waits for something to do.
+    pub wait: Duration,
     redraw_requested: Rc<Cell<bool>>,
     /// The synthetic input sockets opened (their files go with the harness).
     #[cfg(debug_assertions)]
@@ -204,6 +206,7 @@ impl Harness {
             frames: 0,
             frames_on: vec![0],
             timeout: TIMEOUT,
+            wait: Duration::from_millis(2),
             redraw_requested,
             #[cfg(debug_assertions)]
             synthetic: Default::default(),
@@ -229,7 +232,7 @@ impl Harness {
     /// and the output is presenting, then flush events to clients.
     pub fn step(&mut self) {
         self.event_loop
-            .dispatch(Some(Duration::from_millis(2)), &mut self.server)
+            .dispatch(Some(self.wait), &mut self.server)
             .expect("event loop dispatch");
         let shown = self.presenting && !self.server.state.idle.screen_off();
         let requested = self.redraw_requested.replace(false);

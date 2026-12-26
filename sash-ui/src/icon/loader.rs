@@ -16,7 +16,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -36,6 +36,8 @@ use super::{
 
 /// Rasterised icons kept (all sizes together).
 pub const CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Names looked for whose answer is kept (`IconLoader::has_named`).
+const HAS_KEPT: usize = 4096;
 pub const SYSTEM_ICONS: &str = "/usr/share/icons";
 pub const SYSTEM_PIXMAPS: &str = "/usr/share/pixmaps";
 /// The system data directory (root's).
@@ -80,6 +82,9 @@ pub struct IconLoader {
     budget: Duration,
     cache: IconCache<(Source, u32)>,
     failed: HashSet<(Source, u32)>,
+    /// Whether a name was there (`has_named`): each looks through every theme's folders,
+    /// and Files asks for every item it shows.
+    has: HashMap<(IconName, u32, u32), bool>,
     stats: Stats,
 }
 
@@ -217,6 +222,7 @@ impl IconLoader {
             budget: GUARD,
             cache: IconCache::new(CACHE_BYTES),
             failed: HashSet::new(),
+            has: HashMap::new(),
             stats: Stats::default(),
         }
     }
@@ -233,6 +239,7 @@ impl IconLoader {
             self.theme = name.to_string();
             self.cache.clear();
             self.failed.clear();
+            self.has.clear();
             self.themes.forget();
         }
         true
@@ -245,6 +252,7 @@ impl IconLoader {
     pub fn refresh(&mut self) {
         self.themes.forget();
         self.failed.clear();
+        self.has.clear();
     }
 
     /// How many directory listings are kept (tests).
@@ -327,8 +335,17 @@ impl IconLoader {
             1
         };
         let size = (px.clamp(1, super::MAX_ICON_PX) / scale).max(1);
+        let key = (name.clone(), size, scale);
+        if let Some(&has) = self.has.get(&key) {
+            return has;
+        }
         let theme = self.theme.clone();
-        self.themes.find(name, size, scale, &theme).is_some()
+        let has = self.themes.find(name, size, scale, &theme).is_some();
+        if self.has.len() >= HAS_KEPT {
+            self.has.clear();
+        }
+        self.has.insert(key, has);
+        has
     }
 
     /// An icon from a checked absolute path (Desktop Entry `Icon=/...`).

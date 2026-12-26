@@ -12,7 +12,6 @@ use std::{
 use sash_text::ClientText;
 use sash_ui::{
     Canvas, Color, Rect, Symbol, Text, Ui,
-    canvas::ShadowMask,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
     window_bar::{self, Bar, Button, Field, Thing},
@@ -144,10 +143,18 @@ impl Painter for Shadow {
         };
         let radius = self.radius * s;
         for &(dy, blur) in self.layers {
-            let mask = ShadowMask::new(shape, radius, px(dy), blur * s);
-            canvas.shadow(&mask, shape, radius, self.color);
+            canvas.box_shadow(shape, radius, px(dy), blur * s, self.color);
         }
     }
+}
+
+/// The folder's lines as built.
+pub(super) struct Built {
+    items: NodeId,
+    /// The room above the first.
+    lead: NodeId,
+    /// Each line's place in the folder and its widget, in order.
+    built: Vec<(usize, NodeId)>,
 }
 
 impl FilesApp {
@@ -210,6 +217,8 @@ impl FilesApp {
         } else {
             (Symbol::Apps, "Show as icons")
         };
+        let mut plus = Button::glyph(Symbol::Plus, "New tab", Target::NewTab).keys("Ctrl+T");
+        plus.disabled = !self.tab_room();
         let search = Button::glyph(Symbol::Search, SEARCH_NAME, Target::Search);
         let view = Button::glyph(symbol, name, Target::View);
         // Too narrow for Details beside the files: it waits (shown unavailable).
@@ -219,6 +228,7 @@ impl FilesApp {
             left,
             middle: None,
             right: vec![
+                Thing::Button(plus),
                 Thing::Button(search.on(self.search_open).keys("Ctrl+F")),
                 Thing::Button(view.disabled(self.searching())),
                 Thing::Button(
@@ -511,8 +521,9 @@ impl FilesApp {
             Node::column()
                 .width(Size::Flex(1))
                 .height(Size::Flex(1))
+                // The icons' room at the top scrolls with them: they go under the bar.
                 .padding(if grid {
-                    insets(GRID_TOP, GRID_SIDE, 0, GRID_SIDE)
+                    insets(0, GRID_SIDE, 0, GRID_SIDE)
                 } else {
                     insets(LIST_TOP, LIST_SIDE, 0, LIST_SIDE)
                 }),
@@ -530,30 +541,152 @@ impl FilesApp {
                 .group(),
         );
         let lines = self.lines();
-        // Every line that shows at all, the first and the last one cut by the edges.
-        let heights: Vec<i32> = lines.iter().map(|l| self.line_height(*l)).collect();
-        let last = self.last_top(&lines);
+        let (shown, before) = self.place_lines(&lines);
+        self.ask_ahead(&lines, &shown);
+        let lead = self.ui.add(items, super::space(before));
+        let built = shown
+            .map(|i| (i, self.line(items, lines[i])))
+            .collect::<Vec<_>>();
+        self.built = Some(Built { items, lead, built });
+    }
+
+    /// Every line that shows at all, the first and the last one cut by the edges, and the
+    /// room above them.
+    fn place_lines(&mut self, lines: &[Line]) -> (std::ops::Range<usize>, i32) {
+        let heights: Vec<i32> = (0..lines.len()).map(|i| self.height_of(lines, i)).collect();
+        let last = self.last_top(lines);
         let view = self.drawn_height();
-        let (shown, before) = self.ui.place_rows(
-            ITEMS,
-            heights.into_iter(),
-            last,
-            view,
-            self.top,
-            std::mem::take(&mut self.go),
-        );
-        if before > 0 {
-            self.ui.add(items, super::space(before));
+        let go = std::mem::take(&mut self.go);
+        let (shown, before) =
+            self.ui
+                .place_rows(ITEMS, heights.into_iter(), last, view, self.top, go);
+        (shown, before.max(self.room_above()))
+    }
+
+    /// One line's widget, the last in `items`.
+    fn line(&mut self, items: NodeId, line: Line) -> NodeId {
+        match line {
+            Line::Gap => self.ui.add(items, super::space(GAP)),
+            Line::Cells { start, end } => self.cells(items, start, end),
+            Line::Row(i) => self.row(items, i),
         }
-        for &line in &lines[shown] {
-            match line {
-                Line::Gap => {
-                    self.ui.add(items, super::space(GAP));
-                }
-                Line::Cells { start, end } => self.cells(items, start, end),
-                Line::Row(i) => self.row(items, i),
+    }
+
+    /// The list scrolled: the lines that came to show are built and the ones gone are
+    /// taken away; everything else in the window stays as it is. False: it must be built
+    /// again whole.
+    pub(super) fn follow_lines(&mut self) -> bool {
+        if self.asking() || self.renaming.is_some() || self.loading {
+            return false;
+        }
+        let Some(mut built) = self.built.take() else {
+            return false;
+        };
+        self.ui.begin_batch();
+        let lines = self.lines();
+        let (shown, before) = self.place_lines(&lines);
+        self.ask_ahead(&lines, &shown);
+        built.built.retain(|&(i, node)| {
+            let stays = shown.contains(&i);
+            if !stays {
+                self.take_away(node);
+            }
+            stays
+        });
+        self.ui.set_height(built.lead, Size::Fixed(before));
+        for (at, i) in shown.enumerate() {
+            if built.built.get(at).is_none_or(|b| b.0 != i) {
+                let node = self.line(built.items, lines[i]);
+                self.ui.place(node, at + 1);
+                built.built.insert(at, (i, node));
             }
         }
+        self.ui.end_batch();
+        self.built = Some(built);
+        true
+    }
+
+    /// A line scrolled away goes, with the keyboard if that was on it.
+    fn take_away(&mut self, line: NodeId) {
+        let ui = &self.ui;
+        self.targets.retain(|(n, _)| !ui.is_within(*n, line));
+        self.frames.retain(|_, n| !ui.is_within(*n, line));
+        if self
+            .ui
+            .focused()
+            .is_some_and(|f| self.ui.is_within(f, line))
+        {
+            self.ui.focus_quietly(None);
+        }
+        self.ui.remove(line);
+    }
+
+    /// Asks for the pictures a screen further either way, so they are there when the
+    /// user scrolls to them.
+    fn ask_ahead(&mut self, lines: &[Line], shown: &std::ops::Range<usize>) {
+        if let Some(io) = &self.io {
+            io.turn();
+        }
+        let n = shown.len();
+        let after = shown.end..(shown.end + n).min(lines.len());
+        let before = shown.start.saturating_sub(n)..shown.start;
+        for i in after.chain(before.rev()) {
+            let (items, room) = match lines[i] {
+                Line::Gap => continue,
+                Line::Cells { start, end } => (start..end, THUMB),
+                Line::Row(i) => (i..i + 1, LIST_THUMB),
+            };
+            for item in items {
+                let path = self
+                    .item(item)
+                    .filter(|it| io::has_thumbnail(&it.mime))
+                    .map(|it| it.path.clone());
+                if let Some(path) = path {
+                    self.picture_for(&path, room, true);
+                }
+            }
+        }
+    }
+
+    /// These pictures came: only their places are drawn again. False: one is shown
+    /// elsewhere too (Details), and the window must be built again.
+    pub fn show_pictures(&mut self, came: &[ThumbKey]) -> bool {
+        if self.details_shown() || self.asking() || self.built.is_none() {
+            return false;
+        }
+        self.ui.begin_batch();
+        for key in came {
+            let Some(&frame) = self.frames.get(&key.path) else {
+                continue;
+            };
+            let cell = self.ui.tree().get(frame).and_then(|n| n.parent());
+            let item = cell.and_then(|c| match self.target(c) {
+                Some(Target::Item(i)) => self.item(i).cloned(),
+                _ => None,
+            });
+            if let (Some(cell), Some(item)) = (cell, item) {
+                self.ui.remove(frame);
+                let frame = if self.grid() {
+                    self.grid_picture(cell, &item)
+                } else {
+                    self.list_picture(cell, &item)
+                };
+                self.ui.place(frame, 0);
+            }
+        }
+        self.ui.end_batch();
+        true
+    }
+
+    fn grid_picture(&mut self, cell: NodeId, item: &Item) -> NodeId {
+        let (_, width) = self.columns();
+        let space = (width - 2 * CELL_SIDE, CELL_ICON);
+        self.item_picture(cell, item, space, THUMB, CELL_ICON, &[(1, 3.0)])
+    }
+
+    fn list_picture(&mut self, row: NodeId, item: &Item) -> NodeId {
+        let space = (LIST_ICON, LIST_ICON);
+        self.item_picture(row, item, space, LIST_THUMB, LIST_ICON, &[])
     }
 
     /// What an empty place says, and what can be done there.
@@ -649,6 +782,16 @@ impl FilesApp {
         path: &Path,
         room: (i32, i32),
     ) -> Option<(Rc<dyn PictureSource>, (i32, i32))> {
+        self.picture_for(path, room, false)
+    }
+
+    /// `picture`, or `ahead` of its showing.
+    fn picture_for(
+        &mut self,
+        path: &Path,
+        room: (i32, i32),
+        ahead: bool,
+    ) -> Option<(Rc<dyn PictureSource>, (i32, i32))> {
         let px = |v: i32| (v as f32 * self.pixel_scale).round() as u32;
         let key = ThumbKey {
             path: path.to_path_buf(),
@@ -664,10 +807,13 @@ impl FilesApp {
                 (logical(size.0, room.0), logical(size.1, room.1)),
             ));
         }
-        if self.thumbs_asked.insert(key.clone())
-            && let Some(io) = &self.io
-        {
-            io.fitted(key);
+        let new = self.thumbs_asked.insert(key.clone());
+        if let Some(io) = &self.io {
+            if new {
+                io.fitted(key, ahead);
+            } else if !ahead {
+                io.shows(&key);
+            }
         }
         None
     }
@@ -700,7 +846,7 @@ impl FilesApp {
         room: (i32, i32),
         icon: i32,
         shadow: &'static [(i32, f32)],
-    ) {
+    ) -> NodeId {
         let picture = io::has_thumbnail(&item.mime)
             .then(|| self.picture(&item.path, room))
             .flatten();
@@ -718,6 +864,9 @@ impl FilesApp {
             }));
         }
         let frame = self.ui.add(parent, frame);
+        if io::has_thumbnail(&item.mime) {
+            self.frames.insert(item.path.clone(), frame);
+        }
         match picture {
             Some((p, (w, h))) => {
                 self.ui.add(
@@ -734,6 +883,7 @@ impl FilesApp {
                 self.ui.add(frame, Node::icon(source).icon_size(icon));
             }
         }
+        frame
     }
 
     /// The picture that follows the pointer in a drag of `count` items pressed on
@@ -873,7 +1023,7 @@ impl FilesApp {
         }
     }
 
-    fn cells(&mut self, parent: NodeId, start: usize, end: usize) {
+    fn cells(&mut self, parent: NodeId, start: usize, end: usize) -> NodeId {
         let (_, width) = self.columns();
         let row = self
             .ui
@@ -890,14 +1040,7 @@ impl FilesApp {
                 .align(Align::Center)
                 .radius(13.0);
             let id = self.item_node_of(row, cell, index, &item);
-            self.item_picture(
-                id,
-                &item,
-                (width - 2 * CELL_SIDE, CELL_ICON),
-                THUMB,
-                CELL_ICON,
-                &[(1, 3.0)],
-            );
+            self.grid_picture(id, &item);
             if self.renaming == Some(index) {
                 self.rename_box(id);
             } else {
@@ -923,6 +1066,7 @@ impl FilesApp {
             }
             self.hold_back(id, &item);
         }
+        row
     }
 
     /// The rename field in the name's place, holding what was typed so far; first only
@@ -1053,9 +1197,9 @@ impl FilesApp {
         }
     }
 
-    fn row(&mut self, parent: NodeId, index: usize) {
+    fn row(&mut self, parent: NodeId, index: usize) -> NodeId {
         let Some(item) = self.item(index).cloned() else {
-            return;
+            return self.ui.add(parent, super::space(ROW));
         };
         let row = Node::row()
             .width(Size::Flex(1))
@@ -1065,14 +1209,7 @@ impl FilesApp {
             .align(Align::Center)
             .radius(RADIUS);
         let id = self.item_node_of(parent, row, index, &item);
-        self.item_picture(
-            id,
-            &item,
-            (LIST_ICON, LIST_ICON),
-            LIST_THUMB,
-            LIST_ICON,
-            &[],
-        );
+        self.list_picture(id, &item);
         if self.renaming == Some(index) {
             self.rename_box(id);
         } else {
@@ -1107,6 +1244,7 @@ impl FilesApp {
                 .text_end(),
         );
         self.hold_back(id, &item);
+        id
     }
 
     fn date(&self, item: &Item) -> String {

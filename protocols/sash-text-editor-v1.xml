@@ -8,11 +8,12 @@
   <description summary="open files in the Text Editor">
     The Text Editor is started by the compositor with a small privileged role (it reads
     the settings and asks for blur); several copies may run (owner, 2026-12-16).
-    The shell and Files open a file in it through the compositor: they send the path,
-    the compositor starts the editor when it is not running and passes the path on.
-    This privileged protocol is offered only to the shell, Files and the Text Editor;
-    every other client neither sees nor can bind it. Version 1. Changes are made by
-    adding a new version.
+    The shell, Files and the Terminal open a file in it through the compositor: they
+    send the path, the compositor starts the editor when it is not running and passes
+    the path on. This privileged protocol is offered only to the shell, Files, the
+    Terminal and the Text Editor; every other client neither sees nor can bind it.
+    Changes are made by adding a new version. Version 2 (2026-12-26) adds open_at, for a
+    place in the file.
 
     With several copies running, a path goes to the copy whose window was focused most
     recently (else the copy that bound last), and that window is brought forward.
@@ -21,7 +22,7 @@
     passes it on unchanged.
   </description>
 
-  <interface name="sash_text_editor_v1" version="1">
+  <interface name="sash_text_editor_v1" version="2">
     <description summary="open files in the Text Editor"/>
 
     <request name="destroy" type="destructor">
@@ -31,19 +32,29 @@
     <request name="start">
       <description summary="start the Text Editor">
         Sent by the shell or Files: starts the Text Editor with an empty document, or,
-        when it is running, gives it a new empty document. Ignored from the Text Editor
-        itself.
+        when it is running, gives it a new empty document. Ignored from the Terminal
+        and the Text Editor itself.
       </description>
     </request>
 
     <request name="open">
       <description summary="open a file in the Text Editor">
-        Sent by the shell or Files: the absolute path of a file to open, at most 4096
-        bytes. The Text Editor is started when it is not running; the path waits for it
+        Sent by the shell, Files or the Terminal: the absolute path of a file to open,
+        at most 4096 bytes. The Text Editor is started when it is not running; the path waits for it
         (at most 16 paths wait; more are dropped). A path that is empty, relative or
         longer is ignored. Ignored from the Text Editor itself.
       </description>
       <arg name="path" type="string"/>
+    </request>
+
+    <request name="open_at" since="2">
+      <description summary="open a file at a line">
+        As open, with the place to show: the line and the column in it, both counted from
+        1; 0 means not said. A Text Editor bound at version 1 gets open.
+      </description>
+      <arg name="path" type="string"/>
+      <arg name="line" type="uint"/>
+      <arg name="column" type="uint"/>
     </request>
 
     <event name="new_document">
@@ -54,10 +65,20 @@
 
     <event name="open">
       <description summary="open a file">
-        Sent to the Text Editor only: open this file (an absolute path, as the shell or
-        Files sent it).
+        Sent to the Text Editor only: open this file (an absolute path, as it was
+        sent).
       </description>
       <arg name="path" type="string"/>
+    </event>
+
+    <event name="open_at" since="2">
+      <description summary="open a file at a line">
+        Sent to the Text Editor only: open this file with the caret at this line and
+        column (as open_at was sent). Past the text's end is its end.
+      </description>
+      <arg name="path" type="string"/>
+      <arg name="line" type="uint"/>
+      <arg name="column" type="uint"/>
     </event>
   </interface>
 </protocol>

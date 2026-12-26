@@ -107,11 +107,11 @@ impl Shell {
         let Some((surface, dialog)) = &mut self.keyring.surface else {
             return;
         };
-        for rect in View::input(&mut dialog.ui, input, now).rects() {
+        let id = dialog.id();
+        let (damage, answer) = dialog.take(input, now);
+        for rect in damage.rects() {
             ctl.damage(*surface, *rect);
         }
-        let id = dialog.id();
-        let answer = dialog.handle();
         if let (Some(answer), Some(service)) = (answer, &self.keyring.service) {
             service.answer(id, answer);
         }

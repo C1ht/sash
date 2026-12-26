@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn every_app_icon_draws() {
         for icon in AppIcon::ALL {
-            for px in [34, 48, 55, 110] {
+            for px in [24, 34, 48, 55, 89, 110, 178] {
                 let raster = icon.source().raster(px, 1.0).expect("drawn");
                 let IconRaster::Color(data) = &*raster else {
                     panic!("{icon:?}: a colour icon");

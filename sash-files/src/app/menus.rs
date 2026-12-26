@@ -20,7 +20,7 @@ use sash_ui::{
     icon::Symbol,
     theme::Surface,
     tree::{AccessRole, Align, Insets, Node, NodeId, Size, TextStyle},
-    window_bar::{Glyph, Row},
+    window_bar::{self, Glyph, Row},
 };
 
 use super::{FilesApp, Place, Target, insets};
@@ -41,6 +41,8 @@ const TITLE: i32 = 25;
 const GLYPH: i32 = 17;
 const APP: i32 = 21;
 const ARROW: i32 = 13;
+/// How far under the bar the three dots' menu is.
+const UNDER_BAR: i32 = 4;
 /// How far the second menu lies over the first.
 const OVER: i32 = 5;
 /// The apps that open a type listed, at most; a list with more pieces than this scrolls.
@@ -431,7 +433,7 @@ impl FilesApp {
         self.folder().filter(|_| !self.in_trash())
     }
 
-    fn tab_room(&self) -> bool {
+    pub(super) fn tab_room(&self) -> bool {
         self.tabs.len() < super::MAX_TABS
     }
 
@@ -635,6 +637,8 @@ impl FilesApp {
             out.push(Piece::Line);
         }
         let here = self.here();
+        let tab_moved =
+            kind == MenuKind::Toolbar && self.moved.iter().any(|r| r.action == Target::NewTab);
         if self.in_trash() {
             let full = !self.shown.is_empty();
             out.push(row("Empty Trash", Symbol::Trash, A::EmptyTrash, full).danger());
@@ -658,6 +662,10 @@ impl FilesApp {
                 ),
                 keyed("Paste", Symbol::Clipboard, "Ctrl+V", A::Paste, paste),
             ]);
+            // Not twice: the bar's own row has the same name.
+            if tab_moved {
+                out.retain(|p| !matches!(p, Piece::Row(r) if r.action == A::NewTab));
+            }
         }
         let r = &self.remembered;
         let sort = |name: &'static str, by: SortBy| {
@@ -776,8 +784,13 @@ impl FilesApp {
             self.close_menu(ctl);
             return;
         }
-        let node = self.menu_button.and_then(|b| self.ui.tree().get(b));
-        if let Some(anchor) = node.map(|n| n.rect()) {
+        let button = self.node_of(&Target::Menu);
+        let node = button.and_then(|b| self.ui.tree().get(b));
+        if let Some(dots) = node.map(|n| n.rect()) {
+            // Ending where the dots end, 4 under the bar.
+            let bottom = window_bar::HEIGHT + UNDER_BAR - MENU_PADDING;
+            let x = dots.right() - WIDTH;
+            let anchor = Rect::new(x, dots.y, WIDTH, bottom - dots.y);
             self.open_menu_at(MenuKind::Toolbar, anchor, ctl);
         }
     }

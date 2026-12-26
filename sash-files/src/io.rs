@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
@@ -36,6 +36,8 @@ pub const COUNTED_FOLDERS: usize = 1000;
 pub const COUNT_CAP: usize = 9999;
 /// Thumbnails are made only of files up to this size (docs/design.md, "FILES").
 pub const THUMB_MAX_FILE: u64 = 32 * 1024 * 1024;
+/// Pictures read at once: a photo from a phone takes 50 to 100 ms.
+const THUMB_THREADS: usize = 3;
 /// Recent lists this many files.
 pub const RECENT: usize = 89;
 
@@ -309,7 +311,7 @@ pub struct Finished {
 pub struct Io {
     requests: Sender<Request>,
     replies: Receiver<Reply>,
-    thumb_requests: Sender<(ThumbKey, bool)>,
+    waiting: Arc<Waiting>,
     thumbs: Receiver<Thumb>,
     searches: Sender<Search>,
     /// Set to stop the search running now.
@@ -318,6 +320,79 @@ pub struct Io {
     op_replies: Receiver<OpReply>,
     /// Set to cancel the job running now (cleared when the next one starts).
     pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Io {
+    fn drop(&mut self) {
+        self.waiting.lock().closed = true;
+        self.waiting.wake.notify_all();
+    }
+}
+
+/// The thumbnails asked for and not begun.
+#[derive(Default)]
+struct Waiting {
+    state: Mutex<Jobs>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct Jobs {
+    keys: Vec<Wanted>,
+    turn: u64,
+    closed: bool,
+}
+
+struct Wanted {
+    key: ThumbKey,
+    /// Whole, within the key's size; else covering it.
+    fitted: bool,
+    /// Not shown yet.
+    ahead: bool,
+    turn: u64,
+}
+
+impl Waiting {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Jobs> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, key: ThumbKey, fitted: bool, ahead: bool) {
+        let mut jobs = self.lock();
+        let turn = jobs.turn;
+        jobs.keys.push(Wanted {
+            key,
+            fitted,
+            ahead,
+            turn,
+        });
+        self.wake.notify_one();
+    }
+
+    fn shows(&self, key: &ThumbKey) {
+        let mut jobs = self.lock();
+        let turn = jobs.turn;
+        if let Some(job) = jobs.keys.iter_mut().find(|j| j.key == *key) {
+            (job.ahead, job.turn) = (false, turn);
+        }
+    }
+
+    /// The next to make; waits for one. None: the window is gone.
+    fn next(&self) -> Option<(ThumbKey, bool)> {
+        let mut jobs = self.lock();
+        loop {
+            if jobs.closed {
+                return None;
+            }
+            let first = (0..jobs.keys.len())
+                .min_by_key(|&i| (jobs.keys[i].ahead, std::cmp::Reverse(jobs.keys[i].turn), i));
+            if let Some(i) = first {
+                let wanted = jobs.keys.remove(i);
+                return Some((wanted.key, wanted.fitted));
+            }
+            jobs = self.wake.wait(jobs).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 impl Io {
@@ -398,28 +473,31 @@ impl Io {
                 }
             })
             .expect("the files-ops thread");
-        let (thumb_requests, worker_thumbs) = channel::<(ThumbKey, bool)>();
+        let waiting = Arc::new(Waiting::default());
         let (worker_done, thumbs) = channel::<Thumb>();
-        std::thread::Builder::new()
-            .name("files-thumbs".into())
-            .spawn(move || {
-                while let Ok((key, fitted)) = worker_thumbs.recv() {
-                    let thumb = if fitted {
-                        make_fitted(key)
-                    } else {
-                        make_thumbnail(key)
-                    };
-                    if worker_done.send(thumb).is_err() {
-                        return;
+        for i in 0..THUMB_THREADS {
+            let (waiting, done, wake) = (waiting.clone(), worker_done.clone(), wake.clone());
+            std::thread::Builder::new()
+                .name(format!("files-thumbs{i}"))
+                .spawn(move || {
+                    while let Some((key, fitted)) = waiting.next() {
+                        let made = if fitted {
+                            make_fitted(key)
+                        } else {
+                            make_thumbnail(key)
+                        };
+                        if done.send(made).is_err() {
+                            return;
+                        }
+                        wake(THUMB_WAKE);
                     }
-                    wake(THUMB_WAKE);
-                }
-            })
-            .expect("the files-thumbs thread");
+                })
+                .expect("a files-thumbs thread");
+        }
         Self {
             requests,
             replies,
-            thumb_requests,
+            waiting,
             thumbs,
             searches,
             search_cancel: Default::default(),
@@ -441,13 +519,26 @@ impl Io {
         let _ = self.requests.send(request);
     }
 
+    /// A thumbnail that covers the key's size (the desktop's).
     pub fn thumb(&self, key: ThumbKey) {
-        let _ = self.thumb_requests.send((key, false));
+        self.waiting.add(key, false, false);
     }
 
-    /// A thumbnail that fits within the key's size, keeping the picture's shape.
-    pub fn fitted(&self, key: ThumbKey) {
-        let _ = self.thumb_requests.send((key, true));
+    /// A thumbnail that fits within the key's size, keeping the picture's shape, for a
+    /// place that shows or (`ahead`) one the user may scroll to: those come after all
+    /// that show, and among each the ones asked for last (`turn`) first.
+    pub fn fitted(&self, key: ThumbKey, ahead: bool) {
+        self.waiting.add(key, true, ahead);
+    }
+
+    /// One asked for ahead shows now: before the others, if it is still waiting.
+    pub fn shows(&self, key: &ThumbKey) {
+        self.waiting.shows(key);
+    }
+
+    /// What is asked for from now on goes before what was asked for so far.
+    pub fn turn(&self) {
+        self.waiting.lock().turn += 1;
     }
 
     /// Starts a search; the one before it stops.
@@ -895,6 +986,34 @@ impl sash_ui::tree::PictureSource for ThumbPicture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What shows is made first, in its order; what was scrolled past waits, and what is
+    /// only ahead is last until it shows.
+    #[test]
+    fn the_thumbnails_that_show_come_first() {
+        let key = |n: &str| ThumbKey {
+            path: n.into(),
+            width: 64,
+            height: 46,
+        };
+        let w = Waiting::default();
+        for (n, ahead) in [("old", false), ("next 1", true), ("next 2", true)] {
+            w.add(key(n), true, ahead);
+        }
+        w.lock().turn += 1;
+        for (n, ahead) in [("far", true), ("a", false), ("b", false)] {
+            w.add(key(n), true, ahead);
+        }
+        w.shows(&key("next 2"));
+        w.shows(&key("not asked for"));
+        let mut made = Vec::new();
+        for _ in 0..6 {
+            made.push(w.next().unwrap().0.path.display().to_string());
+        }
+        assert_eq!(made, ["next 2", "a", "b", "old", "far", "next 1"]);
+        w.lock().closed = true;
+        assert!(w.next().is_none());
+    }
 
     #[test]
     fn png_and_jpeg_headers() {

@@ -20,7 +20,7 @@ use alacritty_terminal::{
     vte::ansi::{CursorShape, CursorStyle, Processor, Rgb},
 };
 
-use crate::guard::{Aside, Codes, Guarded};
+use crate::guard::{Aside, Codes, Guarded, Links};
 
 /// Lines kept above the screen (docs/design.md, "TERMINAL").
 pub const HISTORY: usize = 10_000;
@@ -99,6 +99,7 @@ pub struct Engine {
     parser: Processor,
     codes: Codes,
     aside: Aside,
+    links: Links,
     heard: Heard,
     /// Everything is to be looked at again, whatever the engine says changed.
     all: bool,
@@ -135,6 +136,7 @@ impl Engine {
             parser: Processor::new(),
             codes: Codes::default(),
             aside: Aside::default(),
+            links: Links::default(),
             heard,
             all: true,
         }
@@ -177,6 +179,7 @@ impl Engine {
             let mut on = Guarded {
                 term: &mut self.term,
                 aside: &mut self.aside,
+                links: &mut self.links,
             };
             act(&mut self.parser, &mut self.codes, &mut on);
             settle(&mut self.term);
@@ -242,6 +245,28 @@ impl Engine {
         } else {
             changed
         }
+    }
+
+    /// Every line is looked at again at the next picture.
+    pub fn look_at_all(&mut self) {
+        self.all = true;
+    }
+
+    /// The address of the link with this number (the cells hold it).
+    pub fn link(&self, n: u32) -> Option<&str> {
+        self.links.get(n)
+    }
+
+    /// The place, counted from the oldest line, of a cell of the view (`find::Place`).
+    pub fn from_top(&self, column: usize, line: usize) -> (usize, usize) {
+        let at = self.place(column, line);
+        let top = self.term.topmost_line();
+        ((at.line.0 - top.0).max(0) as usize, at.column.0)
+    }
+
+    /// How many lines there are above the view.
+    pub fn above(&self) -> usize {
+        self.term.grid().history_size() - self.back()
     }
 
     // ---- Looking back --------------------------------------------------------------

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Opening a folder in Files through sash-wm (owner, 2026-12-16; CLAUDE.md "Files"):
-//! sash_files_v1 is seen by the shell and Files only; only the shell sends; a path
+//! sash_files_v1 is seen by the shell, the Terminal and Files only; the first two send; a path
 //! waits for Files (which is started) and reaches it when it binds; a running Files gets
 //! it at once and navigates; a relative, empty or oversized path is refused. Made-up
 //! folders under the temporary directory only.
@@ -43,10 +43,10 @@ fn files_running(harness: &mut Harness) {
         .push((u32::MAX, Role::Files));
 }
 
-/// Who sees sash_files_v1: the shell and Files; not Settings, Software, the Text
+/// Who sees sash_files_v1: the shell, Files and the Terminal; not Settings, Software, the Text
 /// Editor, Gallery, the Calculator, Calendar or an ordinary client.
 #[test]
-fn only_the_shell_and_files_see_the_protocol() {
+fn only_the_shell_files_and_the_terminal_see_the_protocol() {
     let mut harness = Harness::new();
     let socket = harness.socket_path();
     let streams: Vec<_> = [
@@ -69,7 +69,7 @@ fn only_the_shell_and_files_see_the_protocol() {
             let mut c = client(stream);
             c.roundtrip();
             let sees = c.events.files.object.is_some();
-            let should = matches!(role, Role::Shell | Role::Files);
+            let should = matches!(role, Role::Shell | Role::Files | Role::Terminal);
             assert_eq!(sees, should, "{role:?}");
         }
         let mut c = TestClient::connect(&socket);
@@ -120,6 +120,27 @@ fn folders_wait_for_files_and_are_passed_on() {
         files.roundtrip();
         assert_eq!(files.events.files.got.len(), 3);
         server.on_server(|h| assert_eq!(h.server.state.files.waiting(), 0));
+    });
+}
+
+/// The Terminal opens a folder as the shell does; a window for a tab is Files' alone.
+#[test]
+fn the_terminal_opens_folders_too() {
+    let mut harness = Harness::new();
+    let terminal = privileged(&mut harness, Role::Terminal);
+    files_running(&mut harness);
+    harness.run_with_remote(move |server| {
+        let mut terminal = client(terminal);
+        terminal.roundtrip();
+        let object = terminal.events.files.object.clone().expect("bound");
+        object.open_window("/srv".into(), 0);
+        object.open_window("/srv".into(), 1);
+        object.open("srv".into());
+        terminal.roundtrip();
+        server.on_server(|h| assert_eq!(h.server.state.files.waiting(), 0));
+        object.open("/srv".into());
+        terminal.roundtrip();
+        server.on_server(|h| assert_eq!(h.server.state.files.waiting(), 1));
     });
 }
 

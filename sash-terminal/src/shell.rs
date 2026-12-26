@@ -5,6 +5,7 @@
 //! (docs/trust.md). One thread reads, writes and waits; the window's thread never blocks.
 
 use std::{
+    cell::Cell,
     collections::VecDeque,
     ffi::OsString,
     io::{self, Read, Write},
@@ -161,6 +162,8 @@ pub struct Shell {
     shared: Arc<Shared>,
     master: Arc<std::fs::File>,
     pid: i32,
+    /// How often it was told another size (tests).
+    resized: Cell<u32>,
 }
 
 impl Shell {
@@ -236,6 +239,7 @@ impl Shell {
             shared,
             master,
             pid,
+            resized: Cell::new(0),
         })
     }
 
@@ -277,6 +281,11 @@ impl Shell {
 
     pub fn resize(&self, size: Size) {
         resize(&self.master, size);
+        self.resized.set(self.resized.get() + 1);
+    }
+
+    pub fn times_resized(&self) -> u32 {
+        self.resized.get()
     }
 
     pub fn pid(&self) -> i32 {

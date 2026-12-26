@@ -172,7 +172,7 @@ pub struct Events {
     pub lock: lock::LockEvents,
     /// ext-image-copy-capture-v1 and its sources (the shell only).
     pub capture: capture::CaptureEvents,
-    /// sash_text_editor_v1 (the shell, Files and the Text Editor only).
+    /// sash_text_editor_v1 (the shell, Files, the Terminal and the Text Editor only).
     pub text_editor: shell::EditorEvents,
     /// sash_window_bar_v1 (first-party apps only).
     pub window_bar: shell::WindowBarEvents,
@@ -260,21 +260,36 @@ impl TestClient {
         Self::with_xdg_version(conn, 6)
     }
 
+    /// One that knows only version 1 of sash_text_editor_v1 (an older Text Editor).
+    pub fn with_old_editor(conn: Connection) -> Self {
+        let mut events = Events {
+            xdg_version: 3,
+            ..Events::default()
+        };
+        events.text_editor.old = true;
+        Self::with(conn, events)
+    }
+
     /// A client on an existing connection (a spawned helper's WAYLAND_SOCKET).
     pub fn from_connection(conn: Connection) -> Self {
         Self::with_xdg_version(conn, 3)
     }
 
     fn with_xdg_version(conn: Connection, xdg_version: u32) -> Self {
+        let events = Events {
+            xdg_version,
+            ..Events::default()
+        };
+        Self::with(conn, events)
+    }
+
+    fn with(conn: Connection, events: Events) -> Self {
         let queue = conn.new_event_queue();
         let registry = conn.display().get_registry(&queue.handle(), ());
         let mut client = Self {
             conn,
             queue,
-            events: Events {
-                xdg_version,
-                ..Events::default()
-            },
+            events,
             dmabuf_buffers: false,
             abgr_buffers: false,
         };
@@ -967,7 +982,8 @@ impl Dispatch<WlRegistry, ()> for Events {
                 events.settings.object = Some(registry.bind(name, version.min(2), qh, ()))
             }
             "sash_text_editor_v1" => {
-                events.text_editor.object = Some(registry.bind(name, 1, qh, ()))
+                let version = if events.text_editor.old { 1 } else { 2 };
+                events.text_editor.object = Some(registry.bind(name, version, qh, ()))
             }
             "sash_window_bar_v1" => events.window_bar.object = Some(registry.bind(name, 2, qh, ())),
             "sash_gallery_v1" => events.gallery.object = Some(registry.bind(name, 1, qh, ())),

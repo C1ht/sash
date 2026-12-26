@@ -12,8 +12,8 @@
     compositor: it sends the path, the compositor starts Files when it is not running
     and passes the path on (owner, 2026-12-16; as sash_text_editor_v1 and
     sash_gallery_v1 do for the Text Editor and Gallery). This privileged protocol is
-    offered only to the shell and Files; every other client neither sees nor can bind
-    it. Changes are made by adding a new version. Version 2 (owner, 2026-12-25) adds
+    offered only to the shell, Files and (2026-12-26: the folder it is in, and folders
+    named in its text) the Terminal; every other client neither sees nor can bind it. Changes are made by adding a new version. Version 2 (owner, 2026-12-25) adds
     open_window, for a tab that gets a window of its own.
 
     A folder opens in the Files window on the workspace that shows on the monitor in use
@@ -33,7 +33,8 @@
 
     <request name="open">
       <description summary="open a folder in Files">
-        Sent by the shell: the absolute path of a folder to show, at most 4096 bytes.
+        Sent by the shell or the Terminal: the absolute path of a folder to show, at
+        most 4096 bytes.
         Files is started when it is not running; the path waits for it (at most 16
         paths wait; more are dropped). A path that is empty, relative or longer is
         ignored. Ignored from Files itself.
@@ -47,7 +48,7 @@
         With at_pointer 1 it was let go at the pointer: over another Files window it
         goes there, as with open. Otherwise another Files is started for it. When as
         many copies run as are allowed it goes to the Files window focused most
-        recently. Ignored from the shell.
+        recently. Ignored from the shell and the Terminal.
       </description>
       <arg name="path" type="string"/>
       <arg name="at_pointer" type="uint" summary="1: it was let go at the pointer"/>
@@ -55,7 +56,7 @@
 
     <event name="open">
       <description summary="show a folder">
-        Sent to Files only: show this folder (an absolute path, as the shell sent it).
+        Sent to Files only: show this folder (an absolute path, as it was sent).
         A path that is not a folder shows its parent folder with it selected.
       </description>
       <arg name="path" type="string"/>

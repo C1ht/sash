@@ -13,6 +13,8 @@ name = "sash-terminal"
 path = "src/main.rs"
 
 [dependencies]
+# File types and file:// addresses (as the shell and Settings use them).
+sash-files = { path = "../sash-files" }
 sash-text = { path = "../sash-text" }
 sash-theme = { path = "../sash-theme" }
 sash-ui = { path = "../sash-ui" }
@@ -21,7 +23,7 @@ sash-ui = { path = "../sash-ui" }
 # Its process handling and event loop are not used.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 libc = "0.2"
-nix = { version = "0.31", default-features = false, features = ["fs", "poll", "process", "resource", "signal", "term", "user"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "hostname", "poll", "process", "resource", "signal", "term", "user"] }
 # How many cells a character takes, as the engine counts it (in its tree already).
 unicode-width = "0.2"
 

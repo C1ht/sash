@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Terminal's window (docs/design.md, "TERMINAL"): the cells on one sheet of glass,
-//! Sash's bar over it, and what floats above: the menus, two questions and the pill.
+//! Sash's bar with the tabs over it, and what floats above: the menus, the questions, the
+//! search and the pill.
 //!
 //! Keys go to the shell as they are (`App::raw_keys`) unless a menu or a question is open.
 
 mod build;
+mod links;
+mod search;
+mod tab;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use alacritty_terminal::{
     index::{Point, Side},
@@ -19,26 +29,30 @@ use sash_ui::{
     app::{App, Ctl, Event, SurfaceId, TextCursor, Transfer, WindowLook, WindowSpec},
     controls::Icons,
     input::{Input, Key, Modifiers, Pointer, RawKey, Stroke},
-    scroll::Glide,
     theme::{Surface, Theme},
     tree::{Node, NodeId},
     window_bar,
 };
 
+use self::{links::Hover, tab::Tab};
 use crate::{
-    engine::{Ask, Engine, GridSize, Known},
-    front::{self, Front},
-    grid::{Colors, Picture},
+    engine::{Engine, GridSize, Known},
+    find::Span,
+    front::Front,
+    grid::{Colors, Marks, Picture},
     keys,
     mouse::{self, Act, Button},
+    opener::{MakePlaces, Opener, Places, Target},
     paste,
-    shell::{Ended, Shell, Size, Spec},
+    shell::{Shell, Size, Spec},
 };
 
 /// The window as it opens (100 columns and 30 lines) and at its smallest.
 pub const WINDOW: (u32, u32) = (826, 570);
 pub const MIN_WINDOW: (u32, u32) = (280, 120);
 const WINDOW_RADIUS: u32 = 13;
+/// So many tabs at most (PROPOSAL).
+pub const MOST_TABS: usize = 34;
 /// Around the text.
 pub const PADDING: i32 = 13;
 
@@ -49,6 +63,8 @@ pub const TEXT_RANGE: std::ops::RangeInclusive<i32> = 8..=34;
 /// How long what was printed is read before the window looks at its other events
 /// (PROPOSAL): Ctrl+C stays quick in a flood.
 const READING: Duration = Duration::from_millis(2);
+/// The same for all the tabs that do not show, together.
+const BEHIND: Duration = Duration::from_millis(1);
 /// What is read at a time.
 const CHUNK: usize = 16 * 1024;
 /// From this many changed pixels on, a picture is followed by at least this long a pause:
@@ -67,6 +83,7 @@ const PULL: Duration = Duration::from_millis(34);
 mod tag {
     // Wakes.
     pub const SHELL: u64 = 1;
+    pub const LINK: u64 = 2;
     // Timers.
     pub const READ: u64 = 1;
     pub const HELD: u64 = 2;
@@ -74,8 +91,12 @@ mod tag {
     pub const PASSING: u64 = 4;
     pub const REFRESH: u64 = 5;
     pub const PULL: u64 = 6;
+    pub const SCAN: u64 = 7;
     // The clipboard.
     pub const PASTE: u64 = 1;
+    pub const PASTE_SEARCH: u64 = 2;
+    // Tokens.
+    pub const OPEN: u64 = 1;
 }
 
 const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
@@ -84,6 +105,18 @@ const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_S
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Do {
     Menu,
+    NewTab,
+    /// By its number, which it keeps wherever it stands.
+    Tab(u32),
+    CloseTab(u32),
+    Search,
+    /// The search's field, its arrows (up: the one before) and its cross.
+    SearchField,
+    Found {
+        up: bool,
+    },
+    SearchClose,
+    OpenFolder,
     NewWindow,
     Clear,
     Larger,
@@ -92,7 +125,6 @@ pub enum Do {
     Paste,
     ToBottom,
     StartAgain,
-    CloseWindow,
     /// A question's answers.
     Cancel,
     Yes,
@@ -102,6 +134,7 @@ pub enum Do {
 #[derive(Clone, PartialEq)]
 enum Question {
     Paste(String),
+    CloseTab(u32),
     Close,
 }
 
@@ -128,6 +161,8 @@ enum Hold {
     Selecting,
     /// The program has the button.
     Reported(Button),
+    /// Pressed on a link: let go on it, it opens.
+    Link(Span),
 }
 
 pub struct TerminalApp {
@@ -147,20 +182,21 @@ pub struct TerminalApp {
 
     spec: Spec,
     home: Option<std::path::PathBuf>,
-    shell: Option<Shell>,
-    ended: bool,
-    /// It could not even start.
-    failed: bool,
-    engine: Engine,
+    /// This computer's name, as in file links.
+    host: String,
+    /// The tab that shows, its place among them all, and the others in their order.
+    tab: Tab,
+    shown: usize,
+    rest: Vec<Tab>,
+    /// The one of them that was read last.
+    turn: usize,
+    next_id: u32,
+    /// The first tab in the bar, once the wheel moved them.
+    tab_first: Option<usize>,
+    hover_tab: Option<u32>,
     stack: TextStack,
     picture: Rc<RefCell<Picture>>,
     text: i32,
-    /// Printed and not read yet, from `read_from` on.
-    inbox: Vec<u8>,
-    read_from: usize,
-    /// The shell's end, seen while there was still something to read.
-    end: Option<Ended>,
-    front: Front,
     looking: bool,
     refreshing: bool,
     /// A READ timer is on its way.
@@ -172,9 +208,21 @@ pub struct TerminalApp {
     menu: Option<Menu>,
     passing: Option<Passing>,
     passing_until: Duration,
-    /// Shown now: the view is above the bottom.
-    is_back: bool,
+    /// The search's field has the keys; all of its text is selected as it opens.
+    typing_search: bool,
+    search_all: bool,
+    scanning: bool,
+    link: Option<Hover>,
+    places: MakePlaces,
+    opener: Option<Opener>,
+    /// The answer that comes is to be opened, not shown.
+    open_answer: bool,
+    /// Waits for its token.
+    opening: Option<Target>,
+    has_files: bool,
     grid: Option<NodeId>,
+    search_box: Option<NodeId>,
+    field: Option<NodeId>,
     pill: Option<NodeId>,
     menu_node: Option<NodeId>,
     targets: Vec<(NodeId, Do)>,
@@ -188,8 +236,6 @@ pub struct TerminalApp {
     told_cell: Option<(usize, usize)>,
     last_press: Option<(Duration, Point, u8)>,
     wheel: f64,
-    /// The history on its way to where the engine already is (device pixels).
-    glide: Glide,
     pulling: bool,
     /// Keys the window took itself: their release is not the program's.
     taken: Vec<u32>,
@@ -210,6 +256,13 @@ impl TerminalApp {
         let picture = Picture::new(&mut stack, TEXT as f32, 1.0, colors);
         let home = spec.env.iter().find(|(k, _)| k == "HOME");
         let home = home.map(|(_, v)| std::path::PathBuf::from(v));
+        let host = nix::unistd::gethostname().ok();
+        let host = host.and_then(|h| h.into_string().ok()).unwrap_or_default();
+        let size = GridSize {
+            columns: 100,
+            lines: 30,
+        };
+        let folder = spec.folder.clone();
         let mut app = Self {
             ui,
             icons: Rc::new(RefCell::new(IconLoader::system())),
@@ -225,20 +278,17 @@ impl TerminalApp {
             mods: Modifiers::default(),
             spec,
             home,
-            shell: None,
-            ended: false,
-            failed: false,
-            engine: Engine::new(GridSize {
-                columns: 100,
-                lines: 30,
-            }),
+            host,
+            tab: Tab::new(0, folder, size),
+            shown: 0,
+            rest: Vec::new(),
+            turn: 0,
+            next_id: 1,
+            tab_first: None,
+            hover_tab: None,
             stack,
             picture: Rc::new(RefCell::new(picture)),
             text: TEXT,
-            inbox: Vec::new(),
-            read_from: 0,
-            end: None,
-            front: Front::default(),
             looking: false,
             refreshing: false,
             to_read: false,
@@ -247,8 +297,18 @@ impl TerminalApp {
             menu: None,
             passing: None,
             passing_until: Duration::ZERO,
-            is_back: false,
+            typing_search: false,
+            search_all: false,
+            scanning: false,
+            link: None,
+            places: Arc::new(Places::system),
+            opener: None,
+            open_answer: false,
+            opening: None,
+            has_files: false,
             grid: None,
+            search_box: None,
+            field: None,
             pill: None,
             menu_node: None,
             targets: Vec::new(),
@@ -260,7 +320,6 @@ impl TerminalApp {
             told_cell: None,
             last_press: None,
             wheel: 0.0,
-            glide: Glide::default(),
             pulling: false,
             taken: Vec::new(),
             now: Duration::ZERO,
@@ -281,6 +340,8 @@ impl TerminalApp {
             fills_bar: true,
         }));
         self.blur = ctl.has_blur();
+        self.has_files = ctl.has_files();
+        ctl.accept_drops(&[sash_files::uri::URI_LIST]);
         self.apply_theme();
         self.rebuild();
     }
@@ -288,30 +349,25 @@ impl TerminalApp {
     // ---- The shell -----------------------------------------------------------------
 
     fn start_shell(&mut self, ctl: &mut Ctl) {
-        let waker = ctl.waker();
         let size = self.pty_size();
-        self.shell = Shell::start(&self.spec, size, move || waker.wake(tag::SHELL)).ok();
-        self.failed = self.shell.is_none();
-        self.ended = self.failed;
-        self.end = None;
-        self.inbox.clear();
-        self.read_from = 0;
-        self.front = Front::default();
+        self.tab.start(&self.spec, size, ctl);
     }
 
     /// Runs a new shell in the window; what is on the screen stays above it.
     fn start_again(&mut self, ctl: &mut Ctl) {
         self.start_shell(ctl);
         // What the last program left on is not for the next one: its modes, not its text.
-        self.engine
+        self.tab
+            .engine
             .read(b"\x1b[?1049l\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
-        self.engine
+        self.tab
+            .engine
             .read(b"\x1b[?1l\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[<16u\x1b[0m\r\n");
     }
 
     fn pty_size(&self) -> Size {
         let cell = self.picture.borrow().cell();
-        let grid = self.engine.size();
+        let grid = self.tab.engine.size();
         let of = |v: i32| u16::try_from(v).unwrap_or(u16::MAX);
         Size {
             columns: grid.columns as u16,
@@ -330,96 +386,124 @@ impl TerminalApp {
         }
     }
 
-    /// Reads what was printed, for `READING` at most; the rest after the other events.
+    /// Reads what was printed, for `READING` at most in the tab that shows and `BEHIND` in
+    /// the others; the rest after the other events.
     fn read(&mut self, ctl: &mut Ctl) {
-        let start = Instant::now();
-        let mut any = false;
-        loop {
-            if self.read_from >= self.inbox.len() {
-                self.read_from = 0;
-                if let Some(end) = self.end.take() {
-                    self.inbox = Vec::new();
-                    self.shell_ended(end);
-                    break;
-                }
-                let Some(shell) = &self.shell else {
-                    break;
-                };
-                self.end = shell.take(&mut self.inbox);
-                if self.inbox.is_empty() {
-                    if self.end.is_some() {
-                        continue;
-                    }
-                    break;
-                }
-            }
-            any = true;
-            let to = (self.read_from + CHUNK).min(self.inbox.len());
-            self.engine.read(&self.inbox[self.read_from..to]);
-            self.read_from = to;
-            self.answer(ctl);
-            if start.elapsed() >= READING {
-                self.read_soon(ctl);
+        let (color, cell) = self.known();
+        let known = Known {
+            color: &color,
+            cell,
+        };
+        let got = self.tab.read(READING, &known);
+        let mut more = got.more;
+        let (mut any, mut held) = (got.any, None);
+        let sooner = |a: Option<Instant>, b: Option<Instant>| a.into_iter().chain(b).min();
+        if got.any {
+            held = self.tab.engine.held_until();
+        }
+        let mut bar = false;
+        // In turns: the one after the last that was read is the first the next time.
+        let (start, all) = (Instant::now(), self.rest.len());
+        for _ in 0..all {
+            let Some(time) = BEHIND.checked_sub(start.elapsed()) else {
+                more = true;
                 break;
+            };
+            self.turn = (self.turn + 1) % all;
+            let tab = &mut self.rest[self.turn];
+            if !tab.waits() {
+                continue;
             }
+            let got = tab.read(time, &known);
+            more |= got.more;
+            any |= got.any;
+            bar |= got.ended;
+            held = sooner(held, tab.engine.held_until());
+        }
+        if more {
+            self.read_soon(ctl);
         }
         if any {
             self.look_soon(ctl);
-            if let Some(until) = self.engine.held_until() {
-                ctl.timer(tag::HELD, until.saturating_duration_since(Instant::now()));
-            }
+        }
+        if let Some(until) = held {
+            ctl.timer(tag::HELD, until.saturating_duration_since(Instant::now()));
+        }
+        self.copied(got.copied, ctl);
+        if got.any {
+            self.scan_soon(ctl);
+        }
+        if got.ended || bar {
+            self.shell_ended();
         }
         self.refresh(ctl);
+        if got.any && self.link.is_some() {
+            self.hover(ctl);
+        }
     }
 
-    fn shell_ended(&mut self, _how: Ended) {
-        self.shell = None;
-        self.ended = true;
-        self.front = Front {
-            folder: self.front.folder.take(),
-            ..Front::default()
-        };
+    fn shell_ended(&mut self) {
         // Nothing is running any more: the question is answered.
-        if self.question == Some(Question::Close) {
+        let answered = match self.question {
+            Some(Question::Close) => self.tabs().all(|t| t.runs().is_none()),
+            Some(Question::CloseTab(id)) => self.tabs().all(|t| t.id != id || t.runs().is_none()),
+            _ => false,
+        };
+        if answered {
             self.question = None;
         }
-        self.engine.let_go();
         self.rebuild();
     }
 
-    /// Answers what programs asked, from the engine's fixed list of questions.
-    fn answer(&mut self, ctl: &mut Ctl) {
+    /// What the engines' answers need.
+    fn known(&self) -> (impl Fn(usize) -> Option<u32> + use<>, (u16, u16)) {
         let picture = self.picture.borrow();
         let (colors, cell) = (*picture.colors(), picture.cell());
-        drop(picture);
+        let color = move |n| colors.number(n).map(|c| c.rgb);
+        (color, (cell.width as u16, cell.height as u16))
+    }
+
+    /// Something was let go that a program held back too long.
+    fn let_go(&mut self, ctl: &mut Ctl) {
+        let (color, cell) = self.known();
         let known = Known {
-            color: &|n| colors.number(n).map(|c| c.rgb),
-            cell: (cell.width as u16, cell.height as u16),
+            color: &color,
+            cell,
         };
-        for ask in self.engine.asks(&known) {
-            match ask {
-                Ask::Answer(text) => {
-                    if let Some(shell) = &self.shell {
-                        shell.answer(text.as_bytes());
-                    }
-                }
-                // Only in the window in use, and it is said.
-                Ask::Copy(text) if self.focused && !text.is_empty() => {
-                    copy(ctl, text);
-                    self.say(Passing::Says("A program copied text"), ctl);
-                }
-                Ask::Copy(_) => {}
+        let over = |t: Instant| t <= Instant::now();
+        let mut copied = None;
+        for (i, tab) in [&mut self.tab]
+            .into_iter()
+            .chain(&mut self.rest)
+            .enumerate()
+        {
+            if tab.engine.held_until().is_some_and(over) {
+                tab.engine.let_go();
+                let what = tab.answer(&known);
+                copied = copied.or(what.filter(|_| i == 0));
             }
+        }
+        self.copied(copied, ctl);
+        self.refresh(ctl);
+    }
+
+    /// A program put `text` on the clipboard: only from the tab that shows, in the window
+    /// in use, and it is said.
+    fn copied(&mut self, text: Option<String>, ctl: &mut Ctl) {
+        if let Some(text) = text.filter(|_| self.focused) {
+            copy(ctl, text);
+            self.say(Passing::Says("A program copied text"), ctl);
         }
     }
 
     fn type_bytes(&mut self, bytes: &[u8], ctl: &mut Ctl) {
-        let Some(shell) = &self.shell else {
+        let Some(shell) = &self.tab.shell else {
             return;
         };
         if !shell.send(bytes) {
             self.say(Passing::Says("The program is not reading"), ctl);
         }
+        self.tab.busy = true;
         self.look_soon(ctl);
     }
 
@@ -431,38 +515,38 @@ impl TerminalApp {
         }
     }
 
-    fn look_at_front(&mut self) {
-        let Some(shell) = &self.shell else {
-            return;
-        };
-        let front = front::look(shell.terminal(), shell.pid(), self.home.as_deref());
-        self.set_front(front);
+    /// Looks at the tab that shows and at those where something happened, or at all of them.
+    fn look_at_front(&mut self, all: bool) {
+        let home = self.home.as_deref();
+        let mut bar = false;
+        for tab in self.rest.iter_mut().filter(|t| all || t.busy) {
+            if let Some(front) = tab.look(home) {
+                bar |= tab.front != front;
+                tab.front = front;
+            }
+        }
+        if let Some(front) = self.tab.look(home) {
+            self.set_front(front);
+        }
+        if bar {
+            self.rebuild();
+        }
     }
 
     /// (Tests set it too: no test has an administrator.)
     pub fn set_front(&mut self, front: Front) {
-        if self.front != front {
-            self.front = front;
+        if self.tab.front != front {
+            self.tab.front = front;
             self.relayout();
         }
     }
 
     // ---- Size and theme -------------------------------------------------------------
 
-    /// Whether the bar's row is drawn: with the buttons, and in a tile only while there is
-    /// something the user must see (decision 6).
-    pub fn has_row(&self) -> bool {
-        self.look.bar_buttons.is_some_and(|w| w > 0) || self.front.hidden || self.front.admin
-    }
-
-    /// Where the text starts, logical.
+    /// Where the text starts, logical: under the bar's row, which is always there (owner,
+    /// 2026-12-26), so nothing that comes or goes in it moves the text.
     fn text_top(&self) -> i32 {
-        PADDING
-            + if self.has_row() {
-                window_bar::HEIGHT
-            } else {
-                0
-            }
+        window_bar::HEIGHT + PADDING
     }
 
     /// The columns and lines there is room for.
@@ -478,12 +562,15 @@ impl TerminalApp {
     /// Fits the text to the window, then builds the widgets again.
     fn relayout(&mut self) {
         let grid = self.wanted_grid();
-        if grid != self.engine.size() {
-            self.engine.resize(grid);
-            self.glide.jump(0.0);
-            if let Some(shell) = &self.shell {
+        if grid != self.tab.engine.size() {
+            self.tab.engine.resize(grid);
+            self.tab.glide.jump(0.0);
+            if let Some(shell) = &self.tab.shell {
                 shell.resize(self.pty_size());
             }
+            // The lines are others now.
+            self.link = None;
+            self.scan();
         }
         self.rebuild();
         // The letters may be others now: never a picture of the old ones.
@@ -585,7 +672,7 @@ impl TerminalApp {
 
     /// The bar's: the sheet's, or the administrator's red.
     pub fn bar_tone(&self) -> sash_theme::Color {
-        if self.front.admin {
+        if self.tab.front.admin {
             self.theme.tokens.terminal().admin
         } else {
             self.sheet()
@@ -611,18 +698,31 @@ impl TerminalApp {
 
     /// The same at once (tests).
     pub fn refresh_now(&mut self) {
-        let is_back = self.engine.back() > 0;
-        if is_back != self.is_back {
-            self.is_back = is_back;
+        let is_back = self.tab.engine.back() > 0;
+        if is_back != self.tab.is_back {
+            self.tab.is_back = is_back;
             self.rebuild();
         }
-        if self.engine.mode().contains(TermMode::ALT_SCREEN) {
-            self.glide.jump(0.0);
+        if self.tab.engine.mode().contains(TermMode::ALT_SCREEN) {
+            self.tab.glide.jump(0.0);
         }
         let away = self.away();
+        let search = self.tab.search.as_ref();
+        let marks = Marks {
+            found: search.map(|s| s.found.clone()).unwrap_or_default(),
+            now: search.and_then(|s| s.now),
+            link: self
+                .link
+                .as_ref()
+                .filter(|l| l.target.is_some())
+                .map(|l| l.span),
+        };
         let mut picture = self.picture.borrow_mut();
         picture.set_away(away);
-        let changed = picture.update(&mut self.engine, &mut self.stack, self.focused);
+        if picture.set_marks(marks) {
+            self.tab.engine.look_at_all();
+        }
+        let changed = picture.update(&mut self.tab.engine, &mut self.stack, self.focused);
         let Some(area) = self.grid.and_then(|g| self.ui.tree().get(g)) else {
             return;
         };
@@ -670,28 +770,44 @@ impl TerminalApp {
                 };
                 self.rebuild();
             }
+            Do::NewTab => self.new_tab(ctl),
+            Do::Tab(id) => {
+                let at = self.tabs().position(|t| t.id == id);
+                if let Some(at) = at {
+                    self.show_tab(at, ctl);
+                }
+            }
+            Do::CloseTab(id) => self.ask_close_tab(id, ctl),
+            Do::Search => self.open_search(ctl),
+            Do::SearchField => {}
+            Do::Found { up } => self.step(up, ctl),
+            Do::SearchClose => self.close_search(ctl),
+            Do::OpenFolder => self.open_folder(ctl),
             Do::NewWindow => {
                 if let Some(surface) = self.surface {
                     ctl.new_window(surface);
                 }
             }
             Do::Clear => {
-                self.engine.clear();
-                self.glide.jump(0.0);
+                self.tab.engine.clear();
+                self.tab.glide.jump(0.0);
+                self.scan();
+                self.rebuild();
                 self.refresh(ctl);
             }
             Do::Larger => self.resize_text(self.text + 1, ctl),
             Do::Smaller => self.resize_text(self.text - 1, ctl),
             Do::Copy => {
-                if let Some(text) = self.engine.selected() {
+                if let Some(text) = self.tab.engine.selected() {
                     copy(ctl, text);
                 }
             }
-            Do::Paste if self.shell.is_some() => ctl.paste(tag::PASTE, &TEXT_MIMES),
+            Do::Paste if self.typing_search => ctl.paste(tag::PASTE_SEARCH, &TEXT_MIMES),
+            Do::Paste if self.tab.shell.is_some() => ctl.paste(tag::PASTE, &TEXT_MIMES),
             Do::Paste => {}
             Do::ToBottom => {
-                self.engine.to_bottom();
-                self.glide.jump(0.0);
+                self.tab.engine.to_bottom();
+                self.tab.glide.jump(0.0);
                 self.refresh(ctl);
             }
             Do::StartAgain => {
@@ -699,7 +815,6 @@ impl TerminalApp {
                 self.rebuild();
                 self.refresh(ctl);
             }
-            Do::CloseWindow => ctl.quit(),
             Do::Cancel => {
                 self.question = None;
                 self.rebuild();
@@ -709,6 +824,7 @@ impl TerminalApp {
                     self.rebuild();
                     self.paste_now(&text, ctl);
                 }
+                Some(Question::CloseTab(id)) => self.close_tab(id, ctl),
                 Some(Question::Close) => ctl.quit(),
                 None => {}
             },
@@ -717,8 +833,8 @@ impl TerminalApp {
 
     /// The compositor or the user wants the window closed: asks first while something runs.
     fn close(&mut self, ctl: &mut Ctl) {
-        self.look_at_front();
-        if self.shell.is_some() && self.front.program.is_some() {
+        self.look_at_front(true);
+        if self.tabs().any(|t| t.runs().is_some()) {
             self.ask_to_close();
         } else {
             ctl.quit();
@@ -732,10 +848,154 @@ impl TerminalApp {
         self.rebuild();
     }
 
+    // ---- Tabs -----------------------------------------------------------------------
+
+    fn count(&self) -> usize {
+        self.rest.len() + 1
+    }
+
+    /// All of them, in their order.
+    fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        let (before, after) = self.rest.split_at(self.shown);
+        before.iter().chain([&self.tab]).chain(after)
+    }
+
+    /// A new one after the one that shows, in the same folder.
+    fn new_tab(&mut self, ctl: &mut Ctl) {
+        if self.count() >= MOST_TABS {
+            return self.say(Passing::Says("There are too many tabs"), ctl);
+        }
+        let tab = Tab::new(self.next_id, self.tab.folder(), self.tab.engine.size());
+        self.next_id += 1;
+        self.leave_tab();
+        let old = std::mem::replace(&mut self.tab, tab);
+        self.rest.insert(self.shown, old);
+        self.shown += 1;
+        // Its size first: the shell never sees another.
+        self.arrive_at_tab();
+        self.start_shell(ctl);
+        self.rebuild();
+    }
+
+    fn show_tab(&mut self, at: usize, ctl: &mut Ctl) {
+        if at == self.shown || at >= self.count() {
+            return;
+        }
+        self.leave_tab();
+        let next = self.rest.remove(at - usize::from(at > self.shown));
+        let old = std::mem::replace(&mut self.tab, next);
+        self.rest
+            .insert(self.shown - usize::from(at < self.shown), old);
+        self.shown = at;
+        self.arrive_at_tab();
+        self.scan_soon(ctl);
+        // Something may be waiting to be read.
+        self.read_soon(ctl);
+    }
+
+    /// The tab that shows is about to be another.
+    fn leave_tab(&mut self) {
+        if self.focused {
+            self.tab.tell_focus(false);
+        }
+        self.tab.glide.jump(0.0);
+        self.question = None;
+        self.menu = None;
+        self.passing = None;
+        self.typing_search = false;
+        self.link = None;
+        self.open_answer = false;
+        self.hold = Hold::None;
+        self.last_press = None;
+        self.told_cell = None;
+        self.wheel = 0.0;
+        self.tab_first = None;
+    }
+
+    fn arrive_at_tab(&mut self) {
+        if self.focused {
+            self.tab.tell_focus(true);
+        }
+        self.tab.engine.look_at_all();
+        self.relayout();
+    }
+
+    /// Closes a tab; asks first while a program runs in it.
+    fn ask_close_tab(&mut self, id: u32, ctl: &mut Ctl) {
+        self.look_at_front(true);
+        let Some(at) = self.tabs().position(|t| t.id == id) else {
+            return;
+        };
+        if self.tabs().any(|t| t.id == id && t.runs().is_some()) {
+            // What would be stopped is seen.
+            self.show_tab(at, ctl);
+            self.menu = None;
+            self.typing_search = false;
+            self.question = Some(Question::CloseTab(id));
+            self.rebuild();
+        } else {
+            self.close_tab(id, ctl);
+        }
+    }
+
+    /// The last one takes the window with it.
+    fn close_tab(&mut self, id: u32, ctl: &mut Ctl) {
+        let Some(at) = self.tabs().position(|t| t.id == id) else {
+            return;
+        };
+        if self.rest.is_empty() {
+            return ctl.quit();
+        }
+        if at == self.shown {
+            self.leave_tab();
+            // The one after it, else the one before.
+            self.shown = at.min(self.rest.len() - 1);
+            self.tab = self.rest.remove(self.shown);
+            self.arrive_at_tab();
+            self.read_soon(ctl);
+        } else {
+            self.rest.remove(at - usize::from(at > self.shown));
+            self.shown -= usize::from(at < self.shown);
+            self.rebuild();
+        }
+    }
+
+    /// The pointer over a tab: its cross shows.
+    fn hover_tabs(&mut self, at: Option<(f64, f64)>) {
+        let hit = at.and_then(|(x, y)| self.ui.hit(x, y));
+        let hover = match hit.and_then(|n| self.target(n)) {
+            Some(Do::Tab(id) | Do::CloseTab(id)) => Some(id),
+            _ => None,
+        };
+        if hover != self.hover_tab {
+            self.hover_tab = hover;
+            self.rebuild();
+        }
+    }
+
+    /// The wheel over the bar moves the tabs (a notch a tab).
+    fn turn_tabs(&mut self, dy: f64) {
+        let by = self.ui.wheel_rows(dy) as isize;
+        let Some(first) = self.first_shown().filter(|_| by != 0) else {
+            return;
+        };
+        let last = self.count() - 1;
+        self.tab_first = Some(first.saturating_add_signed(by).min(last));
+        self.rebuild();
+    }
+
+    /// The first tab in the bar now.
+    fn first_shown(&self) -> Option<usize> {
+        self.tabs()
+            .position(|t| self.control(Do::Tab(t.id)).is_some())
+    }
+
+    // ---- Pasting --------------------------------------------------------------------
+
     fn pasted(&mut self, text: &str, ctl: &mut Ctl) {
         let text = paste::clean(text);
-        let mode = self.engine.mode();
-        if text.is_empty() || self.shell.is_none() {
+        let mode = self.tab.engine.mode();
+        if text.is_empty() || self.tab.shell.is_none() {
             return;
         }
         let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
@@ -750,9 +1010,9 @@ impl TerminalApp {
 
     fn paste_now(&mut self, text: &str, ctl: &mut Ctl) {
         // As it is now: the program may have changed since it was asked.
-        let bracketed = self.engine.mode().contains(TermMode::BRACKETED_PASTE);
-        self.engine.to_bottom();
-        self.glide.jump(0.0);
+        let bracketed = self.tab.engine.mode().contains(TermMode::BRACKETED_PASTE);
+        self.tab.engine.to_bottom();
+        self.tab.glide.jump(0.0);
         self.type_bytes(&paste::bytes(text, bracketed), ctl);
         self.refresh(ctl);
     }
@@ -765,15 +1025,21 @@ impl TerminalApp {
                         self.act(what, ctl);
                     }
                 }
-                UiEvent::Escape => self.dismiss(),
+                UiEvent::Escape => self.dismiss(ctl),
+                UiEvent::TextChanged(node) if Some(node) == self.field => {
+                    let text = self.ui.field_text(node).unwrap_or_default().to_owned();
+                    self.search_for(text, ctl);
+                }
                 _ => {}
             }
         }
     }
 
-    fn dismiss(&mut self) {
+    fn dismiss(&mut self, ctl: &mut Ctl) {
         if self.menu.take().is_some() || self.question.take().is_some() {
             self.rebuild();
+        } else if self.typing_search {
+            self.close_search(ctl);
         }
     }
 
@@ -783,13 +1049,16 @@ impl TerminalApp {
 
     /// Whether the keys are the window's own just now.
     fn widgets_have_keys(&self) -> bool {
-        self.menu.is_some() || self.question.is_some() || self.ended
+        self.menu.is_some() || self.question.is_some() || self.typing_search || self.tab.ended
     }
 
     // ---- Keys -----------------------------------------------------------------------
 
     fn key(&mut self, key: &RawKey, ctl: &mut Ctl) {
-        self.mods = key.modifiers;
+        if self.mods != key.modifiers {
+            self.mods = key.modifiers;
+            self.hover(ctl);
+        }
         if key.stroke == Stroke::Release {
             if let Some(at) = self.taken.iter().position(|s| *s == key.sym) {
                 self.taken.swap_remove(at);
@@ -804,13 +1073,13 @@ impl TerminalApp {
         if self.widgets_have_keys() {
             return;
         }
-        let Some(bytes) = keys::encode(key, self.engine.mode()) else {
+        let Some(bytes) = keys::encode(key, self.tab.engine.mode()) else {
             return;
         };
         if key.stroke != Stroke::Release && !keys::is_modifier(key.sym) {
-            self.engine.select_nothing();
-            self.engine.to_bottom();
-            self.glide.jump(0.0);
+            self.tab.engine.select_nothing();
+            self.tab.engine.to_bottom();
+            self.tab.glide.jump(0.0);
             self.refresh(ctl);
         }
         self.type_bytes(&bytes, ctl);
@@ -821,32 +1090,74 @@ impl TerminalApp {
         const PAGE_UP: u32 = 0xFF55;
         const PAGE_DOWN: u32 = 0xFF56;
         const MENU: u32 = 0xFF67;
+        const TAB: u32 = 0xFF09;
+        const BACK_TAB: u32 = 0xFE20;
+        const ENTER: u32 = 0xFF0D;
+        const UP: u32 = 0xFF52;
+        const DOWN: u32 = 0xFF54;
         let m = key.modifiers;
         let first = key.stroke == Stroke::Press;
         let letter = key.character.map(|c| c.to_ascii_lowercase());
-        if self.widgets_have_keys() {
-            let closes = self.menu.is_some() || self.question.is_some();
-            let shortcut = m.ctrl && m.shift && matches!(letter, Some('c' | 'n'));
-            if closes || !(shortcut || m.shift && matches!(key.sym, PAGE_UP | PAGE_DOWN)) {
-                if let Some(input) = &key.input
-                    && (first || !matches!(input, Input::Key(Key::Enter | Key::Escape)))
-                {
-                    View::input(&mut self.ui, input.clone(), self.now);
-                    self.react(ctl);
-                }
-                return true;
-            }
-        }
+        let covered = self.menu.is_some() || self.question.is_some();
+        let search = self.typing_search && !covered;
+        // On one of the box's buttons Enter is that button's.
+        let on_field = self.ui.focused().is_none_or(|f| Some(f) == self.field);
+        let several = self.count() > 1;
+        let digit = letter.and_then(|c| c.to_digit(10)).filter(|d| *d > 0);
         let what = match letter {
-            Some('c') if m.ctrl && m.shift && !m.alt => Some(Do::Copy),
-            Some('v') if m.ctrl && m.shift && !m.alt => Some(Do::Paste),
-            Some('n') if m.ctrl && m.shift && !m.alt => Some(Do::NewWindow),
-            Some('k') if m.ctrl && m.shift && !m.alt => Some(Do::Clear),
+            Some(c) if m.ctrl && m.shift && !m.alt => match c {
+                'c' => Some(Do::Copy),
+                'v' => Some(Do::Paste),
+                'n' => Some(Do::NewWindow),
+                'k' => Some(Do::Clear),
+                't' => Some(Do::NewTab),
+                'w' => Some(Do::CloseTab(self.tab.id)),
+                'f' => Some(Do::Search),
+                _ => None,
+            },
+            // With one tab they are the program's.
+            _ if several && m.alt && !m.ctrl && !m.shift && digit.is_some() => {
+                let at = digit.unwrap_or(1) as usize - 1;
+                let id = self.tabs().nth(at).map_or(self.tab.id, |t| t.id);
+                Some(Do::Tab(id))
+            }
+            _ if several && m.ctrl && !m.alt && matches!(key.sym, TAB | BACK_TAB) => {
+                let back = m.shift || key.sym == BACK_TAB;
+                let by = if back { self.count() - 1 } else { 1 };
+                let at = (self.shown + by) % self.count();
+                self.tabs().nth(at).map(|t| Do::Tab(t.id))
+            }
+            _ if search => match key.sym {
+                ENTER if m.ctrl => {
+                    if first {
+                        self.open_found(ctl);
+                    }
+                    return true;
+                }
+                ENTER if on_field => Some(Do::Found { up: !m.shift }),
+                UP => Some(Do::Found { up: true }),
+                DOWN => Some(Do::Found { up: false }),
+                _ => None,
+            },
             _ => None,
         };
-        if let Some(what) = what {
-            if first {
+        if let Some(what) = what.filter(|_| !covered) {
+            if first || matches!(what, Do::Found { .. } | Do::Tab(_)) {
                 self.act(what, ctl);
+            }
+            return true;
+        }
+        let page = m.shift && matches!(key.sym, PAGE_UP | PAGE_DOWN);
+        if self.widgets_have_keys() && (covered || !page) {
+            if let Some(input) = &key.input
+                && (first || !matches!(input, Input::Key(Key::Enter | Key::Escape)))
+            {
+                if search && !on_field && matches!(input, Input::Text(_)) {
+                    // Typing always goes on with what is searched for.
+                    self.ui.focus_quietly(self.field);
+                }
+                View::input(&mut self.ui, input.clone(), self.now);
+                self.react(ctl);
             }
             return true;
         }
@@ -861,9 +1172,9 @@ impl TerminalApp {
             self.refresh(ctl);
             return true;
         }
-        let screen = self.engine.mode().contains(TermMode::ALT_SCREEN);
+        let screen = self.tab.engine.mode().contains(TermMode::ALT_SCREEN);
         if m.shift && !m.alt && !screen && matches!(key.sym, PAGE_UP | PAGE_DOWN) {
-            let page = self.engine.size().lines as i32;
+            let page = self.tab.engine.size().lines as i32;
             self.go_back(if key.sym == PAGE_UP { page } else { -page }, ctl);
             return true;
         }
@@ -883,9 +1194,9 @@ impl TerminalApp {
     fn caret(&self) -> Option<Rect> {
         let area = self.ui.tree().get(self.grid?)?.rect();
         let cell = self.picture.borrow().cell();
-        let point = self.engine.term().grid().cursor.point;
-        let line = point.line.0 + self.engine.back() as i32;
-        if line >= self.engine.size().lines as i32 {
+        let point = self.tab.engine.term().grid().cursor.point;
+        let line = point.line.0 + self.tab.engine.back() as i32;
+        if line >= self.tab.engine.size().lines as i32 {
             return None;
         }
         let at = |v: i32| (v as f32 / self.scale) as i32;
@@ -901,34 +1212,34 @@ impl TerminalApp {
 
     /// How much further down the text the view is drawn than it is, in device pixels.
     fn away(&self) -> i32 {
-        -self.glide.left(self.now).round() as i32
+        -self.tab.glide.left(self.now).round() as i32
     }
 
     /// Whether what is drawn is still on its way (tests).
     pub fn gliding(&self) -> bool {
-        self.glide.running()
+        self.tab.glide.running()
     }
 
     /// Goes `up` lines back in the history (down when negative): the engine at once, what
     /// is drawn glides there. Turning, it goes on from the line drawn.
     fn go_back(&mut self, up: i32, ctl: &mut Ctl) {
         let h = self.picture.borrow().cell().height as f32;
-        let left = self.glide.left(self.now);
+        let left = self.tab.glide.left(self.now);
         let turned = if left * -(up as f32) < 0.0 {
             (left / h).round() as i32
         } else {
             0
         };
-        let was = self.engine.back() as i32;
-        self.engine.scroll(up + turned);
-        let went = was - self.engine.back() as i32;
+        let was = self.tab.engine.back() as i32;
+        self.tab.engine.scroll(up + turned);
+        let went = was - self.tab.engine.back() as i32;
         // While the pointer selects, the text under it is the one it is at.
         if sash_ui::scroll::fine() || matches!(self.hold, Hold::Selecting) {
-            self.glide.jump(0.0);
+            self.tab.glide.jump(0.0);
         } else {
-            let view = self.engine.size().lines as f32 * h;
-            let to = self.glide.target() + went as f32 * h;
-            self.glide.to(to, view, self.now);
+            let view = self.tab.engine.size().lines as f32 * h;
+            let to = self.tab.glide.target() + went as f32 * h;
+            self.tab.glide.to(to, view, self.now);
         }
         self.refresh(ctl);
     }
@@ -936,7 +1247,7 @@ impl TerminalApp {
     /// A press while it glides: it stops, on the whole line that leaves the line seen at
     /// `y` under the pointer.
     fn land(&mut self, y: f64, ctl: &mut Ctl) {
-        if !self.glide.running() {
+        if !self.tab.glide.running() {
             return;
         }
         let area = self.grid.and_then(|g| self.ui.tree().get(g));
@@ -946,8 +1257,10 @@ impl TerminalApp {
         let part = away.rem_euclid(h);
         let at = ((y - f64::from(top)) * f64::from(self.scale)) as i32;
         let next = (at + part).rem_euclid(h) < part;
-        self.engine.scroll(-(away.div_euclid(h) + i32::from(next)));
-        self.glide.jump(0.0);
+        self.tab
+            .engine
+            .scroll(-(away.div_euclid(h) + i32::from(next)));
+        self.tab.glide.jump(0.0);
         self.refresh(ctl);
     }
 
@@ -958,7 +1271,7 @@ impl TerminalApp {
         let area = self.grid.and_then(|g| self.ui.tree().get(g));
         let area = area.map(|n| n.rect()).unwrap_or_default();
         let cell = self.picture.borrow().cell();
-        let size = self.engine.size();
+        let size = self.tab.engine.size();
         let px = ((x - f64::from(area.x)) * f64::from(self.scale)).max(0.0);
         let py = ((y - f64::from(area.y)) * f64::from(self.scale)).max(0.0);
         let (w, h) = (f64::from(cell.width), f64::from(cell.height));
@@ -978,17 +1291,18 @@ impl TerminalApp {
             && self.menu.is_none()
             && y >= f64::from(self.text_top() - PADDING)
             && !inside(self.pill_rect(), x, y)
+            && !inside(self.search_rect(), x, y)
     }
 
     /// Tells the program, if it wants to know; Shift keeps the mouse for the window.
     fn report(&mut self, act: Act, x: f64, y: f64, ctl: &mut Ctl) -> bool {
         let (column, line, _) = self.cell_at(x, y);
-        let mode = self.engine.mode();
+        let mode = self.tab.engine.mode();
         let Some(bytes) = mouse::report(act, self.mods, column, line, mode) else {
             return false;
         };
         self.told_cell = Some((column, line));
-        if let Some(shell) = &self.shell {
+        if let Some(shell) = &self.tab.shell {
             shell.send(&bytes);
         }
         self.look_soon(ctl);
@@ -996,9 +1310,9 @@ impl TerminalApp {
     }
 
     fn wants_mouse(&self) -> bool {
-        self.engine.mode().intersects(TermMode::MOUSE_MODE)
+        self.tab.engine.mode().intersects(TermMode::MOUSE_MODE)
             && !self.mods.shift
-            && self.shell.is_some()
+            && self.tab.shell.is_some()
     }
 
     fn pointer(&mut self, p: Pointer, ctl: &mut Ctl) {
@@ -1017,8 +1331,11 @@ impl TerminalApp {
                         }
                         return;
                     }
+                    Hold::Link(_) => return,
                     Hold::None => {}
                 }
+                self.hover(ctl);
+                self.hover_tabs(Some((x, y)));
                 if self.over_text(x, y) && self.wants_mouse() {
                     let (column, line, _) = self.cell_at(x, y);
                     if self.told_cell != Some((column, line)) {
@@ -1026,17 +1343,26 @@ impl TerminalApp {
                     }
                 }
             }
-            Pointer::Leave => self.pointer = None,
+            Pointer::Leave => {
+                self.pointer = None;
+                self.hover(ctl);
+                self.hover_tabs(None);
+            }
             Pointer::Press { x, y } if self.menu.is_some() => {
                 // Beside the menu: it closes, and the press does nothing else.
                 if !inside(self.menu_rect(), x, y)
                     && self.ui.hit(x, y).and_then(|n| self.target(n)) != Some(Do::Menu)
                 {
-                    return self.dismiss();
+                    return self.dismiss(ctl);
                 }
             }
             Pointer::Press { x, y } if self.over_text(x, y) => {
-                if self.wants_mouse() && self.report(Act::Press(Button::Left), x, y, ctl) {
+                if std::mem::take(&mut self.typing_search) {
+                    self.rebuild();
+                }
+                if let Some(link) = self.link.as_ref().filter(|_| self.mods.ctrl) {
+                    self.hold = Hold::Link(link.span);
+                } else if self.wants_mouse() && self.report(Act::Press(Button::Left), x, y, ctl) {
                     self.hold = Hold::Reported(Button::Left);
                 } else {
                     self.press(x, y, ctl);
@@ -1049,6 +1375,15 @@ impl TerminalApp {
                     return;
                 }
                 Hold::Selecting => return,
+                Hold::Link(span) => {
+                    self.pointer = Some((x, y));
+                    self.hover(ctl);
+                    let link = self.link.as_ref().filter(|l| l.span == span);
+                    if let Some(target) = link.and_then(|l| l.target.clone()) {
+                        self.open(target, ctl);
+                    }
+                    return;
+                }
                 Hold::None => {}
             },
             Pointer::Menu { x, y } if self.over_text(x, y) => {
@@ -1060,7 +1395,7 @@ impl TerminalApp {
                 }
                 return;
             }
-            Pointer::Menu { .. } if self.menu.is_some() => return self.dismiss(),
+            Pointer::Menu { .. } if self.menu.is_some() => return self.dismiss(ctl),
             Pointer::Middle { x, y } if self.over_text(x, y) => {
                 if self.wants_mouse() && self.report(Act::Press(Button::Middle), x, y, ctl) {
                     self.hold = Hold::Reported(Button::Middle);
@@ -1070,8 +1405,15 @@ impl TerminalApp {
             Pointer::Scroll { dy } => {
                 let (x, y) = self.pointer.unwrap_or_default();
                 if self.over_text(x, y) {
-                    return self.turn(dy, x, y, ctl);
+                    self.turn(dy, x, y, ctl);
+                    return self.hover(ctl);
                 }
+                if y < f64::from(window_bar::HEIGHT) && self.menu.is_none() {
+                    return self.turn_tabs(dy);
+                }
+            }
+            Pointer::Press { x, y } if inside(self.search_rect(), x, y) => {
+                self.typing_search = true;
             }
             _ => {}
         }
@@ -1083,10 +1425,10 @@ impl TerminalApp {
     /// line; with Shift it goes on from what is selected.
     fn press(&mut self, x: f64, y: f64, ctl: &mut Ctl) {
         let (column, line, side) = self.cell_at(x, y);
-        let at = self.engine.place(column, line);
+        let at = self.tab.engine.place(column, line);
         self.hold = Hold::Selecting;
-        if self.mods.shift && self.engine.has_selection() {
-            self.engine.select_to((at, side));
+        if self.mods.shift && self.tab.engine.has_selection() {
+            self.tab.engine.select_to((at, side));
             return self.refresh(ctl);
         }
         let count = match self.last_press {
@@ -1096,12 +1438,12 @@ impl TerminalApp {
         self.last_press = Some((self.now, at, count));
         match count {
             2 => {
-                let (from, to) = self.engine.word(at);
+                let (from, to) = self.tab.engine.word(at);
                 let ends = ((from, Side::Left), (to, Side::Right));
-                self.engine.select(ends.0, ends.1, false);
+                self.tab.engine.select(ends.0, ends.1, false);
             }
-            3 => self.engine.select((at, side), (at, side), true),
-            _ => self.engine.select((at, side), (at, side), false),
+            3 => self.tab.engine.select((at, side), (at, side), true),
+            _ => self.tab.engine.select((at, side), (at, side), false),
         }
         self.refresh(ctl);
     }
@@ -1111,12 +1453,12 @@ impl TerminalApp {
             return;
         };
         let (column, line, side) = self.cell_at(x, y);
-        let at = self.engine.place(column, line);
+        let at = self.tab.engine.place(column, line);
         // The hand trembles in a double click: still the word.
         if self.last_press.is_some_and(|(_, p, n)| n > 1 && p == at) {
             return;
         }
-        self.engine.select_to((at, side));
+        self.tab.engine.select_to((at, side));
         let (top, bottom) = (self.text_top(), self.size.1 - PADDING);
         let past = y < f64::from(top) || y > f64::from(bottom);
         if past && !std::mem::replace(&mut self.pulling, true) {
@@ -1132,9 +1474,9 @@ impl TerminalApp {
             return;
         };
         if y < f64::from(self.text_top()) {
-            self.engine.scroll(1);
+            self.tab.engine.scroll(1);
         } else if y > f64::from(self.size.1 - PADDING) {
-            self.engine.scroll(-1);
+            self.tab.engine.scroll(-1);
         } else {
             return;
         }
@@ -1154,7 +1496,7 @@ impl TerminalApp {
         if lines == 0 {
             return;
         }
-        let mode = self.engine.mode();
+        let mode = self.tab.engine.mode();
         let screen = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
         if self.wants_mouse() {
             let act = if lines < 0 {
@@ -1185,11 +1527,11 @@ impl TerminalApp {
             return;
         }
         self.taken.clear();
-        if self.engine.mode().contains(TermMode::FOCUS_IN_OUT)
-            && let Some(shell) = &self.shell
-        {
-            shell.send(if on { b"\x1b[I" } else { b"\x1b[O" });
+        self.tab.tell_focus(on);
+        if !on {
+            self.mods = Modifiers::default();
         }
+        self.hover(ctl);
         self.refresh(ctl);
     }
 
@@ -1204,10 +1546,11 @@ impl TerminalApp {
         }
         ctl.set_bar_items(surface, self.bar_items.clone());
         ctl.set_bar_tone(surface, Some(self.bar_tone()));
-        ctl.set_bar_content(surface, !self.has_row());
         // What is typed into the shell now is not for the screen reader.
-        ctl.set_secure_input(self.front.hidden && self.focused);
-        let title = self.front.program.as_ref().or(self.front.folder.as_ref());
+        ctl.set_secure_input(self.tab.front.hidden && self.focused);
+        let front = &self.tab.front;
+        let title = front.host.as_ref().or(front.program.as_ref());
+        let title = title.or(front.folder.as_ref());
         if self.title.as_ref() != title {
             self.title = title.cloned();
             let words = self.title.as_ref().map_or("Terminal", String::as_str);
@@ -1240,11 +1583,11 @@ impl TerminalApp {
     }
 
     pub fn engine(&mut self) -> &mut Engine {
-        &mut self.engine
+        &mut self.tab.engine
     }
 
     pub fn shell(&self) -> Option<&Shell> {
-        self.shell.as_ref()
+        self.tab.shell.as_ref()
     }
 
     /// The node that does `what`.
@@ -1254,6 +1597,53 @@ impl TerminalApp {
 
     pub fn picture_bytes(&self) -> usize {
         self.picture.borrow().bytes()
+    }
+
+    /// Every tab as the bar has it: its number, its name, and whether it shows.
+    pub fn tab_names(&self) -> Vec<(u32, String, bool)> {
+        let of = |t: &Tab| (t.id, t.name().1, t.id == self.tab.id);
+        self.tabs().map(of).collect()
+    }
+
+    /// Another tab's shell is not started (goldens).
+    pub fn add_tab_for_tests(&mut self, front: Front) {
+        let mut tab = Tab::new(
+            self.next_id,
+            self.spec.folder.clone(),
+            self.tab.engine.size(),
+        );
+        self.next_id += 1;
+        tab.front = front;
+        self.rest.push(tab);
+        self.relayout();
+    }
+
+    /// What opens what, instead of this computer's.
+    pub fn set_places_for_tests(&mut self, places: MakePlaces) {
+        self.places = places;
+    }
+
+    /// A cell's size, logical (tests).
+    pub fn cell_size(&self) -> (f64, f64) {
+        let cell = self.picture.borrow().cell();
+        let of = |v: i32| f64::from(v) / f64::from(self.scale);
+        (of(cell.width), of(cell.height))
+    }
+
+    /// What the search says of what it found.
+    pub fn search_count(&self) -> Option<String> {
+        self.tab.search.as_ref().map(search::Search::count)
+    }
+
+    /// What the box beside the link says.
+    pub fn link_words(&self) -> Option<String> {
+        let words = build::tip(self.link.as_ref()?.target.as_ref()?);
+        Some(words.for_assistive_technology())
+    }
+
+    pub fn set_has_files_for_tests(&mut self) {
+        self.has_files = true;
+        self.rebuild();
     }
 
     /// As a paste would arrive.
@@ -1295,9 +1685,9 @@ impl App for TerminalApp {
                     self.set_text();
                 }
                 self.set_size((size.0 as i32, size.1 as i32));
-                if self.shell.is_none() && !self.ended {
+                if self.tab.shell.is_none() && !self.tab.ended {
                     self.start_shell(ctl);
-                    if self.failed {
+                    if self.tab.failed {
                         self.rebuild();
                     }
                 }
@@ -1317,12 +1707,15 @@ impl App for TerminalApp {
                 self.now = now;
                 match input {
                     Input::Pointer(p) => self.pointer(p, ctl),
-                    Input::Modifiers(m) => self.mods = m,
+                    Input::Modifiers(m) => {
+                        self.mods = m;
+                        self.hover(ctl);
+                    }
                     // The emoji picker's.
                     Input::Text(text) if !self.widgets_have_keys() => {
                         let text = paste::clean(&text).replace('\n', "");
-                        self.engine.to_bottom();
-                        self.glide.jump(0.0);
+                        self.tab.engine.to_bottom();
+                        self.tab.glide.jump(0.0);
                         self.type_bytes(text.as_bytes(), ctl);
                     }
                     input => {
@@ -1343,6 +1736,13 @@ impl App for TerminalApp {
                 }
             }
             Event::Woken { tag: tag::SHELL } => self.read_soon(ctl),
+            Event::Woken { tag: tag::LINK } => self.link_known(ctl),
+            Event::Token {
+                tag: tag::OPEN,
+                token,
+            } => self.opened(token, ctl),
+            Event::DragOver { x, y, .. } => self.drag_over(x, y, ctl),
+            Event::Dropped { data, .. } => self.dropped(data, ctl),
             Event::Timer { tag, now } => {
                 self.now = now;
                 match tag {
@@ -1350,17 +1750,15 @@ impl App for TerminalApp {
                         self.to_read = false;
                         self.read(ctl);
                     }
-                    tag::HELD => {
-                        let over = |t: Instant| t <= Instant::now();
-                        if self.engine.held_until().is_some_and(over) {
-                            self.engine.let_go();
-                            self.answer(ctl);
-                            self.refresh(ctl);
-                        }
+                    tag::HELD => self.let_go(ctl),
+                    tag::SCAN => {
+                        self.scanning = false;
+                        self.scan_soon(ctl);
+                        self.refresh(ctl);
                     }
                     tag::LOOK => {
                         self.looking = false;
-                        self.look_at_front();
+                        self.look_at_front(false);
                         self.refresh(ctl);
                     }
                     tag::PASSING if self.passing.is_some() && now >= self.passing_until => {
@@ -1383,6 +1781,16 @@ impl App for TerminalApp {
                 Ok(text) if text.len() <= paste::MOST => self.pasted(text, ctl),
                 _ => self.say(Passing::Says("This cannot be pasted"), ctl),
             },
+            Event::Pasted {
+                tag: tag::PASTE_SEARCH,
+                data: Some(data),
+            } if self.typing_search => {
+                let text = String::from_utf8_lossy(&data.bytes);
+                let line = text.lines().next().unwrap_or_default();
+                let line: String = line.chars().take(crate::find::LONGEST).collect();
+                View::input(&mut self.ui, Input::Text(paste::clean(&line)), self.now);
+                self.react(ctl);
+            }
             Event::Setting { key, value } => {
                 self.values.insert(key, value);
             }
@@ -1401,13 +1809,13 @@ impl App for TerminalApp {
     }
 
     fn animating(&self, _surface: SurfaceId) -> bool {
-        self.ui.animating() || self.glide.running()
+        self.ui.animating() || self.tab.glide.running()
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
-        if self.glide.running() {
+        if self.tab.glide.running() {
             self.now = self.now.max(now);
-            self.glide.advance(self.now);
+            self.tab.glide.advance(self.now);
             self.refresh_now();
         }
         for rect in View::frame(&mut self.ui, now).rects() {
@@ -1416,12 +1824,12 @@ impl App for TerminalApp {
     }
 
     fn text_cursor(&self, _surface: SurfaceId) -> Option<TextCursor> {
-        if self.widgets_have_keys() || self.shell.is_none() {
+        if self.widgets_have_keys() || self.tab.shell.is_none() {
             return None;
         }
         Some(TextCursor {
             rect: self.caret()?,
-            secret: self.front.hidden,
+            secret: self.tab.front.hidden,
         })
     }
 }

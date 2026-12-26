@@ -25,7 +25,7 @@
 use std::rc::Rc;
 
 use crate::{
-    Rect, Symbol, Text, TextStyle, Ui,
+    Canvas, Painter, Rect, Symbol, Text, TextStyle, Ui,
     app::WindowLook,
     controls::{Icons, MENU_DIVIDER, MENU_PADDING, MENU_RADIUS},
     icon::{IconSource, loader::SymbolIcon},
@@ -69,6 +69,12 @@ pub const DRAG: i32 = 55;
 const TAB: i32 = 233;
 const TAB_LEAST: i32 = 89;
 const TAB_PADDING: i32 = 24;
+/// A tab's mark: the glyph, the ring, and between them and the name. The ring's radius and
+/// stroke on a grid of 24, and how much of it is in the accent.
+const TAB_GLYPH: i32 = 15;
+const TAB_RING: i32 = 13;
+const TAB_GAP: i32 = 8;
+const RING: (f32, f32, f32) = (9.5, 3.4, 0.62);
 /// The dot of a tab that is not saved, in the padding before its name.
 const DOT: i32 = 7;
 const UNSAVED: &str = "Not saved";
@@ -347,12 +353,68 @@ pub struct Tab<T> {
     pub unsaved: bool,
     /// The pointer is over it: its cross shows, as the active one's always does.
     pub pointed: bool,
+    pub mark: Option<Mark>,
+}
+
+/// What a tab says before its name (the Terminal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// A glyph, and what it means.
+    Glyph(Symbol, &'static str),
+    /// Something runs in it: a part of a ring that stands still.
+    Runs,
+}
+
+impl Mark {
+    fn says(self) -> &'static str {
+        match self {
+            Self::Glyph(_, says) => says,
+            Self::Runs => "Running",
+        }
+    }
+}
+
+/// `Mark::Runs`: a ring with a part of it in the accent, from the top on.
+struct Ring {
+    track: sash_theme::Color,
+    part: sash_theme::Color,
+}
+
+impl Painter for Ring {
+    fn paint(&self, canvas: &mut Canvas, rect: Rect) {
+        let size = rect.w.min(rect.h).max(0) as u32;
+        let s = size as f32 / 24.0;
+        let (middle, radius, half) = (size as f32 / 2.0, RING.0 * s, RING.1 * s / 2.0);
+        let mut both = [
+            vec![0u8; (size * size) as usize],
+            vec![0; (size * size) as usize],
+        ];
+        for (i, _) in vec![(); (size * size) as usize].iter().enumerate() {
+            let (x, y) = (i as u32 % size, i as u32 / size);
+            let (dx, dy) = (x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
+            let cover = (half + 0.5 - (dx.hypot(dy) - radius).abs()).clamp(0.0, 1.0);
+            // Turned so that the top is 0, clockwise.
+            let turn = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            let on = usize::from(turn < RING.2);
+            both[on][i] = (cover * 255.0).round() as u8;
+        }
+        for (alpha, ink) in both.iter().zip([self.track, self.part]) {
+            canvas.mask(alpha, size, rect.x, rect.y, crate::theme::color(ink));
+        }
+    }
 }
 
 impl<T: Clone> Tab<T> {
     fn row(&self) -> Row<T> {
-        let row = Row::new(self.name.clone(), self.action.clone());
-        row.keys(if self.unsaved { UNSAVED } else { "" })
+        let mut row = Row::new(self.name.clone(), self.action.clone());
+        if let Some(Mark::Glyph(symbol, _)) = self.mark {
+            row = row.glyph(symbol);
+        }
+        row.keys(match self.mark {
+            _ if self.unsaved => UNSAVED,
+            Some(Mark::Runs) => Mark::Runs.says(),
+            _ => "",
+        })
     }
 }
 
@@ -729,6 +791,8 @@ impl<T: Clone> Maker<'_, T> {
                 .selected(active);
             if tab.unsaved {
                 node = node.description(UNSAVED);
+            } else if let Some(mark) = tab.mark {
+                node = node.description(mark.says());
             }
             if active {
                 node = node.fill(Paint::Overlay(Overlay::Strong));
@@ -737,6 +801,27 @@ impl<T: Clone> Maker<'_, T> {
             let level = self.ink(active);
             // Centred; a long name is cut at its end.
             self.ui.add(id, Node::spacer());
+            if let Some(mark) = tab.mark {
+                let node = match mark {
+                    Mark::Glyph(symbol, _) => Node::icon(icon(self.icons, symbol))
+                        .icon_size(TAB_GLYPH)
+                        .level(level),
+                    Mark::Runs => {
+                        let tokens = self.ui.theme().tokens;
+                        let ring = Ring {
+                            track: tokens.overlay(Overlay::Strong),
+                            part: tokens.accent,
+                        };
+                        Node::row()
+                            .width(Size::Fixed(TAB_RING))
+                            .height(Size::Fixed(TAB_RING))
+                            .painter(Rc::new(ring))
+                    }
+                };
+                self.ui.add(id, node);
+                let gap = Node::row().width(Size::Fixed(TAB_GAP));
+                self.ui.add(id, gap.height(Size::Fixed(1)));
+            }
             self.words(id, tab.name.clone(), TextStyle::LABEL, level);
             self.ui.add(id, Node::spacer());
             if tab.unsaved {
@@ -1582,6 +1667,7 @@ mod tests {
             close: T::CloseTab,
             unsaved: i.is_multiple_of(2),
             pointed: i == 3,
+            mark: None,
         };
         let search = || glyph(Symbol::Search, "Search", T::Search);
         vec![

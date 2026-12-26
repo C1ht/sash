@@ -146,8 +146,8 @@ fn the_real_window_runs_a_shell_and_then_rests() {
         "tty > tty; stty size > size; for i in 1 2 3 4 5 6 7 8 9; do echo $i; sleep 0.05; done; \
          exec sleep 600",
     );
-    // A tile on this output is the size the window opens with, without its bar.
-    assert!(said.starts_with("826x570 px, 100x32 cells"), "{said}");
+    // A tile on this output is the size the window opens with, its row there too.
+    assert!(said.starts_with("826x570 px, 100x30 cells"), "{said}");
 }
 
 /// By hand, in a release build: the numbers of docs/plan.md ("Terminal, step 1").

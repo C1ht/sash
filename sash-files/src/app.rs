@@ -80,12 +80,11 @@ const ROW: i32 = 34;
 const DETAILS: i32 = 280;
 /// The narrowest the files get beside Details (docs/design.md: a page of 377).
 const NARROW_CONTENT: i32 = 377;
-/// The gap between folders and files, and a wheel's step.
+/// The gap between folders and files.
 const GAP: i32 = 13;
 /// docs/design.md, "FILES" (PROPOSAL values).
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-pub const SCROLL_LINE: i32 = 34;
-pub const THUMBS_KEPT: usize = 256;
+pub const THUMBS_KEPT: usize = 1024;
 const CRUMBS_SHOWN: usize = 4;
 const HISTORY: usize = 100;
 /// What a search takes at most.
@@ -140,7 +139,9 @@ enum Target {
     /// The tab row (F3): a tab, the shown tab's close button, a new tab.
     Tab(usize),
     CloseTab(usize),
+    /// The bar's plus, and the one after the tabs.
     NewTab,
+    NewTabInRow,
     /// The sidebar's toggle (Ctrl+B).
     Sidebar,
     /// The sidebar's other drives (F3): open one (mounting it), eject one.
@@ -261,9 +262,11 @@ pub struct FilesApp {
     pub cursor: Option<usize>,
     anchor: Option<usize>,
     pub top: usize,
-    scrolled: i32,
     /// How the list gets to `top` when it is built next (a key glides).
     go: Go,
+    /// The folder's lines as built last, and the pictures' places in them by path.
+    built: Option<view::Built>,
+    frames: HashMap<PathBuf, NodeId>,
     /// The item `follow` brought into sight last.
     followed: Option<usize>,
     pub remembered: Remembered,
@@ -297,7 +300,6 @@ pub struct FilesApp {
     built_bar: Option<window_bar::Built<Target>>,
     bar_items: Vec<Rect>,
     moved: Vec<window_bar::Row<Target>>,
-    menu_button: Option<NodeId>,
     menu: Option<Menu>,
     /// The Properties windows, the oldest first.
     props: Vec<Props>,
@@ -552,8 +554,9 @@ impl FilesApp {
             cursor: None,
             anchor: None,
             top: 0,
-            scrolled: 0,
             go: Go::Keep,
+            built: None,
+            frames: HashMap::new(),
             followed: None,
             sidebar: Sidebar::hidden_by_hand_from(!remembered.sidebar),
             remembered,
@@ -578,7 +581,6 @@ impl FilesApp {
             built_bar: None,
             bar_items: Vec::new(),
             moved: Vec::new(),
-            menu_button: None,
             menu: None,
             props: Vec::new(),
             last_press: None,
@@ -1155,10 +1157,20 @@ impl FilesApp {
         }
     }
 
+    /// The room over the first line that scrolls away with it (the list has its header).
+    fn room_above(&self) -> i32 {
+        if self.grid() { view::GRID_TOP } else { 0 }
+    }
+
+    /// Line `i`'s height, the first one's with the room above it.
+    fn height_of(&self, lines: &[Line], i: usize) -> i32 {
+        self.line_height(lines[i]) + if i == 0 { self.room_above() } else { 0 }
+    }
+
     /// The height the lines are drawn in, and how much of it is clear of the pill.
     fn drawn_height(&self) -> i32 {
         let top = if self.grid() {
-            view::GRID_TOP
+            0
         } else {
             view::LIST_TOP + view::LIST_HEADER
         };
@@ -1174,8 +1186,8 @@ impl FilesApp {
         let avail = self.available();
         let mut used = 0;
         let mut n = 0;
-        for line in lines.iter().skip(top) {
-            let h = self.line_height(*line);
+        for i in top..lines.len() {
+            let h = self.height_of(lines, i);
             if n > 0 && used + h > avail {
                 break;
             }
@@ -1206,7 +1218,7 @@ impl FilesApp {
         let mut last_top = lines.len();
         let mut used = 0;
         while last_top > 0 {
-            let h = self.line_height(lines[last_top - 1]);
+            let h = self.height_of(lines, last_top - 1);
             if used + h > self.available() && used > 0 {
                 break;
             }
@@ -1233,18 +1245,10 @@ impl FilesApp {
         }
     }
 
+    /// The folder scrolls as far as a page in any other app does, not by its rows: a
+    /// row of icons is two and a half notches high.
     pub fn scroll(&mut self, dy: i32) {
-        if self.ui.follow_rows(view::ITEMS, dy, SCROLL_LINE) {
-            self.settle_rows();
-            return;
-        }
-        self.scrolled += dy;
-        let steps = self.scrolled / SCROLL_LINE;
-        if steps == 0 {
-            return;
-        }
-        self.scrolled -= steps * SCROLL_LINE;
-        self.ui.roll_rows(view::ITEMS, steps as isize);
+        self.ui.scroll_rows(view::ITEMS, dy);
         self.settle_rows();
     }
 
@@ -1255,7 +1259,9 @@ impl FilesApp {
             self.top = top;
         }
         if self.ui.rows_stale(view::ITEMS) {
-            self.rebuild();
+            if !self.follow_lines() {
+                self.rebuild();
+            }
             self.ui.point_again();
         }
     }
@@ -1781,9 +1787,10 @@ impl FilesApp {
             .and_then(|f| self.ui.field_edit(f));
         self.keep_path_field();
         self.targets.clear();
+        self.built = None;
+        self.frames.clear();
         self.search_field = None;
         self.path_field = None;
-        self.menu_button = None;
         self.rename_field = None;
         self.content_node = None;
         self.pill_node = None;
@@ -2022,9 +2029,9 @@ impl FilesApp {
                 }
             }
             Target::Eject(i) => self.eject_drive(i),
-            Target::NewTab => {
+            Target::NewTab | Target::NewTabInRow => {
                 self.new_tab(None);
-                self.focus_after = Some(Target::NewTab);
+                self.focus_after = Some(target);
                 self.rebuild();
             }
         }
@@ -2606,10 +2613,13 @@ impl FilesApp {
             self.listed(reply);
         }
         if !thumbs.is_empty() {
+            let came: Vec<ThumbKey> = thumbs.iter().map(|t| t.key.clone()).collect();
             for t in thumbs {
                 self.thumbnail(t);
             }
-            self.rebuild();
+            if !self.show_pictures(&came) {
+                self.rebuild();
+            }
             self.refresh_props(false);
         }
     }

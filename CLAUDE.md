@@ -741,6 +741,7 @@ change this file without the owner's approval.
   dialog is never that window. View and sorting are remembered per folder as keyed hashes.
   "Open with" opens once; Properties changes the default app, and permissions of your own
   files only.
+- "New tab" (the plus) is always in the bar, not in the file dialog (owner, 2026-12-26).
 - Archives: Compress makes .zip, .7z and .tar.xz, with a password (AES-256) for .zip and
   .7z; Extract opens those and .tar.gz, .tgz and .gz (owner, 2026-12-26; opened only). Crates
   zip, sevenz-rust2, tar, lzma-rust2 and flate2 (approved), no bzip2.
@@ -765,13 +766,26 @@ change this file without the owner's approval.
 - What is printed is untrusted. Nothing printed, typed, pasted, titled or pathed is logged or
   recorded; a program never reads the clipboard; the shell inherits no Sash descriptor.
   Password and administrator come from the kernel, never from what is printed.
-- In a tile the slim row shows only for an administrator, another computer, a password or
-  several tabs. "It finished" says the time and whether it worked, never what was printed.
+- Its icon is the owner's terminal.svg (2026-12-26).
+- In a tile its row is always there, with one tab too: the title, the plus and the three dots
+  at the floating bar's places (owner, 2026-12-26, superseding design 91's slim row only for
+  some states). Nothing that comes or goes in it moves the text.
+- Tabs (at most 34, PROPOSAL): the plus is always there. A new tab starts in the shown shell's
+  folder; closing asks only while a program runs and names it by the kernel's name, never its
+  arguments. Tabs behind are read in turns, 1 ms together, and never drawn.
+- Search is Sash's own (the engine's can run without end). Searches are never logged and go
+  with the tab.
+- Links and paths react only with Ctrl held and open only on a click or Ctrl+Enter in the
+  search: http and https in the browser, existing local paths by type; never programs,
+  installers, .desktop files, pipes, devices or other kinds of link. While `ssh` is in front
+  only web links open. `sash_text_editor_v1` version 2 has `open_at` (path, line, column),
+  checked like `open`; the Terminal may send only that and `sash_files_v1`'s `open`.
+- "It finished" says the time and whether it worked, never what was printed.
 - Its settings stay with the app, outside the closed list. The drop-down terminal is Super
   and the key above Tab.
 - Tests run a fixed shell in a scratch folder, never the owner's.
 - Steps, a stop and the owner's try after each: 1 one window (built), 2 tabs, search and
-  links, 3 the shell script and finished notices, 4 splits and settings, 5 tabs dragged out
+  links (built), 3 the shell script and finished notices, 4 splits and settings, 5 tabs dragged out
   and the drop-down, 6 the screen reader. Details: docs/plan.md ("Terminal").
 
 ## Smooth scrolling (owner, 2026-12-26)
@@ -784,7 +798,11 @@ change this file without the owner's approval.
   press hits what is seen and stops the glide there. 0 frames at rest.
 - `pointer.smooth_scrolling` (on by default), under Scroll speed; nothing glides with
   Animations off. sash-wm sends every client the same wheel events as before.
-- Lists show a cut row at their lower edge. The Terminal rests on whole lines.
+- Lists show a cut row at their lower edge. The Terminal rests on whole lines. Files and its
+  dialog scroll by pixels like a page, 55 a notch (PROPOSAL), and may rest with a row cut at
+  both edges; in Files, rows and thumbnails are put in place without rebuilding the window, and
+  thumbnails are made ahead on three threads, visible ones first. Details: docs/plan.md
+  ("Files scrolls like the others").
 - Known limit: a window over the whole 5120 x 1440 does not make every frame at 240 Hz in
   Files, Gallery, the Text Editor and the Terminal. Details: docs/plan.md ("Smooth
   scrolling").
@@ -3592,7 +3610,8 @@ change this file without the owner's approval.
     100; owner, 2026-12-19): sash-wm scales every client's scrolling (wheel and
     touchpad), Sash's apps, other apps and X11 apps alike; mod+scroll reads it unscaled. In
     Sash's apps a wheel notch is 55 px at 100% (PROPOSAL), and lists that move by rows move
-    one row a notch, fractions kept (owner, 2026-12-23)
+    one row a notch, fractions kept (owner, 2026-12-23;
+    not Files and its dialog: 55 px, 2026-12-26)
   - mouse acceleration, `pointer.acceleration` (on, off; default on; owner, 2026-12-22):
     off is libinput's flat profile, for mice only (a touchpad keeps its own curve)
   - the screen reader, `accessibility.screen_reader` (on, off; default off; owner,
@@ -3670,6 +3689,8 @@ change this file without the owner's approval.
   - No hidden controls.
   - Confirmations only for destructive actions.
   - Undo instead of dialogs.
+- A page built again between a press and its release keeps the click when the same control is
+  still in the same place (sash-ui; 2026-12-26).
 - DM Sans has no tabular figures: a value that changes by itself with something beside it
   uses `Node::steady` (the width of its text with every digit a 0; PROPOSAL).
 - Design values (owner, after the design phase): docs/design.md is the

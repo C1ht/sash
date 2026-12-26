@@ -1026,6 +1026,31 @@ fn the_icon_widget_loads_theme_icons_by_name() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// Whether a name is there is looked for once (Files asks for every item it shows), and
+/// again when the icons may have changed.
+#[test]
+fn whether_a_name_is_there_is_kept() {
+    let root = scratch();
+    theme(&root, "T", "", &[("24", 24, "Fixed", "")]);
+    theme(&root, "U", "", &[("24", 24, "Fixed", "")]);
+    let file = root.join("T/24/app.png");
+    write(&file, png_bytes(24, 24, [0, 200, 0, 255]));
+    let mut l = loader(&root, &root.join("none"), "T");
+    assert!(l.has_named(&name("app"), 24, 1.0));
+    assert!(!l.has_named(&name("other"), 24, 1.0));
+    fs::remove_file(&file).unwrap();
+    assert!(l.has_named(&name("app"), 24, 1.0), "kept");
+    l.refresh();
+    assert!(!l.has_named(&name("app"), 24, 1.0), "looked for again");
+    write(
+        &root.join("U/24/app.png"),
+        png_bytes(24, 24, [0, 200, 0, 255]),
+    );
+    l.set_theme("U");
+    assert!(l.has_named(&name("app"), 24, 1.0), "another theme");
+    let _ = fs::remove_dir_all(root);
+}
+
 // ---- the system's Adwaita ----
 
 #[test]

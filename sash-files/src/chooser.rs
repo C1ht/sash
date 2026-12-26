@@ -317,7 +317,6 @@ pub struct ChooserApp {
     modifiers: Modifiers,
     /// The first line shown.
     pub top: usize,
-    scrolled: i32,
     /// How the list gets to `top` when it is built next (a key glides).
     go: Go,
     pub grid: bool,
@@ -477,7 +476,6 @@ impl ChooserApp {
             anchor: None,
             modifiers: Modifiers::default(),
             top: 0,
-            scrolled: 0,
             go: Go::Keep,
             grid: false,
             search_open: false,
@@ -742,7 +740,6 @@ impl ChooserApp {
         self.cursor = None;
         self.anchor = None;
         self.top = 0;
-        self.scrolled = 0;
         self.go = Go::Jump;
         self.last_press = None;
     }
@@ -791,7 +788,6 @@ impl ChooserApp {
         self.cursor = None;
         self.anchor = None;
         self.top = 0;
-        self.scrolled = 0;
         self.go = Go::Jump;
         self.load();
     }
@@ -1585,21 +1581,37 @@ impl ChooserApp {
         }
     }
 
-    fn available(&self) -> i32 {
+    /// The room over the first line that scrolls away with it: the lines go under the bar
+    /// (a new folder's row stays above them, with its own).
+    fn room_above(&self) -> i32 {
+        if self.new_folder.is_some() { 0 } else { GAP }
+    }
+
+    /// Line `i`'s height, the first one's with the room above it.
+    fn height_of(&self, lines: &[Line], i: usize) -> i32 {
+        self.line_height(lines[i]) + if i == 0 { self.room_above() } else { 0 }
+    }
+
+    /// The height the lines are drawn in, and how much of it the last one keeps to.
+    fn drawn_height(&self) -> i32 {
         let row = if self.new_folder.is_some() {
-            ROW + GAP
+            GAP + ROW + GAP
         } else {
             0
         };
-        self.content_size().1 - 2 * GAP - row
+        self.content_size().1 - row
+    }
+
+    fn available(&self) -> i32 {
+        self.drawn_height() - GAP
     }
 
     fn fitting(&self, lines: &[Line], top: usize) -> usize {
         let avail = self.available();
         let mut used = 0;
         let mut n = 0;
-        for line in lines.iter().skip(top) {
-            let h = self.line_height(*line);
+        for i in top..lines.len() {
+            let h = self.height_of(lines, i);
             if n > 0 && used + h > avail {
                 break;
             }
@@ -1626,7 +1638,7 @@ impl ChooserApp {
         let mut last_top = lines.len();
         let mut used = 0;
         while last_top > 0 {
-            let h = self.line_height(lines[last_top - 1]);
+            let h = self.height_of(lines, last_top - 1);
             if used + h > self.available() && used > 0 {
                 break;
             }
@@ -1656,18 +1668,9 @@ impl ChooserApp {
         }
     }
 
+    /// As far as a page in any other app goes, not by the rows (as Files).
     pub fn scroll(&mut self, dy: i32) {
-        if self.ui.follow_rows(ITEMS, dy, ROW) {
-            self.settle_rows();
-            return;
-        }
-        self.scrolled += dy;
-        let steps = self.scrolled / ROW;
-        if steps == 0 {
-            return;
-        }
-        self.scrolled -= steps * ROW;
-        self.ui.roll_rows(ITEMS, steps as isize);
+        self.ui.scroll_rows(ITEMS, dy);
         self.settle_rows();
     }
 
@@ -2181,10 +2184,9 @@ impl ChooserApp {
                 .height(Size::Flex(1))
                 .fill(Paint::Surface(Surface::Page))
                 .radius(0.0)
-                .padding(if grid {
-                    insets(GAP, 13, GAP, 13)
-                } else {
-                    insets(GAP, 8, GAP, 8)
+                .padding({
+                    let side = if grid { 13 } else { 8 };
+                    insets(GAP - self.room_above(), side, 0, side)
                 }),
         );
         if let Some(name) = self.new_folder.clone() {
@@ -2228,9 +2230,11 @@ impl ChooserApp {
         );
         let lines = self.lines();
         // Every line that shows at all, the first and the last one cut by the edges.
-        let heights: Vec<i32> = lines.iter().map(|l| self.line_height(*l)).collect();
+        let heights: Vec<i32> = (0..lines.len())
+            .map(|i| self.height_of(&lines, i))
+            .collect();
         let last = self.last_top(&lines);
-        let view = self.available();
+        let view = self.drawn_height();
         let (shown, before) = self.ui.place_rows(
             ITEMS,
             heights.into_iter(),
@@ -2239,9 +2243,8 @@ impl ChooserApp {
             self.top,
             std::mem::take(&mut self.go),
         );
-        if before > 0 {
-            self.ui.add(items, super::app::space(before));
-        }
+        self.ui
+            .add(items, super::app::space(before.max(self.room_above())));
         for &line in &lines[shown] {
             match line {
                 Line::Heading { folders, count } => self.heading(items, folders, count),

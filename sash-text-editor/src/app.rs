@@ -837,6 +837,25 @@ impl EditorApp {
         }
     }
 
+    /// Opens `path` with the caret at a line and a column (characters), both from 1; 0:
+    /// not said. Past the end is the end.
+    fn open_at(&mut self, ctl: &mut Ctl, path: PathBuf, (line, column): (u32, u32)) {
+        self.open_path(ctl, path.clone());
+        let Some((i, _)) = self.find_tab(&path).filter(|_| line > 0) else {
+            return;
+        };
+        {
+            let doc = &mut self.windows[i].ed.borrow_mut().doc;
+            let end = doc.buf.clamp(Pos::new(line as usize - 1, usize::MAX));
+            let before = column.saturating_sub(1) as usize;
+            let text = doc.buf.line(end.line);
+            let col = text.char_indices().nth(before).map_or(text.len(), |c| c.0);
+            doc.set_caret(Pos::new(end.line, col), false);
+        }
+        self.after_change(i, false);
+        self.flush(ctl, i);
+    }
+
     /// Puts a file in the shown tab of window `i` (it was an empty text).
     fn load_into(&mut self, i: usize, (path, text, stamp): (PathBuf, String, Stamp)) {
         let name = name_of(Some(&path));
@@ -1133,6 +1152,7 @@ impl EditorApp {
             close: Target::CloseTab(id),
             unsaved,
             pointed: w.hover_tab == Some(id),
+            mark: None,
         };
         let tabs = tabs.into_iter().map(tab).collect();
         let find = Button::glyph(Symbol::Search, "Find", Target::Find);
@@ -3051,6 +3071,9 @@ impl App for EditorApp {
                 self.open_window(ctl, None);
             }
             Event::Editor(EditorEvent::Open(path)) => self.open_path(ctl, path),
+            Event::Editor(EditorEvent::OpenAt(path, line, column)) => {
+                self.open_at(ctl, path, (line, column));
+            }
             Event::Setting { key, value } => {
                 self.values.insert(key, value);
             }
@@ -3353,6 +3376,12 @@ pub mod testing {
         pub fn open_for_tests(&mut self, path: PathBuf) {
             let mut ctl = Ctl::detached();
             self.open_path(&mut ctl, path);
+        }
+
+        /// The same at a line and a column (from the Terminal).
+        pub fn open_at_for_tests(&mut self, path: PathBuf, at: (u32, u32)) {
+            let mut ctl = Ctl::detached();
+            self.open_at(&mut ctl, path, at);
         }
 
         /// Any input to window `surface` (Ctrl+B is `Input::Shortcut('b')`).

@@ -299,6 +299,17 @@ impl Rows {
         }
     }
 
+    /// The whole pixels of a scroll of `by`; the rest counts towards the next one the
+    /// same way.
+    pub(crate) fn whole_px(&mut self, by: f32) -> f32 {
+        if self.part * by < 0.0 {
+            self.part = 0.0;
+        }
+        let whole = (self.part + by).trunc();
+        self.part += by - whole;
+        whole
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.tops.len() - 1
     }

@@ -576,6 +576,10 @@ use crate::tests::sash_client::text_editor::sash_text_editor_v1::{self, SashText
 pub struct EditorEvents {
     pub object: Option<SashTextEditorV1>,
     pub got: Vec<Option<String>>,
+    /// The places of those opened at one.
+    pub at: Vec<(u32, u32)>,
+    /// Binds version 1 (set before the first roundtrip).
+    pub old: bool,
 }
 
 impl Dispatch<SashTextEditorV1, ()> for Events {
@@ -590,6 +594,10 @@ impl Dispatch<SashTextEditorV1, ()> for Events {
         match event {
             sash_text_editor_v1::Event::NewDocument => events.text_editor.got.push(None),
             sash_text_editor_v1::Event::Open { path } => events.text_editor.got.push(Some(path)),
+            sash_text_editor_v1::Event::OpenAt { path, line, column } => {
+                events.text_editor.got.push(Some(path));
+                events.text_editor.at.push((line, column));
+            }
         }
     }
 }

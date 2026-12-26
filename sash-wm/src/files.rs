@@ -43,11 +43,11 @@ pub fn advertise(display: &DisplayHandle) {
     display.create_global::<Sash, SashFilesV1, ()>(2, ());
 }
 
-/// The shell sends; Files receives; nobody else sees the global.
+/// The shell and the Terminal send; Files receives; nobody else sees the global.
 fn may_bind(client: &Client) -> bool {
     matches!(
         crate::trust::role_of(client),
-        Some(Role::Shell | Role::Files)
+        Some(Role::Shell | Role::Files | Role::Terminal)
     )
 }
 
@@ -174,7 +174,8 @@ impl Dispatch<SashFilesV1, ()> for Sash {
         _data_init: &mut DataInit<'_, Self>,
     ) {
         use sash_files_v1::Request;
-        let sender = role_of(client) == Some(Role::Shell);
+        let role = role_of(client);
+        let sender = matches!(role, Some(Role::Shell | Role::Terminal));
         match request {
             Request::Destroy => {}
             Request::OpenWindow { path, at_pointer }

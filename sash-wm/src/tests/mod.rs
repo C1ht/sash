@@ -7,6 +7,8 @@ mod account_menu;
 mod app_bars;
 mod arrangement;
 mod arrival;
+#[cfg(debug_assertions)] // frame_of is debug-only
+mod bar_menus;
 mod brightness;
 mod calculator;
 mod calendar;
@@ -93,6 +95,7 @@ mod start_up;
 mod switcher;
 mod system_monitor;
 mod terminal;
+mod terminal_app;
 mod text_editor;
 mod tiled_resize;
 mod tiling;
@@ -532,3 +535,4 @@ fn an_animated_cursor_draws_frames_only_while_it_is_shown() {
     let _ = std::fs::remove_dir_all(&root);
 }
 mod app_startup;
+mod scroll_run;

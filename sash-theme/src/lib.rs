@@ -1147,6 +1147,9 @@ pub struct Terminal {
     pub on_admin: [Color; 2],
     /// Behind the lines a question shows.
     pub quote: Color,
+    /// Behind what a search finds; the place it is at, and the ink on that.
+    pub found: Color,
+    pub found_now: [Color; 2],
 }
 
 impl Theme {
@@ -1194,6 +1197,8 @@ impl Theme {
             admin: Color::hex(0x7E2036),
             on_admin: [WHITE.at(92), WHITE.at(62)],
             quote,
+            found: Color::hex(0xE8C07A).at(30),
+            found_now: [Color::hex(0xE8C07A), Color::hex(0x1B2126)],
         }
     }
 }
@@ -1719,6 +1724,21 @@ mod tests {
             assert!(spec.contains(&line), "docs/design.md lacks: {line}");
             let line = format!("quoted lines {mode} black {}%", t.quote.alpha);
             assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let [now, ink] = t.found_now;
+            let (found, now_hex) = (t.found, now.hex_string());
+            assert_eq!(found.rgb, now.rgb);
+            let line = format!("found {now_hex} at {}%", found.alpha);
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            let line = format!("the one it is at solid, the letters {}", ink.hex_string());
+            assert!(spec.contains(&line), "docs/design.md lacks: {line}");
+            assert!(contrast(ink, now) >= 4.5);
+            for under in [BLACK, WHITE] {
+                let behind = over(found, over(t.sheet, under));
+                assert!(
+                    contrast(t.text, behind) >= 4.5,
+                    "{mode}: text that is found"
+                );
+            }
             for under in [BLACK, WHITE] {
                 let sheet = over(t.sheet, under);
                 assert!(contrast(t.text, sheet) >= 4.5);

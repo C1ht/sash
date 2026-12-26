@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The window's widgets (docs/design.md, "TERMINAL"): the sheet and the cells under them,
-//! the bar, the pill at the bottom, the questions and the menus.
+//! the bar with the tabs, the search, what a link opens in, the pill at the bottom, the
+//! questions and the menus.
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,15 +18,22 @@ use sash_ui::{
     icon::SymbolIcon,
     theme::{Overlay, color},
     tree::{Align, Node, NodeId},
-    window_bar::{self, Bar, Entry, HEIGHT as BAR, Place, Row, Thing},
+    window_bar::{self, Bar, Entry, HEIGHT as BAR, Mark, Place, Row, Thing},
 };
 
-use super::{Do, Menu, PADDING, Passing, Question, TerminalApp};
+use super::{
+    Do, Menu, PADDING, Passing, Question, TerminalApp, links::Hover, search::Search, tab::Tab,
+};
 use crate::{
+    find,
     grid::{self, Picture},
+    opener::Target,
     paste,
 };
 
+/// A window at least this wide has room for the tab's name, the plus, the dots and 55 to drag
+/// by. In a narrower tile the name gives way, not the plus (PROPOSAL).
+const NAME_FROM: i32 = 167;
 /// The pill: 44 high with buttons, 34 without (docs/design.md, "TERMINAL").
 const PILL: i32 = 44;
 const LOW_PILL: i32 = 34;
@@ -41,6 +49,25 @@ const PILL_BUTTON_SIDE: i32 = 13;
 const PILL_END: i32 = 5;
 const PILL_SHADOW: (i32, f32) = (8, 34.0);
 const LINE: i32 = 18;
+
+/// The search's box: from the window's right edge and below the bar; its height, its padding
+/// (right, left), between its things, the field as wide as there is room for, the buttons.
+const BOX_AWAY: i32 = 8;
+const BOX: i32 = 44;
+const BOX_SIDE: (i32, i32) = (5, 13);
+const BOX_GAP: i32 = 3;
+const BOX_RADIUS: f32 = 13.0;
+const FIELD: i32 = 118;
+const FIELD_LEAST: i32 = 55;
+const BOX_BUTTON: i32 = 28;
+const BOX_BUTTON_RADIUS: f32 = 8.0;
+
+/// What a link opens in: the box under it.
+const TIP: i32 = 28;
+const TIP_SIDE: i32 = 10;
+const TIP_RADIUS: f32 = 8.0;
+const TIP_SHADOW: (i32, f32) = (8, 21.0);
+const TIP_BELOW: i32 = 4;
 
 /// A question's card.
 const CARD: i32 = 377;
@@ -75,7 +102,6 @@ fn insets(top: i32, right: i32, bottom: i32, left: i32) -> Insets {
 /// The sheet, from `top` on, and above it the bar's own tone where the compositor draws
 /// none (full screen).
 struct Sheet {
-    top: i32,
     bar: Option<Color>,
     sheet: Color,
 }
@@ -95,14 +121,9 @@ fn lay(canvas: &mut Canvas, rect: Rect, color: Color) {
 
 impl Painter for Sheet {
     fn paint(&self, canvas: &mut Canvas, rect: Rect) {
-        let row = (BAR as f32 * canvas.scale()).round() as i32;
-        let above = if self.top > 0 || self.bar.is_some() {
-            row
-        } else {
-            0
-        };
+        let above = (BAR as f32 * canvas.scale()).round() as i32;
         if let Some(bar) = self.bar {
-            lay(canvas, Rect::new(rect.x, rect.y, rect.w, row), bar);
+            lay(canvas, Rect::new(rect.x, rect.y, rect.w, above), bar);
         }
         let below = Rect::new(rect.x, rect.y + above, rect.w, rect.h - above);
         lay(canvas, below, self.sheet);
@@ -188,6 +209,7 @@ impl TerminalApp {
 
     pub(super) fn rebuild(&mut self) {
         let had = self.ui.focused().and_then(|f| self.target(f));
+        let edit = self.field.and_then(|f| self.ui.field_edit(f));
         self.ui.begin_batch();
         let root = self.ui.root();
         let children = self.ui.tree().get(root).map(|n| n.children().to_vec());
@@ -198,6 +220,7 @@ impl TerminalApp {
         self.moved.clear();
         self.bar_items.clear();
         (self.grid, self.pill, self.menu_node) = (None, None, None);
+        (self.search_box, self.field) = (None, None);
 
         let (w, h) = self.size;
         let fixed = |node: Node, r: Rect| {
@@ -209,8 +232,7 @@ impl TerminalApp {
         // the app's, buttons or none, but not of a full screen.
         let granted = self.look.bar_buttons.is_some() && !self.look.fullscreen;
         let sheet = Sheet {
-            top: if granted { BAR } else { 0 },
-            bar: (!granted && self.has_row()).then(|| self.bar_tone()),
+            bar: (!granted).then(|| self.bar_tone()),
             sheet: self.sheet(),
         };
         let whole = Rect::new(0, 0, w, h);
@@ -223,9 +245,7 @@ impl TerminalApp {
 
         let layer = fixed(Node::stack(), whole);
         let layer = self.ui.add(root, layer);
-        if self.has_row() {
-            self.build_bar(layer);
-        }
+        self.build_bar(layer);
         // Laid out: the menu goes under the bar's dots.
         self.ui.end_batch();
         self.ui.begin_batch();
@@ -233,7 +253,13 @@ impl TerminalApp {
             Some((built, place)) => built.items(&self.ui, place, self.menu.is_some()),
             None => Vec::new(),
         };
+        if self.link.is_some() {
+            self.build_tip(layer);
+        }
         self.build_pill(layer);
+        if self.tab.search.is_some() {
+            self.build_search(layer);
+        }
         if let Some(question) = self.question.clone() {
             self.build_question(layer, &question);
         }
@@ -249,7 +275,8 @@ impl TerminalApp {
                 self.targets.iter().find(in_menu).map(|t| t.0)
             }),
             (None, Some(_)) => self.control(Do::Cancel),
-            (None, None) if self.ended => self.control(Do::StartAgain),
+            (None, None) if self.typing_search => self.field,
+            (None, None) if self.tab.ended => self.control(Do::StartAgain),
             _ => None,
         };
         let same = had
@@ -259,6 +286,13 @@ impl TerminalApp {
             Some(node) => self.ui.refocus(Some(node)),
             None => self.ui.focus_quietly(first),
         }
+        if let Some(field) = self.field {
+            if std::mem::take(&mut self.search_all) {
+                self.ui.select_all_field(field);
+            } else if let Some(edit) = edit {
+                self.ui.set_field_edit(field, edit);
+            }
+        }
     }
 
     fn build_bar(&mut self, layer: NodeId) {
@@ -266,21 +300,36 @@ impl TerminalApp {
             .at(0, 0)
             .width(Size::Fixed(self.size.0.max(1)));
         let holder = self.ui.add(layer, holder.height(Size::Fixed(BAR)));
-        let front = &self.front;
-        // What the kernel says, in this order: what matters most to the one typing.
-        let middle = if front.hidden {
-            Thing::Sign(Symbol::Lock, "Hidden as you type".into())
-        } else if front.admin {
-            Thing::Sign(Symbol::Shield, "Administrator".into())
-        } else {
-            let name = front.program.as_ref().or(front.folder.as_ref());
-            Thing::Label(name.map_or("Terminal".into(), |n| ClientText::from(n.as_str()).into()))
+        let tab = |t: &Tab| {
+            let (mark, name) = t.name();
+            window_bar::Tab {
+                name: ClientText::from(name.as_str()).into(),
+                action: Do::Tab(t.id),
+                close: Do::CloseTab(t.id),
+                unsaved: false,
+                pointed: self.hover_tab == Some(t.id),
+                mark,
+            }
         };
+        let (mut left, mut middle) = (Vec::new(), None);
+        if self.rest.is_empty() {
+            let (mark, name) = self.tab.name();
+            let name = ClientText::from(name.as_str()).into();
+            middle = match mark {
+                Some(Mark::Glyph(symbol, _)) => Some(Thing::Sign(symbol, name)),
+                _ if self.size.0 < NAME_FROM => None,
+                _ => Some(Thing::Label(name)),
+            };
+        } else {
+            let tabs = self.tabs().map(tab).collect();
+            left.push(Thing::Tabs(tabs, self.shown, self.tab_first));
+        }
+        let new = window_bar::Button::glyph(Symbol::Plus, "New tab", Do::NewTab);
         let bar = Bar {
             from: 0,
-            left: Vec::new(),
-            middle: Some(middle),
-            right: Vec::new(),
+            left,
+            middle,
+            right: vec![Thing::Button(new.keys("Ctrl+Shift+T"))],
             menu: Do::Menu,
             has_menu: true,
             menu_open: self.menu == Some(Menu::Bar),
@@ -291,7 +340,7 @@ impl TerminalApp {
             focused: self.look.focused,
         };
         let icons = self.icons.clone();
-        let mut built = if self.front.admin {
+        let mut built = if self.tab.front.admin {
             let inks = self.theme.tokens.terminal().on_admin;
             let tone = self.bar_tone();
             window_bar::add_toned(&mut self.ui, holder, &icons, &bar, place, tone, inks)
@@ -311,14 +360,151 @@ impl TerminalApp {
         Some(self.ui.tree().get(self.menu_node?)?.rect())
     }
 
+    pub(super) fn search_rect(&self) -> Option<Rect> {
+        Some(self.ui.tree().get(self.search_box?)?.rect())
+    }
+
+    /// The box over the text: the field, how many there are, one back, one on, and out.
+    fn build_search(&mut self, layer: NodeId) {
+        let Some(Search { text, found, .. }) = &self.tab.search else {
+            return;
+        };
+        let (text, none) = (text.clone(), found.is_empty());
+        let count = self.search_count().unwrap_or_default();
+        let w = self.size.0;
+        let count = ClientText::from(count.as_str());
+        let mut wide = self.ui.text_width(&count, TextStyle::LABEL).ceil() as i32;
+        let rest = BOX_SIDE.0 + BOX_SIDE.1 + GLYPH + 3 * BOX_BUTTON + 4 * BOX_GAP;
+        let most = w - 2 * BOX_AWAY - rest;
+        let of_count = |wide: i32| {
+            if wide > 0 {
+                wide + BOX_SIDE.0 + BOX_GAP
+            } else {
+                0
+            }
+        };
+        // On a narrow window the field gives way, then the count.
+        if most - of_count(wide) < FIELD_LEAST {
+            wide = 0;
+        }
+        let field = FIELD.min(most - of_count(wide)).max(1);
+        let width = rest + field + of_count(wide);
+        let top = BAR + BOX_AWAY;
+        let at = Rect::new(w - BOX_AWAY - width, top, width, BOX);
+        let look = self.theme.tokens.files();
+        self.shadow(layer, at, BOX_RADIUS, PILL_SHADOW, look.pill_shadow);
+        let node = Node::row()
+            .at(at.x, at.y)
+            .width(Size::Fixed(at.w))
+            .height(Size::Fixed(at.h))
+            .padding(insets(0, BOX_SIDE.0, 0, BOX_SIDE.1))
+            .spacing(BOX_GAP)
+            .align(Align::Center)
+            .radius(BOX_RADIUS)
+            .fill(Paint::Token(look.pill))
+            .ring(Paint::Token(look.pill_line), 1.0)
+            .group()
+            .named("Search");
+        let node = self.ui.add(layer, node);
+        self.search_box = Some(node);
+        let glass = self.icon(Symbol::Search).icon_size(GLYPH);
+        self.ui.add(node, glass);
+        let typed = Node::text_field("Search", None)
+            .small()
+            .bare()
+            .limit(find::LONGEST)
+            .width(Size::Fixed(field))
+            .height(Size::Fixed(BOX_BUTTON))
+            .access_role(AccessRole::SearchField);
+        let id = self.ui.add(node, typed);
+        self.ui.set_field_text(id, &text);
+        self.field = Some(id);
+        self.targets.push((id, Do::SearchField));
+        if wide > 0 {
+            let label = Node::row().padding(insets(0, BOX_SIDE.0, 0, 0));
+            let label = self.ui.add(node, label);
+            let count = Node::label(count).text_style(TextStyle::LABEL);
+            self.ui.add(label, count.level(TextLevel::Secondary));
+        }
+        for (symbol, name, what) in [
+            (Symbol::ChevronUp, "The one before", Do::Found { up: true }),
+            (Symbol::ChevronDown, "The next one", Do::Found { up: false }),
+            (Symbol::Close, "Stop searching", Do::SearchClose),
+        ] {
+            let side = (BOX_BUTTON - GLYPH) / 2;
+            let button = Node::row()
+                .width(Size::Fixed(BOX_BUTTON))
+                .height(Size::Fixed(BOX_BUTTON))
+                .padding(insets(0, side, 0, side))
+                .align(Align::Center)
+                .radius(BOX_BUTTON_RADIUS)
+                .pressable(name)
+                .disabled(none && what != Do::SearchClose);
+            let id = self.ui.add(node, button);
+            let glyph = self.icon(symbol).icon_size(GLYPH);
+            self.ui.add(id, glyph);
+            self.targets.push((id, what));
+        }
+    }
+
+    /// What a click on the link under the pointer opens, right under it.
+    fn build_tip(&mut self, layer: NodeId) {
+        let Some(Hover {
+            span,
+            target: Some(target),
+            ..
+        }) = &self.link
+        else {
+            return;
+        };
+        let words = tip(target);
+        let engine = &self.tab.engine;
+        let above = engine.above() as i32;
+        let cell = self.picture.borrow().cell();
+        let px = |v: i32| (v as f32 / self.scale) as i32;
+        let (w, h) = self.size;
+        let top = self.text_top();
+        // Its last line in view.
+        let last = (span.to.0 as i32 - above).clamp(0, engine.size().lines as i32 - 1);
+        let first = (span.from.0 as i32 - above).clamp(0, last);
+        let column = if span.from.0 == span.to.0 {
+            span.from.1
+        } else {
+            0
+        };
+        let wide = self.ui.text_width(&words, TextStyle::LABEL).ceil() as i32;
+        let width = (wide + 2 * TIP_SIDE).min(w - 2 * EDGE);
+        let x = PADDING + px(column as i32 * cell.width);
+        let x = x.min(w - EDGE - width).max(EDGE);
+        let mut y = top + px((last + 1) * cell.height) + TIP_BELOW;
+        if y + TIP > h - EDGE {
+            y = top + px(first * cell.height) - TIP_BELOW - TIP;
+        }
+        let at = Rect::new(x, y.max(0), width, TIP);
+        let look = self.theme.tokens.files();
+        self.shadow(layer, at, TIP_RADIUS, TIP_SHADOW, look.pill_shadow);
+        let node = Node::row()
+            .at(at.x, at.y)
+            .width(Size::Fixed(at.w))
+            .height(Size::Fixed(at.h))
+            .padding(insets(0, TIP_SIDE, 0, TIP_SIDE))
+            .align(Align::Center)
+            .radius(TIP_RADIUS)
+            .fill(Paint::Token(look.pill))
+            .ring(Paint::Token(look.pill_line), 1.0);
+        let node = self.ui.add(layer, node);
+        let label = Node::label(words).text_style(TextStyle::LABEL);
+        self.ui.add(node, label.width(Size::Flex(1)));
+    }
+
     /// What the pill says (tests).
     pub fn pill_text(&self) -> Option<String> {
         Some(match self.passing {
-            _ if self.failed => "The shell could not start".into(),
-            _ if self.ended => "The shell has ended".into(),
+            _ if self.tab.failed => "The shell could not start".into(),
+            _ if self.tab.ended => "The shell has ended".into(),
             Some(Passing::Size(n)) => n.to_string(),
             Some(Passing::Says(words)) => words.into(),
-            None if self.is_back => "Back to the bottom".into(),
+            None if self.tab.is_back => "Back to the bottom".into(),
             None => return None,
         })
     }
@@ -328,11 +514,12 @@ impl TerminalApp {
             return;
         };
         let (w, h) = self.size;
-        let buttons = self.ended;
+        let buttons = self.tab.ended;
         let back = !buttons && self.passing.is_none();
         let text = ClientText::from(words.as_str());
         let wide = self.ui.text_width(&text, TextStyle::LABEL).ceil() as i32;
-        let answers = [("Start again", Do::StartAgain), ("Close", Do::CloseWindow)];
+        let close = Do::CloseTab(self.tab.id);
+        let answers = [("Start again", Do::StartAgain), ("Close", close)];
         let mut rest = match (buttons, back) {
             (true, _) => PILL_SIDE + PILL_GAP + PILL_END,
             (_, true) => GLYPH_SIDE + GLYPH + GLYPH_GAP + LOW_SIDE,
@@ -456,15 +643,33 @@ impl TerminalApp {
         (self.ui.add(layer, node), room)
     }
 
+    /// The programs a close would stop, and the rest of the sentence.
+    fn stopped(&self, question: &Question) -> (String, &'static str) {
+        let asked = |t: &&Tab| match question {
+            Question::CloseTab(id) => t.id == *id,
+            _ => true,
+        };
+        let names: Vec<&str> = self.tabs().filter(asked).filter_map(Tab::runs).collect();
+        let names = match names[..] {
+            [] => "A program".to_owned(),
+            [one] => return (one.to_owned(), ONE),
+            [one, two] => format!("{one} and {two}"),
+            [one, two, ref more @ ..] => format!("{one}, {two} and {} more", more.len()),
+        };
+        let verb = if names == "A program" { ONE } else { MANY };
+        (names, verb)
+    }
+
     /// A question's title and what it says below (tests, and the card).
     fn question_words(&self, question: &Question) -> (String, String) {
         match question {
-            Question::Close => {
-                let name = self.front.program.as_deref().unwrap_or("A program");
-                (
-                    "Close this window?".into(),
-                    format!("{name} is still running and will be stopped."),
-                )
+            Question::Close | Question::CloseTab(_) => {
+                let (names, verb) = self.stopped(question);
+                let what = match question {
+                    Question::Close => "window",
+                    _ => "tab",
+                };
+                (format!("Close this {what}?"), names + verb)
             }
             Question::Paste(text) => {
                 let lines = text.lines().count();
@@ -474,7 +679,7 @@ impl TerminalApp {
                 } else {
                     format!("Paste {lines} lines?")
                 };
-                let mode = self.engine.mode();
+                let mode = self.tab.engine.mode();
                 let held = mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
                 let runs = text.contains('\n') && !held;
                 let many = match sudo {
@@ -505,7 +710,7 @@ impl TerminalApp {
     fn build_question(&mut self, layer: NodeId, question: &Question) {
         let (w, h) = self.size;
         let look = self.theme.tokens.files();
-        let top = if self.has_row() { BAR } else { 0 };
+        let top = BAR;
         // Not over the bar: the window can still be moved and closed.
         self.ui.add(
             layer,
@@ -548,19 +753,16 @@ impl TerminalApp {
         self.ui.add(card, title.access_role(AccessRole::Heading(2)));
         self.gap(card, ABOUT_ABOVE);
         // The program's name stands out when it all fits on one line.
-        let program = self.front.program.as_deref();
-        let name = match question {
-            Question::Close => ClientText::from(program.unwrap_or("A program")),
-            Question::Paste(_) => ClientText::from(""),
-        };
+        let closes = !matches!(question, Question::Paste(_));
+        let (names, still) = self.stopped(question);
+        let name = ClientText::from(names.as_str());
         let bold = self.ui.text_width(&name, TextStyle::HEADER).ceil() as i32;
-        const STILL: &str = " is still running and will be stopped.";
-        let rest = self.ui.text_width(&STILL.into(), TextStyle::SMALL).ceil() as i32;
-        if *question == Question::Close && bold + rest <= inner {
+        let rest = self.ui.text_width(&still.into(), TextStyle::SMALL).ceil() as i32;
+        if closes && bold + rest <= inner {
             let row = self.ui.add(card, Node::row().height(Size::Fixed(LINE)));
             let name = Node::label(name).text_style(TextStyle::HEADER);
             self.ui.add(row, name);
-            let still = Node::label(STILL).text_style(TextStyle::SMALL);
+            let still = Node::label(still).text_style(TextStyle::SMALL);
             self.ui.add(row, still.level(TextLevel::Secondary));
         } else {
             let about = ClientText::from(about.as_str());
@@ -586,16 +788,20 @@ impl TerminalApp {
             Question::Paste(_) => {
                 controls::add_button(&mut self.ui, row, "Paste", Tone::Accent, None)
             }
-            Question::Close => {
+            Question::Close | Question::CloseTab(_) => {
+                let words = match question {
+                    Question::Close => "Close",
+                    _ => "Close tab",
+                };
                 let button = Node::row()
                     .height(Size::Fixed(controls::CONTROL_HEIGHT))
                     .padding(insets(0, BUTTON_SIDE, 0, BUTTON_SIDE))
                     .align(Align::Center)
                     .radius(BUTTON_RADIUS)
                     .fill(Paint::Overlay(Overlay::Hover))
-                    .pressable("Close");
+                    .pressable(words);
                 let id = self.ui.add(row, button);
-                let label = Node::label("Close").text_style(TextStyle::HEADER);
+                let label = Node::label(words).text_style(TextStyle::HEADER);
                 self.ui.add(id, label.level(TextLevel::Danger));
                 id
             }
@@ -667,27 +873,37 @@ impl TerminalApp {
     }
 
     fn build_menu(&mut self, layer: NodeId, menu: Menu) {
-        let new = Row::new("New window", Do::NewWindow).keys("Ctrl+Shift+N");
-        let clear = Row::new("Clear", Do::Clear).keys("Ctrl+Shift+K");
-        let size = Entry::Stepper {
-            name: "Text size".into(),
-            value: self.text.to_string().into(),
-            less: ("Smaller text".into(), Do::Smaller),
-            more: ("Larger text".into(), Do::Larger),
-        };
+        let row =
+            |name: &'static str, what: Do, keys: &'static str| Row::new(name, what).keys(keys);
+        let search = row("Search", Do::Search, "Ctrl+Shift+F");
         let mut own = Vec::new();
         if menu != Menu::Bar {
-            let copy = Row::new("Copy", Do::Copy).keys("Ctrl+Shift+C");
-            let paste = Row::new("Paste", Do::Paste).keys("Ctrl+Shift+V");
-            own.push(Entry::Row(copy.disabled(!self.engine.has_selection())));
-            own.push(Entry::Row(paste.disabled(self.shell.is_none())));
+            let copy = row("Copy", Do::Copy, "Ctrl+Shift+C");
+            let paste = row("Paste", Do::Paste, "Ctrl+Shift+V");
+            let folder = Row::new("Open this folder in Files", Do::OpenFolder);
+            own.extend([
+                Entry::Row(copy.disabled(!self.tab.engine.has_selection())),
+                Entry::Row(paste.disabled(self.tab.shell.is_none())),
+                Entry::Divider,
+                Entry::Row(search.clone()),
+                Entry::Row(folder.disabled(!self.can_open_folder())),
+            ]);
         }
-        if menu == Menu::Bar || !self.has_row() {
-            // Without a bar this is the only menu.
-            if !own.is_empty() {
-                own.push(Entry::Divider);
-            }
-            own.extend([Entry::Row(new), Entry::Row(clear), Entry::Divider, size]);
+        if menu == Menu::Bar {
+            own.extend([
+                Entry::Row(row("New tab", Do::NewTab, "Ctrl+Shift+T")),
+                Entry::Row(row("New window", Do::NewWindow, "Ctrl+Shift+N")),
+                Entry::Divider,
+                Entry::Row(search),
+                Entry::Row(row("Clear", Do::Clear, "Ctrl+Shift+K")),
+                Entry::Divider,
+                Entry::Stepper {
+                    name: "Text size".into(),
+                    value: self.text.to_string().into(),
+                    less: ("Smaller text".into(), Do::Smaller),
+                    more: ("Larger text".into(), Do::Larger),
+                },
+            ]);
         }
         let (w, h) = self.size;
         let (anchor, entries) = match menu {
@@ -713,6 +929,24 @@ impl TerminalApp {
         // Before the bar's: a row does what a control in the bar does too.
         self.targets.splice(0..0, rows);
     }
+}
+
+const ONE: &str = " is still running and will be stopped.";
+const MANY: &str = " are still running and will be stopped.";
+
+/// What the box under a link says.
+pub(super) fn tip(target: &Target) -> ClientText {
+    if target.web {
+        return ClientText::from(target.what.as_str());
+    }
+    let line = match target.line {
+        0 => String::new(),
+        n => format!(", line {n}"),
+    };
+    target
+        .app
+        .prefixed("Ctrl and click opens it in")
+        .suffixed(&line)
 }
 
 fn answer_style(i: usize) -> TextStyle {

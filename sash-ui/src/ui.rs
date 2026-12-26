@@ -169,6 +169,9 @@ pub struct Ui {
     roving: HashMap<NodeId, NodeId>,
     hover: Option<NodeId>,
     pressed: Option<NodeId>,
+    /// The pressed widget when the page was built again under the press: its name and place.
+    /// The same one there at the release is clicked.
+    pressed_gone: Option<(Text, Rect)>,
     ring: Tween<Rect>,
     ring_shown: bool,
     fades: HashMap<NodeId, Tween<f32>>,
@@ -244,6 +247,7 @@ impl Ui {
             roving: HashMap::new(),
             hover: None,
             pressed: None,
+            pressed_gone: None,
             ring: Tween::at(Rect::default()),
             ring_shown: false,
             fades: HashMap::new(),
@@ -330,6 +334,13 @@ impl Ui {
         id
     }
 
+    /// Puts `id` at place `at` among its parent's children: a row added above the others
+    /// of a list.
+    pub fn place(&mut self, id: NodeId, at: usize) {
+        self.tree.place(id, at);
+        self.settle();
+    }
+
     /// Starts a batch of changes (a page built again): until the matching
     /// `end_batch`, adding, removing and changing text do not lay the tree out, so a
     /// page of N widgets is laid out once instead of N times. Positions read inside a
@@ -400,6 +411,10 @@ impl Ui {
             if self.lifted.is_some_and(|(l, _)| l == n) {
                 self.lifted = None;
             }
+        }
+        if let Some(node) = self.pressed.filter(|p| gone.contains(p)) {
+            let node = self.tree.get(node);
+            self.pressed_gone = node.and_then(|n| Some((n.name()?.clone(), n.rect())));
         }
         if !self.icons.is_empty() {
             let gone: std::collections::HashSet<NodeId> = gone.iter().copied().collect();
@@ -1676,7 +1691,12 @@ impl Ui {
                 let slider = self
                     .pressed
                     .is_some_and(|p| self.slider_stop(p, 0.0).is_some());
-                if let Some(id) = self.pressed.filter(|&p| Some(p) == hit && !slider) {
+                let again = self.pressed_gone.take().and_then(|(name, rect)| {
+                    let node = self.tree.get(hit?)?;
+                    (node.name() == Some(&name) && node.rect() == rect).then_some(hit?)
+                });
+                let pressed = self.pressed.or(again);
+                if let Some(id) = pressed.filter(|&p| Some(p) == hit && !slider) {
                     self.events.push(UiEvent::Activated(id));
                 }
                 self.set_pressed(None);
@@ -1891,6 +1911,13 @@ impl Ui {
         self.put_glide(key, glide);
     }
 
+    /// Where container `key` is drawn now (logical pixels down): on its way to its
+    /// offset while it glides.
+    pub fn drawn_scroll(&self, key: &'static str) -> f32 {
+        let to = self.tree.scrolls.get(key).copied().unwrap_or(0) as f32;
+        self.glides.get(key).map_or(to, |g| g.value(self.now))
+    }
+
     /// The glide of container `key`, taken out to be changed (`put_glide`).
     fn take_glide(&mut self, key: &'static str) -> Glide {
         self.glides
@@ -2048,6 +2075,26 @@ impl Ui {
         self.put_glide(key, glide);
     }
 
+    /// Scrolls list `key` by `dy` logical pixels, like a page and not by its rows: for a
+    /// list whose rows are higher than what a wheel's notch goes (Files' icons). Returns
+    /// false if there is no such list.
+    pub fn scroll_rows(&mut self, key: &'static str, dy: impl Into<f64>) -> bool {
+        if !self.tree.rows.contains_key(key) {
+            return false;
+        }
+        let mut glide = self.take_glide(key);
+        let rows = self.tree.rows.get_mut(key).expect("just looked up");
+        let by = rows.whole_px(dy.into() as f32);
+        glide.wheel(by, 0.0..=rows.max() as f32, rows.view() as f32, self.now);
+        self.put_glide(key, glide);
+        // What is under the pointer now.
+        if let Some((x, y)) = self.pointer_at {
+            let hit = self.hit(x, y);
+            self.set_hover(hit);
+        }
+        true
+    }
+
     /// A finger's small step of `dy` over list `key` (`scroll::fine`) moves it along at
     /// once, `row` pixels of travel for a row; false for a wheel's notch, or with smooth
     /// scrolling off: the list then moves by whole rows (`roll_rows`).
@@ -2060,11 +2107,7 @@ impl Ui {
             return false;
         };
         let by = dy.into() as f32 * rows.height_at(glide.target()) as f32 / row.max(1) as f32;
-        if rows.part * by < 0.0 {
-            rows.part = 0.0;
-        }
-        let whole = (rows.part + by).trunc();
-        rows.part += by - whole;
+        let whole = rows.whole_px(by);
         let (max, view) = (rows.max() as f32, rows.view() as f32);
         glide.wheel(whole, 0.0..=max, view, self.now);
         self.put_glide(key, glide);
@@ -2312,6 +2355,7 @@ impl Ui {
     }
 
     fn set_pressed(&mut self, to: Option<NodeId>) {
+        self.pressed_gone = None;
         if to == self.pressed {
             return;
         }
@@ -3841,6 +3885,39 @@ mod tests {
         let mut ui = Ui::new(Node::column().named("Test"), Theme::dark(), Surface::Page);
         ui.resize(800, 4000);
         ui
+    }
+
+    /// The page built again between a press and its release (an answer came, a second
+    /// passed) loses no click, and clicks nothing else that came under the pointer.
+    #[test]
+    fn a_page_built_again_under_a_press_keeps_the_click() {
+        let mut ui = sized();
+        let root = ui.root();
+        let (x, y) = (5.0, 5.0);
+        let build = |ui: &mut Ui, name: &'static str| {
+            for old in ui.tree().get(root).unwrap().children().to_vec() {
+                ui.remove(old);
+            }
+            ui.add(root, Node::button(name))
+        };
+        let mut clicked = |then: &'static str, leaves: bool| {
+            build(&mut ui, "Menu");
+            ui.pointer(Pointer::Press { x, y }, Duration::ZERO);
+            let new = build(&mut ui, then);
+            if leaves {
+                ui.pointer(Pointer::Leave, Duration::ZERO);
+            }
+            ui.pointer(Pointer::Release { x, y }, Duration::ZERO);
+            let events = ui.take_events();
+            let hit = events.contains(&UiEvent::Activated(new));
+            // Nothing is left of it for a release with no press.
+            ui.pointer(Pointer::Release { x, y }, Duration::ZERO);
+            assert!(ui.take_events().is_empty());
+            hit
+        };
+        assert!(clicked("Menu", false));
+        assert!(!clicked("Quit", false), "another button came there");
+        assert!(!clicked("Menu", true));
     }
 
     /// A password's buffer is made once and handed over whole; the field is empty after.

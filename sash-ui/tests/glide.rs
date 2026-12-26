@@ -10,7 +10,7 @@ mod common;
 use std::time::Duration;
 
 use sash_ui::{
-    Canvas, Damage, Key, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, View,
+    Canvas, Damage, Key, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, UiEvent, View,
     scroll::{self, Go},
     tree::Insets,
 };
@@ -535,6 +535,44 @@ fn a_press_during_a_lists_glide_stays_on_the_row_seen() {
     list.frame(ms(1400));
     let top = list.rows.iter().find(|(i, _)| *i == list.top).unwrap().1;
     assert_eq!(list.ui.tree().get(top).unwrap().frame().y, 0);
+}
+
+/// A click during a glide or right after it lands on the row seen, also when the list is
+/// built again between the press (which stops it there) and the release.
+#[test]
+fn a_click_lands_on_the_way_and_right_after() {
+    let _on = Smooth::on();
+    let mut mid_row = false;
+    for wait in [0, 8, 40, 100, 143, 144, 160] {
+        for again in [false, true] {
+            let mut list = List::new(200);
+            let mut now = ms(1000);
+            list.ui.advance(now);
+            for _ in 0..3 {
+                list.ui.scroll_rows(LIST, 55);
+                list.settle();
+            }
+            for _ in 0..wait / 4 {
+                now += ms(4);
+                list.frame(now);
+            }
+            let (x, y) = (60.0, 150.0);
+            let seen = list.item_at(y).expect("a row there");
+            list.ui.pointer(Pointer::Press { x, y }, now);
+            list.settle();
+            mid_row |= list.ui.drawn_scroll(LIST) as i32 % ROW != 0;
+            if again {
+                list.build();
+            }
+            list.ui.pointer(Pointer::Release { x, y }, now + ms(60));
+            let node = list.rows.iter().find(|r| r.0 == seen).unwrap().1;
+            assert!(
+                list.ui.take_events().contains(&UiEvent::Activated(node)),
+                "{wait} ms, built again: {again}"
+            );
+        }
+    }
+    assert!(mid_row, "a press stops it between rows too");
 }
 
 #[test]

@@ -313,7 +313,8 @@ Medium 55 (default), Strong 89. Low, High, Soft and Strong are a PROPOSAL.
 App icons (owner, 2026-12-15, from sash-app-icons.zip; they replace the stand-ins
 for Sash's own apps): Files, Software (store), Text Editor and Settings, full colour
 with their own rounded background, drawn as given (no plate, no tint) in the dock
-and the launcher. The Terminal's icon is the one in its design (91); the zip's
+and the launcher. The Terminal's is the owner's own terminal.svg
+(2026-12-26, in place of the one in its design, 91); the zip's
 photos, system monitor, calculator and calendar icons came with Gallery, the System
 monitor, the Calculator and Calendar (sash-ui/icons/apps). Software's and Settings' were replaced by the
 owner's new store.svg and settings.svg (2026-12-23).
@@ -909,8 +910,13 @@ light; light values of the menus' own, the pill's shadow and Properties are a PR
 - The window: 1500 x 947 with its bar, at least 506 x 340.
 - The bar: Files' things in Sash's own window bar ("WINDOW BAR"; without it the same row
   under the ordinary one). They start over the files, 241 in: Back and Forward (with nowhere
-  to go: the quiet text), 8, the path; at the right Search, the view, Details and the three
-  dots ("Menu"). Bare: 8% when pointed at, 12% when on.
+  to go: the quiet text), 8, the path; at the right New tab, Search, the view, Details and
+  the three dots ("Menu"). Bare: 8% when pointed at, 12% when on.
+  - New tab (owner, 2026-12-26; the designs have none here): the plus, always there, also with
+    one tab; it does what Ctrl+T does. Its place, first of the right's things, is a PROPOSAL:
+    it is the first to go behind the three dots when the window gets narrow (its row there is
+    then the menu's "New tab"), and it is away from the tab row's own plus, which stays. Not in
+    the file dialog.
   - The view: one button that shows the other view ("Show as a list", "Show as icons").
   - The path: each part a button 28 high, radius 8, padding 0 8, 2 apart, a chevron 13
     between; parents 13/500 quiet, the folder you are in 13/600. From "Home", else from
@@ -2604,7 +2610,11 @@ APPS AT SMALL WINDOW SIZES (owner, 2026-12-19; logical px at 1x; all PROPOSAL)
   from what is drawn. Fingers, fine wheels and a dragged scroll bar are followed at once,
   with no glide. What is drawn is always on whole physical pixels. A press stops a glide
   where it is drawn. Off with "Smooth scrolling" or "Animations" off.
-- Lists of rows show the row cut at their lower edge at rest, and at both while they glide.
+- Files and its dialog (owner, 2026-12-26; PROPOSAL) go 55 a notch like a page, whatever
+  their rows' heights, and may rest with a row cut at both edges. Rows are cut at the bar (design 87): the 13 above the first row
+  scrolls away with it.
+- Other lists of rows show the row cut at their lower edge at rest, and at both while they
+  glide.
 - Scroll bar of a scroll container: the long menu's bar (3 wide, the faint text tone,
   radius 1.5), inset 5 from the right, top and bottom (the inset is PROPOSAL); shown
   only while the content overflows.
@@ -2867,9 +2877,9 @@ DISK MAP (design 69, and the row on Storage from design 42) (owner, 2026-12-22;
 
 ## TERMINAL (owner, 2026-12-26, from the design 91; logical px at 1x)
 
-Step 1 of docs/terminal-investigation.md: one window, one shell. What the design shows of
-tabs, splits, marks, links, search, settings and the drop-down comes with their steps. Values
-marked PROPOSAL are not in the design.
+Steps 1 and 2 of docs/terminal-investigation.md: tabs, search and links are here. What the design
+shows of splits, marks, settings, the drop-down and a tab dragged out comes with their steps.
+Values marked PROPOSAL are not in the design.
 
 - The window: 826 x 570 as it opens (100 columns, 30 lines), at least 280 x 120, corners 13.
 - One sheet of glass from edge to edge, blurred as every glass window: sheet dark #15191C at
@@ -2893,20 +2903,45 @@ marked PROPOSAL are not in the design.
   black and over white. The other 240 are the usual cube and greys. Faint text is at 62%
   (PROPOSAL).
 - Selected: selected text dark the accent at 34%, selected text light the accent at 24%.
+- What a search found: found #E8C07A at 30%, and the one it is at solid, the letters #1B2126 (the
+  same in light: PROPOSAL).
 - The cursor: a line 2 wide in the text's colour, an outline of the cell while the window is not
   in use; it does not blink. A program may ask for a block or an underline.
-- The bar ("WINDOW BAR"): in the middle the folder the shell is in, or the program that runs; at
-  the right the menu (New window, Clear, Text size). No bar in a tile, but its slim row while
-  the next two show:
+- The bar ("WINDOW BAR"): with one tab, in the middle the folder the shell is in, or the program
+  that runs; with several, the tabs instead ("WINDOW BAR" has their sizes; at most 34, PROPOSAL).
+  At the right "New tab" (a plus), also with one tab, and the menu: New tab, New window, Search,
+  Clear, Text size. In a tile the row is always there too, with one tab as with several (owner,
+  2026-12-26: "always a plus like in files"; the design had it only with several tabs): the same
+  things at the same places, without the window's buttons. In a full screen as well ("WINDOW
+  BAR"). In a tile narrower than 167 the name gives way to the plus (PROPOSAL); under 127, or
+  under about 240 to 275 while the lock or the shield shows, the plus is in the menu only. It
+  says too:
+  - before a tab's name: a ring of 13 (a circle in white 12% and the first 62% of it in the
+    accent, 1.7 thick) while a program runs that does not fill the screen; it stands still
+    (PROPOSAL). On another computer (ssh) the server glyph of 15 and that computer's name;
   - a password is typed: a lock and "Hidden as you type";
   - an administrator's program runs: a shield and "Administrator", the bar #7E2036 in both
     appearances, on it white 92% and white 62%. With both, the lock's words on the red.
+- Search (Ctrl+Shift+F): a box 8 from the right and 8 below the bar, 44 high, corners 13, padding
+  0 5 0 13, gap 3, Files' pill with a shadow of 34 at 8 down: the glass 17, the field 110 and 8
+  before it, "2 of 3" in the secondary text (counted from the top; "None", PROPOSAL), then "The
+  one before", "The next one" and "Stop searching", 28 square, corners 8, glyphs 17. On a narrow
+  window the field gives way, then the count (PROPOSAL). It starts at the last place (PROPOSAL):
+  Enter and Up go to the one before, Shift+Enter and Down to the next, Escape stops. Small letters
+  find capitals too, a capital only itself (PROPOSAL).
+- Links and paths: with Ctrl held the one under the pointer is underlined (3 below the letters),
+  and under it a box 28 high, padding 0 10, corners 8, Files' pill, a shadow of 21 at 8 down,
+  13/400: "Ctrl and click opens it in Text Editor, line 57"; for the web the address it really
+  leads to (PROPOSAL). Ctrl+Enter in the search opens the link it is at (PROPOSAL: the way
+  without a mouse).
+- Files dropped on the text: their paths are typed, with quotes when they need them, and no Enter.
 - At the bottom, 13 above the edge, in the middle: "Back to the bottom" (34 high, fully round,
   padding 0 13 0 10, an arrow of 17, gap 8, 13/500) while the view is further up; "The shell has
   ended" (44 high, padding 0 5 0 17, gap 13) with "Start again" (accent, 600) and "Close" (white
   8%), 34 high, padding 0 13, 5 apart. Both on Files' pill (its fill, line and shadow). The text
   size shows there as a number while it changes; "The shell could not start", "A program copied
-  text", "This cannot be pasted" and "The program is not reading" too (PROPOSAL), for 1.6 s
+  text", "This cannot be pasted", "This cannot be typed", "There is no link here", "There are too
+  many tabs" and "The program is not reading" too (PROPOSAL), for 1.6 s
   (PROPOSAL). On a narrow window the words take more lines (PROPOSAL).
 - Questions, on Files' card (377 wide, padding 21, corners 21) right under the bar, with black
   45% over the text and not over the bar; the keys start on Cancel:
@@ -2916,6 +2951,7 @@ marked PROPOSAL are not in the design.
     colour, "and 3 more lines" below (PROPOSAL); quoted lines dark black 28%, quoted lines
     light black 6% (PROPOSAL). Cancel, Paste.
   - "Close this window?", when a program runs: "**cargo** is still running and will be
-    stopped." Cancel, Close (in the danger colour, not filled).
-- The menu on the text (right click, the Menu key): Copy, Paste; without a bar also what the
-  bar's menu has.
+    stopped." Cancel, Close (in the danger colour, not filled). With several tabs it names what
+    runs in all of them: "cargo and vim are ...", "cargo, vim and 2 more are ..." (PROPOSAL);
+  - "Close this tab?", the same way: Cancel, Close tab. With nothing running a tab just closes.
+- The menu on the text (right click, the Menu key): Copy, Paste, Search, Open this folder in Files.

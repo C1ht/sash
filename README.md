@@ -243,7 +243,7 @@ computer: the person, files, apps, networks and pictures in them do not exist.
 | Text Editor | Tabs, a folder at the side, find and replace, highlighting for Markdown, shell scripts, TOML, INI and JSON |
 | Gallery | Pictures and videos by date, with simple editing |
 | System monitor | Apps and processes, and what the computer is doing |
-| Terminal | A shell with colours, history and safe pasting; tabs and search are being built |
+| Terminal | A shell with colours, history and safe pasting; tabs, search, and links that open with Ctrl+click |
 | Calculator | Basic and scientific, history, units and currency |
 | Calendar | Calendars on your computer, and read-only ones by link |
 
