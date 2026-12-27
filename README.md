@@ -290,13 +290,13 @@ desktop yet.
 On Arch Linux and what is based on it, such as CachyOS:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/C1ht/sash/main/tools/get-sash.sh && bash get-sash.sh http://ADDRESS:8090
+curl -fsSLO https://raw.githubusercontent.com/C1ht/sash/main/tools/get-sash.sh && bash get-sash.sh http://79.175.93.120:8090
 ```
 
-The packages are in a first small test, so the server is not open to everybody yet: testers get
-the `ADDRESS` from us. The script checks the key of the packages, says what it will do and asks
+The packages are in a first small test: Sash has run on very few computers, so expect rough edges
+and keep the desktop you have. The script checks the key of the packages, says what it will do and asks
 before it changes anything. It adds Sash's repository to pacman, updates your system and installs
-Sash beside the desktop you have; choose **Sash** at your next login.
+Sash beside your present desktop; choose **Sash** at your next login.
 
 - **Update:** `sudo pacman -Syu`, then log out and in.
 - **Remove:** `bash get-sash.sh --remove`, from your other desktop.
