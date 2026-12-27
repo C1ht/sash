@@ -8,6 +8,7 @@
 </p>
 <p align="center">
   <a href="#pictures">Pictures</a> |
+  <a href="#installing">Installing</a> |
   <a href="#building-and-running">Building and running</a> |
   <a href="docs/keybinds.md">Keybinds</a> |
   <a href="#status">Status</a> |
@@ -280,8 +281,25 @@ desktop yet.
   launcher work with the Orca screen reader; the rest does not yet.
 - **Input methods** (for Chinese, Japanese and others) and right-to-left text are not
   properly supported yet.
-- **Packages:** none for now; build from source.
+- **Packages:** for Arch Linux and what is based on it, in a first small test
+  ([Installing](#installing)). On anything else, build from source.
 - **Target:** Debian 13 (trixie). Development happens on Arch Linux.
+
+## Installing
+
+On Arch Linux and what is based on it, such as CachyOS:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/C1ht/sash/main/tools/get-sash.sh && bash get-sash.sh http://ADDRESS:8090
+```
+
+The packages are in a first small test, so the server is not open to everybody yet: testers get
+the `ADDRESS` from us. The script checks the key of the packages, says what it will do and asks
+before it changes anything. It adds Sash's repository to pacman, updates your system and installs
+Sash beside the desktop you have; choose **Sash** at your next login.
+
+- **Update:** `sudo pacman -Syu`, then log out and in.
+- **Remove:** `bash get-sash.sh --remove`, from your other desktop.
 
 ## Building and running
 
