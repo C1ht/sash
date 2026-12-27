@@ -1088,7 +1088,7 @@ fn it_stays_as_it_is_and_draws_what_it_fades_to() {
     let mut clock = LockScreen::clock_view(g.loader.clone(), g.clock_shown(), g.look.preset.look());
     clock.configure(SIZE);
     let paper = g.paper.as_ref().unwrap();
-    let other = paint(&mut |c| clock.draw(c, paper.wallpaper(&g.look)));
+    let other = paint(&mut |c| clock.draw(c, paper.wallpaper(&g.look, SIZE)));
     assert!(end == other && end != checking, "the clock view");
 }
 
@@ -1160,4 +1160,55 @@ fn the_status_row_shows_wifi() {
         g.system_arrived(&mut ctl);
     }
     assert_eq!(g.shown().status.muted, None);
+}
+
+/// A person who shares no picture gets the default one (owner, 2026-12-27), another display
+/// its own of it; a shared one wins; a default that does not load leaves the stand-in.
+#[test]
+fn the_default_picture_is_for_who_shares_none() {
+    let root = memory_dir("default-picture");
+    std::fs::create_dir_all(&root).unwrap();
+    let uid = crate::login_background::own_uid().unwrap();
+    let grey = |v: u8| sash_ui::wallpaper::encode_png(&[v, v, v, 255].repeat(8), (4, 2)).unwrap();
+    let file = root.join("default.png");
+    let broken = root.join("broken.png");
+    std::fs::write(&file, grey(0x40)).unwrap();
+    std::fs::write(&broken, b"no picture").unwrap();
+    let mut people = accounts();
+    people[0].uid = uid;
+    let first = |people: &[Account], default: &std::path::Path| {
+        let mut g = Greeter::new(people.to_vec(), sessions(), None, None)
+            .with_animations(false)
+            .with_default_wallpaper(default)
+            .with_backgrounds(Some(root.clone()));
+        let mut ctl = Ctl::detached();
+        g.start(&mut ctl);
+        g.event(
+            Event::Outputs(vec![output(1, true), output(2, false)]),
+            &mut ctl,
+        );
+        let (main, other) = (g.surface().unwrap(), g.others[0].1);
+        let mut corner = |surface, size: (u32, u32)| {
+            g.event(Event::Configured { surface, size }, &mut ctl);
+            let mut pixels = vec![0u8; (size.0 * size.1 * 4) as usize];
+            let area = Rect::new(0, 0, size.0 as i32, size.1 as i32);
+            g.draw(
+                surface,
+                &mut Canvas::new(&mut pixels, size.0, size.1, area).unwrap(),
+            );
+            [pixels[0], pixels[1], pixels[2]]
+        };
+        [corner(main, (1024, 640)), corner(other, (1280, 360))]
+    };
+    let c = crate::wallpaper::stand_in(sash_ui::theme::Theme::dark().tokens).0;
+    let stand_in = [c.r, c.g, c.b];
+    assert_eq!(first(&people, &file), [[0x40; 3]; 2]);
+    assert_eq!(first(&people, &broken), [stand_in; 2]);
+    assert_eq!(first(&people, &root.join("missing.jpg")), [stand_in; 2]);
+    // Their own: as before, the other display of another size has the stand-in.
+    let own = root.join("own.png");
+    std::fs::write(&own, grey(0x90)).unwrap();
+    crate::login_background::share(&root, uid, &own).unwrap();
+    assert_eq!(first(&people, &file)[0], [0x90; 3]);
+    let _ = std::fs::remove_dir_all(&root);
 }

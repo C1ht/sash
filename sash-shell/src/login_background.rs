@@ -376,6 +376,15 @@ mod tests {
         assert!(!main.contains("login_background::DIR"));
     }
 
+    /// The installed default wallpapers are named by the programs only: no test depends on
+    /// what this computer has installed.
+    #[test]
+    fn only_the_programs_name_the_default_wallpaper() {
+        for main in [include_str!("main.rs"), include_str!("greeter_main.rs")] {
+            assert_eq!(main.matches("wallpaper::Defaults::installed()").count(), 1);
+        }
+    }
+
     /// Each way to have no picture has its words.
     #[test]
     fn why_there_is_no_picture() {

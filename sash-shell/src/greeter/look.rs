@@ -13,7 +13,10 @@
 //! and all of one user's together (sash-wm applies them as one change); a refusal
 //! changes nothing here.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 use sash_ui::{Canvas, app::Ctl};
 
@@ -198,7 +201,8 @@ impl Greeter {
 
     /// Makes the picture for the chosen user unless it is made: their lock screen's as
     /// they shared it, at the main display's size as the lock screen's is (`own`: the
-    /// size drawn now, until that is known); none: the stand-in in their theme.
+    /// size drawn now, until that is known); none: the default picture (the dark one in
+    /// either appearance), else the stand-in.
     fn make_paper(&mut self, own: (u32, u32)) {
         let size = self.paper_size().unwrap_or(own);
         let uid = self.account().map(|a| a.uid);
@@ -207,6 +211,7 @@ impl Greeter {
             .as_ref()
             .is_some_and(|p| p.size == size && p.uid == uid)
         {
+            self.fit_paper(own);
             return;
         }
         let pixels = self
@@ -228,10 +233,27 @@ impl Greeter {
                 }
             };
         }
-        self.paper = Some(Paper { pixels, size, uid });
+        self.paper = Some(Paper::new(
+            pixels,
+            self.default_wallpaper.as_deref(),
+            size,
+            uid,
+        ));
+        self.fit_paper(own);
         // The glass is the old picture's.
         if let Some(screen) = &mut self.screen {
             screen.forget_glass();
+        }
+    }
+
+    /// The default picture for a display of another size, too.
+    fn fit_paper(&mut self, size: (u32, u32)) {
+        if let Some(paper) = &mut self.paper {
+            paper.fit(size);
+            let sizes = &self.sizes;
+            paper
+                .elsewhere
+                .retain(|px, _| *px == size || sizes.values().any(|(_, s)| s == px));
         }
     }
 
@@ -242,7 +264,8 @@ impl Greeter {
         let (Some(screen), Some(paper)) = (&mut self.screen, &self.paper) else {
             return;
         };
-        screen.draw(canvas, paper.wallpaper(&self.look));
+        let wallpaper = paper.wallpaper(&self.look, canvas.size());
+        screen.draw(canvas, wallpaper);
     }
 
     /// Draws another display: the lock screen's clock there, on the same picture.
@@ -251,7 +274,8 @@ impl Greeter {
         let (Some(view), Some(paper)) = (self.clocks.get_mut(&surface), &self.paper) else {
             return;
         };
-        view.draw(canvas, paper.wallpaper(&self.look));
+        let wallpaper = paper.wallpaper(&self.look, canvas.size());
+        view.draw(canvas, wallpaper);
     }
 
     /// Back from sleep: the password view, ready to type.
@@ -267,11 +291,49 @@ impl Greeter {
 }
 
 impl Paper {
-    pub(crate) fn wallpaper(&self, look: &LoginLook) -> Wallpaper<'_> {
+    /// The person's own picture, else the one in the `default` file, at `size`.
+    pub(crate) fn new(
+        own: Option<Vec<u8>>,
+        default: Option<&Path>,
+        size: (u32, u32),
+        uid: Option<u32>,
+    ) -> Self {
+        let default = default.filter(|_| own.is_none()).map(Path::to_owned);
+        let load = |file: &Path| sash_ui::wallpaper::load(file, size).ok();
+        Self {
+            pixels: own.or_else(|| default.as_deref().and_then(load)),
+            size,
+            uid,
+            default,
+            elsewhere: HashMap::new(),
+        }
+    }
+
+    /// Makes the default picture for a display of `size` as well, once.
+    pub(crate) fn fit(&mut self, size: (u32, u32)) {
+        if let Some(file) = &self.default
+            && size != self.size
+        {
+            self.elsewhere
+                .entry(size)
+                .or_insert_with(|| sash_ui::wallpaper::load(file, size).ok());
+        }
+    }
+
+    /// What a display of `size` pixels draws.
+    pub(crate) fn wallpaper(&self, look: &LoginLook, size: (u32, u32)) -> Wallpaper<'_> {
+        if let Some(Some(pixels)) = self.elsewhere.get(&size) {
+            return Wallpaper::Pixels(pixels, size);
+        }
         match &self.pixels {
             Some(pixels) => Wallpaper::Pixels(pixels, self.size),
             None => {
-                let (from, to) = crate::wallpaper::stand_in(look.theme().tokens);
+                // In the default picture's place, its appearance's: the dark one.
+                let tokens = match &self.default {
+                    Some(_) => &sash_theme::Theme::DARK,
+                    None => look.theme().tokens,
+                };
+                let (from, to) = crate::wallpaper::stand_in(tokens);
                 Wallpaper::StandIn(from, to)
             }
         }

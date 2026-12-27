@@ -2,7 +2,8 @@
 
 //! The wallpaper (docs/plan.md, "Usable desktop", decision 1): a background-layer
 //! surface over the whole output, drawn by the shell so the compositor never decodes
-//! an image. Until a wallpaper is chosen (D6) it is the labelled stand-in: a diagonal
+//! an image. Until a wallpaper is chosen (D6) it is the default picture
+//! (`sash_ui::wallpaper::Defaults`), and without that the labelled stand-in: a diagonal
 //! gradient between two spec tokens (dark: the chrome colour to the accent tile;
 //! light: raised to the light accent tile). Drawn once per size; nothing animates.
 

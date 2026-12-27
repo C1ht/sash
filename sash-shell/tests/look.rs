@@ -1579,6 +1579,30 @@ fn the_dock_with_sash_apps() {
     golden("dock-sash-apps-dark-x1", &pixels, w, h);
 }
 
+/// A new user's dock (owner, 2026-12-27): the first pins, nothing open. There is no browser,
+/// whose icon would be this computer's own.
+#[test]
+fn a_new_users_dock() {
+    let mut apps = Apps::from_entries(Vec::new());
+    apps.add_settings();
+    apps.add_files();
+    apps.add_software();
+    apps.add_terminal();
+    apps.set_pinned_ids(&sash_shell::pins::FIRST.map(str::to_owned));
+    let loader = Rc::new(RefCell::new(IconLoader::system()));
+    for (theme, name) in [(Theme::dark(), "dark"), (Theme::light(), "light")] {
+        let mut dock = Dock::new(theme, loader.clone(), dock::Side::Bottom);
+        dock.update(&apps, &HashMap::new(), false, None);
+        let (w, h) = (dock.width(), dock::HEIGHT as u32);
+        View::configure(&mut dock.ui, (w, h));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut canvas =
+            Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).expect("canvas");
+        dock.ui.draw(&mut canvas);
+        golden(&format!("dock-first-{name}-x1"), &pixels, w, h);
+    }
+}
+
 /// The window switcher's panel (the owner's mockup 31): three windows (a tall one, a
 /// wide one, a screen-shaped one) with the second selected, dark and light at scale 1
 /// and dark at 1.5 and 2. Drawn over nothing; sash-wm draws the previews into the
@@ -2070,11 +2094,11 @@ mod login_screen {
 }
 
 /// The keyring's dialog (owner, 2026-12-22; docs/design.md, "Keyring dialog"): opening a
-/// keyring after a wrong password, and a new password with the extra choice. Dark and
-/// light at scale 1, dark at 1.5 and 2; no accessibility issue.
+/// keyring after a wrong password, and a new password with the extra choice, in a service's
+/// words; the login keyring's two questions in Sash's own. Dark and light at scale 1, dark at 1.5 and 2; no accessibility issue.
 #[test]
 fn the_keyring_dialog() {
-    use sash_shell::keyring::{Ask, Kind, Shown, dialog::Dialog};
+    use sash_shell::keyring::{Ask, Kind, Shown, dialog::Dialog, in_own_words};
     use sash_text::ClientText;
     let unlock = Shown {
         ask: Ask {
@@ -2119,7 +2143,17 @@ fn the_keyring_dialog() {
         assert!(d.ui.issues().is_empty(), "{:?}", d.ui.issues());
         (pixels, pw, ph)
     };
-    for (shown, name) in [(&unlock, "keyring-unlock"), (&new, "keyring-new")] {
+    let mut login = unlock.clone();
+    login.ask.warning = ClientText::default();
+    let mut choose = login.clone();
+    login.ask = in_own_words(login.ask, false);
+    choose.ask = in_own_words(choose.ask, true);
+    for (shown, name) in [
+        (&unlock, "keyring-unlock"),
+        (&new, "keyring-new"),
+        (&login, "keyring-login"),
+        (&choose, "keyring-choose"),
+    ] {
         let mut d = Dialog::new(Theme::dark(), shown);
         d.ui.type_text("made-up-secret", std::time::Duration::ZERO);
         for (scale, size) in [(1.0, "x1"), (1.5, "x1_5"), (2.0, "x2")] {

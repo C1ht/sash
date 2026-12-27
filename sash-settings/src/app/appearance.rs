@@ -178,23 +178,22 @@ impl SettingsApp {
         let chosen = self.value("wallpaper").to_owned();
         let state = &self.own.appearance;
         let picked = state.present.clone();
-        let system: Vec<(String, ClientText)> = self
+        let mut system: Vec<String> = self
             .wallpapers
             .iter()
             .filter(|w| sources::is_system(&w.path))
-            .take(SYSTEM_PICTURES)
-            .map(|w| (w.path.clone(), w.name.clone()))
+            .map(|w| w.path.clone())
             .collect();
-        let name_of = |path: &str| {
-            Path::new(path)
-                .file_name()
-                .map(|n| ClientText::new(n.to_string_lossy().as_bytes()))
-                .unwrap_or_else(|| ClientText::new(b""))
-        };
+        // Sash's own first.
+        system.sort_by_key(|p| match &self.default_wallpaper {
+            Some(d) => Path::new(p) != d.light && Path::new(p) != d.dark,
+            None => true,
+        });
+        system.truncate(SYSTEM_PICTURES);
         let note: Text = if chosen.is_empty() {
             "Default".into()
         } else {
-            name_of(&chosen).into()
+            self.picture_name(&chosen)
         };
         let header = self.section(column, "Wallpaper", Some(note));
         let add = controls::add_button(
@@ -225,15 +224,16 @@ impl SettingsApp {
         }
         // (path, name, removable)
         let mut cells: Vec<(String, Text, bool)> = vec![(String::new(), "Default".into(), false)];
-        let known = |p: &str| picked.iter().any(|x| x == p) || system.iter().any(|(x, _)| x == p);
+        let known = |p: &str| picked.iter().any(|x| x == p) || system.iter().any(|x| x == p);
         if !chosen.is_empty() && !known(&chosen) {
-            cells.push((chosen.clone(), name_of(&chosen).into(), false));
+            cells.push((chosen.clone(), self.picture_name(&chosen), false));
         }
         for p in &picked {
-            cells.push((p.clone(), name_of(p).into(), true));
+            cells.push((p.clone(), self.picture_name(p), true));
         }
-        for (p, name) in system {
-            cells.push((p, name.into(), false));
+        for p in system {
+            let name = self.picture_name(&p);
+            cells.push((p, name, false));
         }
         let grid = self.ui.add(
             column,
@@ -356,12 +356,12 @@ impl SettingsApp {
                 .group()
                 .named("Pictures"),
         );
-        let items: Vec<(String, ClientText)> = self
+        let items: Vec<(String, Text)> = self
             .wallpapers
             .iter()
             .skip(page * per_page)
             .take(per_page)
-            .map(|w| (w.path.clone(), w.name.clone()))
+            .map(|w| (w.path.clone(), self.picture_name(&w.path)))
             .collect();
         for chunk in items.chunks(GALLERY_COLUMNS) {
             let row = self

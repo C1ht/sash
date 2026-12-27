@@ -46,6 +46,7 @@ mod account;
 pub mod arrival;
 mod auth;
 mod cast;
+mod default_wallpaper;
 mod desktop;
 mod dock_input;
 mod dock_menus;
@@ -377,7 +378,11 @@ pub struct Shell {
     /// The settings as the compositor sent them (sash_settings_v1).
     pub settings: HashMap<String, String>,
     /// The chosen wallpaper and its picture at the surface's size.
+    /// (None chosen: the default picture's file, if the shell has one.)
     wallpaper_path: String,
+    /// The default picture, and its pictures for the displays of another size than the
+    /// main one's (default_wallpaper.rs).
+    default_wallpaper: default_wallpaper::DefaultWallpaper,
     wallpaper_pixels: Option<Vec<u8>>,
     /// What `wallpaper_pixels` was decoded for (also when it did not load: it is not
     /// tried again for the same file and size), and the worker decoding the newest
@@ -917,6 +922,7 @@ impl Shell {
             loader,
             settings: HashMap::new(),
             wallpaper_path: String::new(),
+            default_wallpaper: Default::default(),
             wallpaper_pixels: None,
             wallpaper_shown: None,
             load_wallpaper: std::sync::Arc::new(sash_ui::wallpaper::load),
@@ -1025,8 +1031,19 @@ impl Shell {
     /// pixels: known before any surface is, so the picture is decoded sooner. The
     /// surface's own size counts once it has one.
     fn expected_wallpaper(&self) -> Option<((u32, u32), (u32, u32))> {
+        self.expected_size(self.settings.get("monitors.primary")?)
+    }
+
+    /// Every display's size in pixels as the settings tell it.
+    fn expected_sizes(&self) -> Vec<(u32, u32)> {
+        let all = self.settings.get("monitors").map_or("", String::as_str);
+        all.split(',')
+            .filter_map(|connector| Some(self.expected_size(connector)?.1))
+            .collect()
+    }
+
+    fn expected_size(&self, connector: &str) -> Option<((u32, u32), (u32, u32))> {
         let get = |key: &str| self.settings.get(key).map(String::as_str);
-        let connector = get("monitors.primary")?;
         let (w, h) = get(&format!("monitor.{connector}.logical"))?.split_once('x')?;
         let size: (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
         let scale: f64 = get(&format!("monitor.{connector}.scale"))?.parse().ok()?;
@@ -1052,6 +1069,7 @@ impl Shell {
         if active != active_before {
             self.lock_follow_active(ctl);
         }
+        self.sync_default_wallpaper(ctl);
     }
 
     /// The other monitors' lock surfaces that show the clock (tests).
@@ -1112,10 +1130,15 @@ impl Shell {
     }
 
     fn draw_plain_wallpaper(&self, canvas: &mut Canvas) {
-        let (w, h) = self.wallpaper_px;
-        match self.desktop_pixels() {
-            Some(pixels) if canvas.size() == (w, h) => canvas.pixels(pixels, w, h, 0, 0),
-            _ => {
+        let (w, h) = canvas.size();
+        let pixels = if (w, h) == self.wallpaper_px {
+            self.desktop_pixels()
+        } else {
+            self.default_wallpaper.pixels(&self.wallpaper_path, (w, h))
+        };
+        match pixels {
+            Some(pixels) => canvas.pixels(pixels, w, h, 0, 0),
+            None => {
                 let (from, to) = wallpaper::stand_in(self.theme.tokens);
                 wallpaper::draw_gradient(canvas, canvas.size(), from, to);
             }
@@ -1812,7 +1835,9 @@ impl Shell {
         let autohide = get("dock.autohide") == "on";
         let tray_shown = get("dock.tray") != "off";
         let workspaces_shown = get("dock.workspaces") != "off";
-        let wallpaper = get("wallpaper").to_owned();
+        let wallpaper = self
+            .default_wallpaper
+            .or_chosen(get("wallpaper"), theme.tokens.mode);
         if let (Some(menu), Some(surface)) = (&mut self.menu, self.menu_surface) {
             menu.follow_settings(autohide, workspaces_shown);
             for rect in menu.ui.take_damage().rects() {
@@ -2043,6 +2068,7 @@ impl Shell {
                 self.wallpaper_size = size;
                 self.wallpaper_px = px;
             }
+            self.dark_default_from_lock(ctl);
             self.load_wallpaper(ctl);
         }
         // The lock preset in use: its widgets and its picture (made ready at once, so
@@ -2066,7 +2092,13 @@ impl Shell {
             let scale = self.lock_scale;
             self.prepare_lock_glass(scale);
             self.damage_lock(ctl);
+        } else if self.wallpaper_job.is_none() {
+            // The default's file was chosen, or no longer is: the desktop is the same, the
+            // lock screen may not be. (Nothing to do when it is made already.)
+            let scale = self.lock_scale;
+            self.prepare_lock_glass(scale);
         }
+        self.sync_default_wallpaper(ctl);
         self.share_login_background();
         self.share_login_keyboard();
         self.share_login_look_soon(ctl);
@@ -2082,10 +2114,16 @@ impl Shell {
         let Some(dir) = self.login_backgrounds.clone() else {
             return;
         };
-        if !self.lock_source().is_empty() {
+        // The login screen has the default picture itself.
+        let default = self.lock_default_plain().is_some();
+        if !default && !self.lock_source().is_empty() {
             return;
         }
-        let picture = self.wallpaper_path.clone();
+        let picture = if default {
+            String::new()
+        } else {
+            self.wallpaper_path.clone()
+        };
         if self.shared_background.as_ref() == Some(&picture) {
             return;
         }
@@ -2175,7 +2213,7 @@ impl Shell {
     /// The picture the lock screen shows, as a key: "" for the desktop's as it is, else
     /// what it is made from (never logged).
     pub(super) fn lock_source(&self) -> String {
-        let p = &self.lock_picture;
+        let p = self.lock_picture_made();
         match &p.from {
             PictureFrom::Desktop if p.blur == 0 => String::new(),
             PictureFrom::Own(path) if p.blur == 0 && *path == self.wallpaper_path => String::new(),
@@ -2210,18 +2248,21 @@ impl Shell {
                 (None, Some(glass))
             })
         } else {
-            let picture = self.lock_picture.clone();
-            let desktop = self.desktop_pixels().cloned();
+            let picture = self.lock_picture_made();
+            let from_desktop = picture.from == PictureFrom::Desktop;
+            let desktop = self.desktop_pixels().filter(|_| from_desktop).cloned();
             // The desktop's picture blurred waits for the desktop's (load_wallpaper asks
             // again).
-            if picture.from == PictureFrom::Desktop && desktop.is_none() {
+            if from_desktop && desktop.is_none() {
                 return;
             }
             let turn = self.folder_turn;
             // The login screen gets this picture as the lock screen draws it.
+            // (The default as it is: it has that itself.)
             let share = self
                 .login_backgrounds
                 .clone()
+                .filter(|_| self.lock_default_plain().is_none())
                 .zip(crate::login_background::own_uid());
             if share.is_some() {
                 self.shared_background = Some(source.clone());
@@ -2269,6 +2310,8 @@ impl Shell {
             if !source.is_empty() {
                 match pixels {
                     Some(pixels) => self.lock_pixels = Some((source.clone(), pixels)),
+                    // No default picture: nothing to say.
+                    None if self.lock_default().is_some() => {}
                     None => eprintln!(
                         "sash-shell: the lock screen's picture did not load; the desktop's shows"
                     ),
@@ -2314,7 +2357,7 @@ impl Shell {
         !source.is_empty() && self.lock_pixels.as_ref().is_some_and(|(p, _)| *p == source)
     }
 
-    /// Whether a chosen wallpaper picture is shown (not the stand-in).
+    /// Whether the chosen or the default picture is shown (not the stand-in).
     pub fn wallpaper_loaded(&self) -> bool {
         self.desktop_pixels().is_some()
             && self
@@ -2328,6 +2371,7 @@ impl Shell {
     /// the new one is ready, and a newer request supersedes an older one. A file that
     /// does not load leaves the stand-in (one line on stderr, never the path).
     fn load_wallpaper(&mut self, ctl: &mut Ctl) {
+        self.sync_default_wallpaper(ctl);
         if self.wallpaper_path.is_empty() || self.wallpaper_px.0 == 0 {
             self.wallpaper_job = None;
             if self.wallpaper_pixels.is_some() || self.wallpaper_shown.is_some() {
@@ -2362,14 +2406,19 @@ impl Shell {
         let waker = ctl.waker();
         let (path, px) = key.clone();
         let load = self.load_wallpaper.clone();
+        let is_default = self.default_wallpaper.in_use();
         let spawned = std::thread::Builder::new()
             .name("wallpaper".into())
             .spawn(move || {
                 let decoded = match load(std::path::Path::new(&path), px) {
                     Ok(pixels) => Some(pixels),
+                    // No default picture is installed: nothing to say.
+                    Err(sash_ui::wallpaper::WallpaperError::Read) if is_default => None,
                     Err(err) => {
+                        let which = if is_default { "default " } else { "" };
                         eprintln!(
-                            "sash-shell: the wallpaper did not load ({err:?}); the default shows"
+                            "sash-shell: the {which}wallpaper did not load ({err:?}); \
+                             the stand-in shows"
                         );
                         None
                     }
@@ -2396,11 +2445,13 @@ impl Shell {
         if key != (self.wallpaper_path.clone(), self.wallpaper_px) {
             return;
         }
-        self.wallpaper_pixels = decoded;
-        self.wallpaper_shown = Some(key);
-        self.lock_glass = None;
-        self.lock_pixels = None;
-        self.glass_job = None;
+        let old = std::mem::replace(&mut self.wallpaper_pixels, decoded);
+        let shown = self.wallpaper_shown.replace(key);
+        if !self.lock_keeps_pictures(old, shown) {
+            self.lock_glass = None;
+            self.lock_pixels = None;
+            self.glass_job = None;
+        }
         if let Some(surface) = self.wallpaper_surface {
             ctl.damage_all(surface);
         }
@@ -4103,6 +4154,7 @@ impl Shell {
                     self.output_sizes.insert(*output, size);
                     // How long that monitor's dock may be.
                     self.refresh_dock(ctl);
+                    self.sync_default_wallpaper(ctl);
                 } else if Some(surface) == self.wallpaper_surface {
                     let new = self.wallpaper_size != size;
                     self.wallpaper_size = size;
@@ -4932,6 +4984,7 @@ impl Shell {
                 }
                 if tag == WALLPAPER_WAKE {
                     self.wallpaper_arrived(ctl);
+                    self.default_wallpaper_arrived(ctl);
                 }
                 if tag == drives::DRIVES_WAKE {
                     self.drives_arrived(ctl);

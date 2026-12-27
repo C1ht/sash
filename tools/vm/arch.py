@@ -321,61 +321,152 @@ print("opened", keeper.unlock_sync([keyring])[0])
 """
 
 
+def log_in_anew(name):
+    """Out of every login, this serial line's too, and in again with start-sash: what keeps the
+    passwords ends with the last one."""
+    log_out()
+    was = as_user("busctl --user status org.freedesktop.secrets | sed -n 's/^PID=//p'")
+    vm.write(f"loginctl terminate-user {WHO}\n")
+    time.sleep(15)
+    log_in_on_the_serial_line()
+    check(f"{name}: logged out for good, the keyring's program has ended",
+          was not in ("", "0") and not run(f"ls -d /proc/{was} 2> /dev/null"), was)
+    run("rm -f /tmp/auto")
+    start_sash()
+    desktop(name)
+
+
+def read_at_login():
+    """An app of the person's that starts with the desktop and reads what was saved."""
+    run("printf '[Desktop Entry]\\nType=Application\\nName=Quagga\\nExec=quagga\\n' "
+        "> /etc/xdg/autostart/quagga.desktop")
+    run(f"printf '%s\\n' '#!/bin/sh' '{READ} > /tmp/auto.out 2>&1' "
+        "'echo $? $(cat /tmp/auto.out) > /tmp/auto' > /usr/local/bin/quagga; "
+        "chmod 755 /usr/local/bin/quagga")
+
+
+def session_type():
+    """logind's, of the person's session on the console Sash is started on."""
+    return run("for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
+               "[ \"$(loginctl show-session $s -P TTY)\" != tty3 ] || "
+               "loginctl show-session $s -P Type; done")
+
+
+def asked_at_login(name):
+    """After a new login Sash asks by itself; a wrong password, then the right one."""
+    check(f"{name}: Sash asks at the login, and the startup app waits",
+          answer("auto", 5) == "no answer", answer("auto", 1))
+    shot(f"{name}-asked")
+    vm.type_text("wrong\n")
+    time.sleep(3)
+    shot(f"{name}-wrong")
+    check(f"{name}: a wrong password is asked again", answer("auto", 1) == "no answer",
+          answer("auto", 1))
+    vm.type_text("blueberry\n")
+    check(f"{name}: the right one, and the startup app finds what was saved",
+          answer("auto") == "0 made up", answer("auto", 1))
+    time.sleep(1)
+    shot(f"{name}-open")
+    ask(READ, "read")
+    check(f"{name}: and so does an app opened later", answer("read") == "0 made up",
+          answer("read", 1))
+
+
 def keyring():
     """oo7 as a beginner meets it: nothing switched on, no login screen that opens it."""
     unit = as_user("systemctl --user show -p ActiveState,UnitFileState oo7-daemon")
     check("Sash started oo7, nothing enabled it", "ActiveState=active" in unit
           and "UnitFileState=disabled" in unit, unit.replace("\n", " "))
+    check("logind has the session as a desktop's", session_type() == "wayland", session_type())
     ask(STORE, "store")
     shot("20-the-first-password")
     check("the first password an app saves waits for the person", answer("store", 1) == "no answer",
           answer("store", 1))
     vm.type_text("blueberry\n")
-    check("one password typed once, and it is saved", answer("store").startswith("0"),
-          answer("store", 1))
+    time.sleep(1)
+    check("one is chosen by typing it twice", answer("store", 1) == "no answer", answer("store", 1))
+    vm.type_text("blueberry\n")
+    check("then it is saved", answer("store").startswith("0"), answer("store", 1))
     shot("21-saved")
     ask(READ, "read", terminal=True)
     check("read again with no question, from the Terminal", answer("read") == "0 made up",
           answer("read", 1))
     log_out()
-    # Out of every login, this serial line's too, and in again: oo7 ends with the last one.
-    was = as_user("systemctl --user show -P MainPID oo7-daemon")
-    vm.write(f"loginctl terminate-user {WHO}\n")
-    time.sleep(15)
-    log_in_on_the_serial_line()
-    check("logged out for good, oo7 has ended",
-          was not in ("", "0") and not run(f"ls -d /proc/{was} 2> /dev/null"), was)
-    start_sash()
-    desktop("22-the-next-login")
-    # oo7 0.7.3 hides what a closed keyring has (its issue 614): the app hears "nothing
-    # saved" and nobody is asked. Said here, not failed; to be a check when oo7 mends it.
+    check("after Sash the console is a console again", session_type() == "tty", session_type())
+    print("      left in the user's systemd:", as_user("systemctl --user show-environment "
+          "| grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=' "
+          "| paste -sd' '"), flush=True)
+    read_at_login()
+    log_in_anew("22-next-login")
+    asked_at_login("22-next-login")
+
+    log_in_anew("23-no-answer")
+    begun = time.monotonic()
+    check("the question stays, the startup app waits", answer("auto", 20) == "no answer")
+    came = answer("auto", 75)
+    check("a person who does not answer still gets it", came != "no answer",
+          f"{came}, {time.monotonic() - begun:.0f} s later")
+    shot("23-no-answer-later")
+    vm.keys("esc")
+
+    log_in_anew("24-cancel")
+    vm.keys("esc")
+    check("Cancel: the startup app comes at once", answer("auto", 5) != "no answer",
+          answer("auto", 1))
+    time.sleep(5)
+    shot("24-cancel-later")
+    # oo7 0.7.3 hides what a closed keyring has (its issue 614) and, after a Cancel, cannot
+    # open it until it is started again (748): said here, not failed.
     ask(READ, "read")
-    shot("23-reading-at-the-next-login")
-    print("      reading after a new login:", answer("read", 1), flush=True)
+    print("      reading after a Cancel:", answer("read", 1), flush=True)
     vm.keys("esc")
     run("cat > /usr/local/bin/unlock.py << 'E'\n" + UNLOCK_PY + "E\ntrue")
     ask(UNLOCK, "open")
-    shot("24-opening-it")
-    check("an app that opens the keyring first: it asks", answer("open", 1) == "no answer",
-          answer("open", 1))
-    vm.type_text("wrong\n")
-    time.sleep(3)
-    shot("25-a-wrong-password")
-    check("a wrong password is asked again", answer("open", 1) == "no answer", answer("open", 1))
+    shot("25-an-app-after-the-cancel")
+    print("      an app that opens it after a Cancel:", answer("open", 1), flush=True)
+    vm.keys("esc")
+
+
+def gnome():
+    """gnome-keyring and no oo7, with nothing saved yet."""
+    log_out()
+    works(f"{PACMAN} -S --needed --asdeps gnome-keyring && {PACMAN} -Rdd oo7",
+          "gnome-keyring in oo7's place")
+    run(f"rm -rf /home/{WHO}/.local/share/keyrings")
+    read_at_login()
+    vm.write(f"loginctl terminate-user {WHO}\n")
+    time.sleep(15)
+    log_in_on_the_serial_line()
+    start_sash()
+    desktop("30-gnome-first-login")
+    ask(STORE, "store")
+    shot("30-gnome-first-password")
     vm.type_text("blueberry\n")
-    check("and the right one opens it", answer("open") == "0 opened 1", answer("open", 1))
-    ask(READ, "read")
-    check("then what was saved is there", answer("read") == "0 made up", answer("read", 1))
-    as_user("systemctl --user restart oo7-daemon")
     time.sleep(1)
-    ask(UNLOCK, "open")
-    check("closed again, it asks", answer("open", 1) == "no answer", answer("open", 1))
+    vm.type_text("blueberry\n")
+    check("gnome-keyring: a password is chosen, and one is saved", answer("store").startswith("0"),
+          answer("store", 1))
+    shot("30-gnome-saved")
+    log_in_anew("31-gnome-next-login")
+    asked_at_login("31-gnome-next-login")
+    log_in_anew("32-gnome-cancel")
     vm.keys("esc")
-    print("      Cancel:", answer("open"), flush=True)
-    ask(UNLOCK, "open")
-    shot("26-after-a-cancel")
-    print("      opening it again after a Cancel:", answer("open", 1), flush=True)
+    # The app then asks gnome-keyring itself, which asks the person in its own words.
+    check("gnome-keyring, Cancel: the startup app comes",
+          until(lambda: run("pgrep -x quagga"), 5))
+    time.sleep(5)
+    shot("32-gnome-cancel-later")
     vm.keys("esc")
+    said = answer("auto", 10)
+    check("and a Cancel there is its answer", said not in ("no answer", "0 made up"), said)
+    log_out()
+    works(f"{PACMAN} -S --asexplicit oo7 && {PACMAN} -Rns gnome-keyring", "oo7 back in its place")
+    run(f"rm -rf /home/{WHO}/.local/share/keyrings")
+    vm.write(f"loginctl terminate-user {WHO}\n")
+    time.sleep(15)
+    log_in_on_the_serial_line()
+    start_sash()
+    desktop("33-oo7-again")
 
 
 def update():
@@ -424,7 +515,20 @@ def login_screen():
           answer("store", 5).startswith("0"), answer("store", 1))
     vm.keys("esc")
     check("logging out goes back to the login screen",
-          log_out() and until(lambda: "sash-greeter" in run("ps -eo comm"), 20))
+          log_out() and until(lambda: "sash-greeter" in run("ps -eo comm"), 20),
+          run("ps -eo user,comm | grep sash | paste -sd,"))
+    # Again, with a keyring that was closed in between: the login's password opens it.
+    read_at_login()
+    run(f"systemctl stop user@$(id -u {WHO}); rm -f /tmp/auto", 60)
+    until(clock_drawn, 20)
+    time.sleep(2)
+    vm.keys("spc")
+    time.sleep(0.7)
+    vm.type_text(f"{WHO}\n")
+    desktop("28-sash-dm-next-login")
+    check("the next login there: the startup app reads it with no question",
+          answer("auto", 10) == "0 made up", answer("auto", 1))
+    log_out()
     run("systemctl stop sash-dm-try", 60)
     works(f"{PACMAN} -Rns sash-dm", "removing the login screen")
     vm.keys("ctrl", "alt", "f3")
@@ -493,7 +597,7 @@ def switch():
 
 set_up()
 try:
-    for part in (install, first_start, keyring, update, login_screen, remove, switch):
+    for part in (install, first_start, keyring, gnome, update, login_screen, remove, switch):
         if not ONLY or part.__name__ in ONLY:
             print(f"== {part.__name__}", flush=True)
             part()

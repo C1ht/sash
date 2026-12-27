@@ -68,7 +68,7 @@ every login (docs/plan.md, "start-sash").
 
 **Saved passwords.** The keyring opens by itself only when the login hands it the password, and
 on a text console only `/etc/pam.d/login` can do that. Without it nothing is lost: the keyring
-starts locked and Sash asks for its password when an app first needs it. To have it open by
+starts locked and Sash asks for its password once, right after the login. To have it open by
 itself, add these lines to `/etc/pam.d/login` as root, each after the other lines of its kind.
 Keep a root shell open until a login on another console has worked. For oo7:
 

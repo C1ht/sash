@@ -345,8 +345,52 @@ impl Engine {
 
     pub fn selected(&self) -> Option<String> {
         // `settle` keeps it inside the text; were it not, copying is no reason to end.
-        let text = catch_unwind(AssertUnwindSafe(|| self.term.selection_to_string()));
+        let text = catch_unwind(AssertUnwindSafe(|| self.copied()));
         text.ok().flatten().filter(|t| !t.is_empty())
+    }
+
+    /// The text of what is selected, line by line. (Ours: the engine's `selection_to_string`
+    /// in 0.26.0 goes wrong at two halves of wide letters. For one that did not fit at the
+    /// end of the last line it takes the letter of the line above, not below, and it counts
+    /// to before a line that starts with a second half.)
+    fn copied(&self) -> Option<String> {
+        let selection = self.term.selection.as_ref()?;
+        let range = selection.to_range(&self.term)?;
+        let (grid, start, mut end) = (self.term.grid(), range.start, range.end);
+        let last = Column(grid.columns() - 1);
+        let no_fit = |p: Point| grid[p].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        if no_fit(end) && end.line < grid.bottommost_line() {
+            let below = Point::new(end.line + 1, Column(0));
+            if grid[below].flags.contains(Flags::WIDE_CHAR) {
+                end = below;
+            }
+        }
+        let mut text = String::new();
+        for line in (start.line.0..=end.line.0).map(Line) {
+            let first = line == start.line;
+            let mut from = Point::new(line, if first { start.column } else { Column(0) });
+            let mut to = Point::new(line, if line == end.line { end.column } else { last });
+            let whole = to.column == last;
+            if from.column == 0 && grid[from].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                from.column += 1;
+            }
+            if whole && no_fit(to) {
+                to.column -= 1;
+            }
+            if from.column <= to.column {
+                text += &self.term.bounds_to_string(from, to);
+            }
+            if whole && !grid[line][last].flags.contains(Flags::WRAPLINE) {
+                text.push('\n');
+            }
+        }
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text)
     }
 
     /// The word at `at`, over wrapped lines: its first and last cell. (Ours: the engine's

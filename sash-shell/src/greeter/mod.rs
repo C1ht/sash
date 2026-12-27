@@ -165,6 +165,7 @@ pub struct Greeter {
     logind: Option<Logind>,
     /// Where users' lock screens are shared (main.rs only; None in tests).
     backgrounds: Option<PathBuf>,
+    default_wallpaper: Option<PathBuf>,
     /// The chosen user's keyboard layout as their shell shared it; empty: the system's.
     keyboard: crate::login_background::Keyboard,
     pictures: Option<Receiver<(usize, Art)>>,
@@ -184,12 +185,16 @@ pub struct Greeter {
 /// A surface's logical size and its buffer's.
 type Dimensions = ((u32, u32), (u32, u32));
 
-/// The chosen user's lock screen picture (login_background; None: they have none) at a
-/// size, and whose it is.
+/// The chosen user's lock screen picture (login_background), else the default one, at a size,
+/// and whose it is. None: neither, the stand-in shows.
 pub(crate) struct Paper {
     pub(crate) pixels: Option<Vec<u8>>,
     pub(crate) size: (u32, u32),
     pub(crate) uid: Option<u32>,
+    /// The default picture's file when it is that one, and its pictures for the displays of
+    /// another size (`fit`; None: it did not load).
+    pub(crate) default: Option<PathBuf>,
+    pub(crate) elsewhere: HashMap<(u32, u32), Option<Vec<u8>>>,
 }
 
 impl Greeter {
@@ -244,6 +249,7 @@ impl Greeter {
             follow_logind: false,
             logind: None,
             backgrounds: None,
+            default_wallpaper: None,
             keyboard: Default::default(),
             pictures: None,
             fetch_pictures: false,
@@ -285,6 +291,12 @@ impl Greeter {
     /// Each user's lock screen as shared in `dir` (login_background, login_look).
     pub fn with_backgrounds(mut self, dir: Option<PathBuf>) -> Self {
         self.backgrounds = dir;
+        self
+    }
+
+    /// The picture for a person who shares none (greeter_main.rs only; else the stand-in).
+    pub fn with_default_wallpaper(mut self, file: &std::path::Path) -> Self {
+        self.default_wallpaper = Some(file.to_owned());
         self
     }
 

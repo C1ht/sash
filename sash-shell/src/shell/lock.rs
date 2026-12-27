@@ -12,6 +12,7 @@
 //! plays, and its buttons are calls to the player (never input to a window).
 
 use std::{
+    path::Path,
     rc::Rc,
     sync::mpsc::{Receiver, channel},
     time::{Duration, Instant},
@@ -513,20 +514,27 @@ impl Shell {
     pub(super) fn lock_clock_draw(&mut self, surface: SurfaceId, canvas: &mut sash_ui::Canvas) {
         // A picture made meanwhile is taken up (as the lock screen's own drawing does).
         let _ = self.ready_lock_glass();
-        let stand_in = crate::wallpaper::stand_in(self.theme.tokens);
+        let (stand_in, may) = (self.lock_stand_in(), self.lock_may_show_desktop());
         let source = self.lock_source();
         let own = self
             .lock_pixels
             .as_ref()
             .filter(|(p, _)| !source.is_empty() && *p == source)
             .map(|(_, px)| px);
-        let wallpaper = match own.or(super::desktop_pixels_of(
+        // The default picture is made for each display's size.
+        let size = canvas.size();
+        let dark = self.lock_default_plain().map(Path::to_owned);
+        let elsewhere = dark.and_then(|d| self.default_wallpaper.ready(&d, size));
+        let desktop = super::desktop_pixels_of(
             &self.wallpaper_pixels,
             &self.wallpaper_shown,
             self.wallpaper_px,
-        )) {
-            Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
-            None => Wallpaper::StandIn(stand_in.0, stand_in.1),
+        )
+        .filter(|_| may);
+        let wallpaper = match (elsewhere, own.or(desktop)) {
+            (Some((pixels, _)), _) => Wallpaper::Pixels(pixels, size),
+            (None, Some(pixels)) => Wallpaper::Pixels(pixels, self.wallpaper_px),
+            _ => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };
         if let Some(view) = self.lock_clocks.get_mut(&surface) {
             view.draw(canvas, wallpaper);
@@ -762,7 +770,7 @@ impl Shell {
     }
 
     pub(super) fn lock_draw(&mut self, canvas: &mut sash_ui::Canvas) {
-        let stand_in = crate::wallpaper::stand_in(self.theme.tokens);
+        let (stand_in, may) = (self.lock_stand_in(), self.lock_may_show_desktop());
         if self.lock.screen.is_none() {
             return;
         }
@@ -775,6 +783,10 @@ impl Shell {
             .as_ref()
             .filter(|(p, _)| !source.is_empty() && *p == source)
             .map(|(_, px)| px);
+        // On a display of another size: the default picture made for it, and its glass.
+        let size = canvas.size();
+        let dark = self.lock_default_plain().map(Path::to_owned);
+        let elsewhere = dark.and_then(|d| self.default_wallpaper.ready(&d, size));
         let drawn = if own.is_some() { source } else { String::new() };
         let Some(screen) = &mut self.lock.screen else {
             return;
@@ -783,18 +795,23 @@ impl Shell {
             screen.forget_glass();
             self.lock.drawn = drawn.clone();
         }
-        if let Some((made_for, glass)) = ready
+        if let Some((_, glass)) = elsewhere {
+            screen.set_glass(glass.clone());
+        } else if let Some((made_for, glass)) = ready
             && made_for == drawn
         {
             screen.set_glass(glass);
         }
-        let wallpaper = match own.or(super::desktop_pixels_of(
+        let desktop = super::desktop_pixels_of(
             &self.wallpaper_pixels,
             &self.wallpaper_shown,
             self.wallpaper_px,
-        )) {
-            Some(pixels) => Wallpaper::Pixels(pixels, self.wallpaper_px),
-            None => Wallpaper::StandIn(stand_in.0, stand_in.1),
+        )
+        .filter(|_| may);
+        let wallpaper = match (elsewhere, own.or(desktop)) {
+            (Some((pixels, _)), _) => Wallpaper::Pixels(pixels, size),
+            (None, Some(pixels)) => Wallpaper::Pixels(pixels, self.wallpaper_px),
+            (None, None) => Wallpaper::StandIn(stand_in.0, stand_in.1),
         };
         screen.draw(canvas, wallpaper);
     }

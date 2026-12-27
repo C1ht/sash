@@ -44,6 +44,8 @@
 # - Installs Sash's icon theme (data/icons/Sash, generated the same way) into
 #   /usr/share/icons/Sash: only the window button shapes, for apps that take them from the
 #   icon theme (owner, 2026-12-25). No other icon theme is touched.
+# - Installs Sash's wallpapers (data/backgrounds) into /usr/share/backgrounds/sash (owner,
+#   2026-12-27): default-light.jpg and default-dark.jpg show while none is chosen. Every run, like the themes.
 # - Removes the stray /usr/bin/sash-*.d files an older install command copied by a glob
 #   (cargo's dependency lists, not programs).
 # - Where ananicy-cpp is used, installs data/ananicy/sash.rules so the session does not
@@ -240,6 +242,11 @@ echo "== installing the window button icons into /usr/share/icons/Sash"
         "/usr/share/icons/Sash/${file#./}"
 done
 sudo rm -f -- /usr/share/icons/Sash/icon-theme.cache
+# The wallpapers (owner, 2026-12-27): one for each appearance shows while none is chosen.
+for picture in default-light.jpg default-dark.jpg; do
+    sudo install -o root -g root -m 0644 -D "data/backgrounds/$picture" \
+        "/usr/share/backgrounds/sash/$picture"
+done
 # DM Sans, the interface font the GTK themes and the portal's font-name ask for, with
 # its licence beside it (SIL OFL 1.1).
 sudo install -o root -g root -m 0644 -D "sash-text/fonts/DMSans[opsz,wght].ttf" \

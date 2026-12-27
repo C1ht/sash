@@ -797,6 +797,71 @@ fn the_wallpaper_row_with_picks() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The default tile shows what the desktop shows: the picture of the appearance, or that
+/// appearance's stand-in without its file. The two files are also listed, by name, to be
+/// chosen for good (owner, 2026-12-27).
+#[test]
+fn the_default_tile_follows_the_appearance() {
+    let (dir, picture) = pictures("default", 2);
+    let missing = dir.join("missing.jpg");
+    let files: Vec<std::path::PathBuf> = picture.iter().map(|p| (&p.path).into()).collect();
+    let colour = |light: &std::path::Path, dark: &std::path::Path, mode: &str| {
+        let system = "/usr/share/backgrounds/sash-test-only/other.jpg";
+        let other = sash_settings::sources::Wallpaper {
+            path: system.into(),
+            name: sash_text::ClientText::new(b"other.jpg"),
+        };
+        let mut app = SettingsApp::new(Vec::new(), vec![other]).with_default_wallpaper(
+            sash_ui::wallpaper::Defaults {
+                light: light.into(),
+                dark: dark.into(),
+            },
+        );
+        app.values = defaults().values.clone();
+        app.account = "Alex Doe".into();
+        app.values.insert("appearance".into(), mode.into());
+        app.apply_settings_for_tests();
+        let pixels = draw(&mut app);
+        let r = app.ui.tree().get(named(&app, "Default").expect("the tile"));
+        let r = r.expect("node").rect();
+        assert!(r.bottom() < WINDOW.1 as i32, "in the window: {r:?}");
+        let i = ((r.y + r.h / 2) as u32 * WINDOW.0 + (r.x + r.w / 4) as u32) as usize * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let light = colour(&files[0], &files[1], "light");
+    let dark = colour(&files[0], &files[1], "dark");
+    assert_ne!(light, dark);
+    assert_eq!(colour(&files[0], &missing, "light"), light);
+    assert_eq!(colour(&missing, &files[1], "dark"), dark);
+    let gradient = colour(&missing, &missing, "dark");
+    assert!(gradient != dark && colour(&files[0], &missing, "dark") == gradient);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The two defaults among the system's pictures have plain names and come first.
+#[test]
+fn the_defaults_can_be_chosen_for_good() {
+    let folder = std::path::Path::new("/usr/share/backgrounds/sash-test-only");
+    let found = |name: &str| sash_settings::sources::Wallpaper {
+        path: folder.join(name).to_string_lossy().into_owned(),
+        name: sash_text::ClientText::new(name.as_bytes()),
+    };
+    let mut listed: Vec<_> = (0..12).map(|i| found(&format!("a{i:02}.jpg"))).collect();
+    listed.extend([found("default-dark.jpg"), found("default-light.jpg")]);
+    let mut app =
+        SettingsApp::new(Vec::new(), listed).with_default_wallpaper(sash_ui::wallpaper::Defaults {
+            light: folder.join("default-light.jpg"),
+            dark: folder.join("default-dark.jpg"),
+        });
+    app.values = defaults().values.clone();
+    app.account = "Alex Doe".into();
+    app.apply_settings_for_tests();
+    for name in ["Default", "Ribbons, light", "Ribbons, dark", "a00.jpg"] {
+        assert!(named(&app, name).is_some(), "{name}");
+    }
+    assert!(named(&app, "default-dark.jpg").is_none());
+}
+
 /// A stand-in backend: never run here (`start` is not called); it only makes the
 /// Sound page offer its controls.
 struct NoAudio;

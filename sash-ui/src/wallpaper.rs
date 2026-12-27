@@ -10,11 +10,39 @@
 
 use std::{
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use resvg::tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
+
+/// The desktop's pictures while none is chosen, one for each appearance; the lock and login
+/// screens, whose words are white, always have the dark one (owner, 2026-12-27). Without a
+/// file, or when it does not load, the gradient of its appearance shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Defaults {
+    pub light: PathBuf,
+    pub dark: PathBuf,
+}
+
+impl Defaults {
+    /// The installed files (data/backgrounds). For the programs' main.rs only.
+    pub fn installed() -> Self {
+        let folder = Path::new("/usr/share/backgrounds/sash");
+        Self {
+            light: folder.join("default-light.jpg"),
+            dark: folder.join("default-dark.jpg"),
+        }
+    }
+
+    /// The desktop's in this appearance.
+    pub fn of(&self, mode: sash_theme::Mode) -> &Path {
+        match mode {
+            sash_theme::Mode::Light => &self.light,
+            sash_theme::Mode::Dark => &self.dark,
+        }
+    }
+}
 
 /// A wallpaper file is never read past this size.
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;

@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "sash-calculator"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "proptest",
@@ -3063,7 +3063,7 @@ dependencies = [
 
 [[package]]
 name = "sash-calendar"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "proptest",
@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "sash-dm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "nix",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "sash-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "sash-gallery"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "sash-settings"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "atspi-common",
  "nix",
@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "sash-shell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes 0.8.4",
  "atspi-common",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "sash-software"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "png",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "sash-system-monitor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "png",
@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "sash-terminal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -3209,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "sash-text"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "proptest",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "sash-text-editor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nix",
  "png",
@@ -3230,11 +3230,11 @@ dependencies = [
 
 [[package]]
 name = "sash-theme"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "sash-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "sash-wm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags 2.13.2",
  "calloop 0.14.5",

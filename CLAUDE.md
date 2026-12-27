@@ -1137,6 +1137,23 @@ change this file without the owner's approval.
   ssh-agent are refused; oo7 0.7.3 gives a dead prompt after a cancelled unlock until it is
   restarted. Details: docs/plan.md ("Secret Service K1").
 
+- The login keyring (owner, 2026-12-27): the shell opens a closed default keyring once at each login
+  of a session sash-wm runs; Cancel is final for that login; startup apps wait at most 62 s
+  (PROPOSAL), the desktop never. "Choose a password" only when it is certain that no keyring exists
+  (keyring/look.rs), else the unlock question. start-sash sets XDG_SESSION_TYPE=wayland. Details:
+  docs/plan.md ("The login keyring").
+
+## A new user's desktop (owner, 2026-12-27)
+
+- No pins file: the dock gets Files, Terminal, Settings, Software and the default browser, those
+  installed, saved at the first start; an existing file, also an empty one, is never touched.
+- No wallpaper chosen: the desktop shows `default-light.jpg` or `default-dark.jpg`
+  (`/usr/share/backgrounds/sash`, drawn by `tools/wallpapers.py`) by appearance; the lock and login
+  screens, and a lock preset showing the desktop's picture, always the dark one. Each file is
+  swappable by itself; a missing or broken one gives its appearance's gradient; sash-wm never opens
+  them. Settings has one "Default" tile and lists both files. Only pictures we may give away go in
+  the repository. Details: docs/plan.md ("The default wallpaper").
+
 ## Desktop items (owner, 2026-12-15)
 
 - docs/desktop-investigation.md, with the owner's answers. sash-shell shows the

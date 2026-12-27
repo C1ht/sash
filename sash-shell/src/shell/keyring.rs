@@ -44,6 +44,9 @@ impl Shell {
 
     /// Brings the dialog up to date with what is asked.
     pub(super) fn show_keyring(&mut self, ctl: &mut Ctl) {
+        if let Some(service) = &self.keyring.service {
+            service.session_locked(self.lock.phase != LockPhase::Unlocked);
+        }
         let shown = self
             .keyring
             .service

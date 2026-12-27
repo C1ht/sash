@@ -11,11 +11,11 @@ use sash_ui::app::Runtime;
 use smithay::backend::input::ButtonState;
 
 use super::{
-    gpu::{frame_at_scale, renderer, save_frame},
+    gpu::{frame_at_scale, frame_of, renderer, save_frame, save_picture},
     harness::Harness,
     shell_app::{pump, tile},
 };
-use crate::seat::BTN_RIGHT;
+use crate::seat::{BTN_LEFT, BTN_RIGHT};
 
 /// Soft diagonal bands of made-up colours, 800 x 600.
 fn wallpaper(path: &std::path::Path) {
@@ -106,4 +106,85 @@ fn gpu_capture_glass() {
         });
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The shipped default wallpapers (data/backgrounds) on a 1920 x 1080 display, dark and light:
+/// names on the desktop, the dock, the launcher and the lock screen. To look at when the picture changes.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_capture_default_wallpaper() {
+    const SIZE: (i32, i32) = (1920, 1080);
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/backgrounds");
+    let pictures = sash_ui::wallpaper::Defaults {
+        light: folder.join("default-light.jpg"),
+        dark: folder.join("default-dark.jpg"),
+    };
+    for (appearance, name) in [
+        (sash_theme::Appearance::Dark, "dark"),
+        (sash_theme::Appearance::Light, "light"),
+    ] {
+        let dir = std::env::temp_dir().join(format!("sash-default-{}", std::process::id()));
+        let (desk, data) = (dir.join("Desktop"), dir.join("data"));
+        std::fs::create_dir_all(desk.join("Holiday pictures")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(desk.join("Report.txt"), b"a").unwrap();
+        std::fs::write(desk.join("Shopping list.txt"), b"a").unwrap();
+        let mut harness = Harness::new_with_outputs(&[("A", SIZE, 1.0)]);
+        harness.timeout = Duration::from_secs(60);
+        let state = &mut harness.server.state;
+        state.trust.fake_starts = true;
+        state.settings.values.appearance = appearance;
+        state.appearance = appearance;
+        let stream = state.privileged_connection_for_tests();
+        let pictures = pictures.clone();
+        harness.run_with_remote(move |server| {
+            let entry = |id: &str, name: &str| {
+                let text =
+                    format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/bin/true\n");
+                desktop::parse(text.as_bytes(), id, "", None).expect("entry")
+            };
+            let apps = Apps::from_entries(vec![entry("foot.desktop", "Terminal")]);
+            let shell = Shell::new(apps, None)
+                .with_default_wallpaper(pictures)
+                .with_desktop(desk, None, Some(data));
+            let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+            pump(&mut rt, "the wallpaper, the dock and the items", |rt| {
+                rt.app().wallpaper_loaded()
+                    && rt.size(2).is_some()
+                    && rt.app().desktop().is_some_and(|d| d.items.len() == 3)
+            });
+            let settle = |rt: &mut Runtime<Shell>| {
+                for _ in 0..150 {
+                    rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                }
+            };
+            let capture = |what: &str| {
+                let file = format!("default-{what}-{name}.png");
+                server.on_server(move |h| {
+                    let (w, h, frame) = frame_of(&mut renderer(), &h.server.state, SIZE, 1.0);
+                    save_picture(&file, (w as u32, h as u32), &frame);
+                });
+            };
+            settle(&mut rt);
+            capture("desktop");
+            let (_, x, y) = tile(&rt, &Item::Launcher, SIZE);
+            server.on_server(move |h| {
+                h.pointer_to(x, y);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+                h.button(BTN_LEFT, ButtonState::Released);
+            });
+            settle(&mut rt);
+            capture("launcher");
+            // The dark picture in both.
+            server.on_server(|h| {
+                h.chord(&[super::harness::keys::ALT, super::harness::keys::L]);
+            });
+            pump(&mut rt, "locked", |rt| {
+                rt.app().lock_phase() == sash_shell::shell::LockPhase::Locked
+            });
+            settle(&mut rt);
+            capture("lock");
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

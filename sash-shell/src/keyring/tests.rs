@@ -106,7 +106,7 @@ impl StandIn {
 }
 
 fn serve(bus: &PrivateBus) -> Keyring {
-    let keyring = Keyring::serve(bus.builder());
+    let keyring = Keyring::serve(bus.builder(), Vec::new());
     wait(|| keyring.status() != Status::Starting);
     assert_eq!(keyring.status(), Status::Serving);
     keyring
@@ -225,6 +225,20 @@ fn cancel_and_yes_or_no() {
         .unwrap();
     let ask = asked(&keyring);
     assert_eq!(ask.kind, Kind::NewPassword);
+    keyring.answer(ask.id, typed("made-up"));
+    let (reply, properties, _) = service.next().unwrap();
+    assert_eq!(reply, "yes");
+    // gnome-keyring takes a new password without a strength for an empty one.
+    let strength: &Value<'_> = &properties["password-strength"];
+    assert_eq!(
+        *strength,
+        Value::Value(Box::new(Value::I32(1))),
+        "wrapped as gcr sends it"
+    );
+    service
+        .perform(AT, "password", &[("password-new", Value::from(true))])
+        .unwrap();
+    let ask = asked(&keyring);
     keyring.answer(ask.id, Answer::No);
     assert!(keyring.shown().is_none(), "gone at once");
     let (reply, _, answer) = service.next().unwrap();

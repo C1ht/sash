@@ -150,6 +150,16 @@ impl Desk {
         }
     }
 
+    /// Asks for the window to be closed until the question names what is to run. What a
+    /// shell starts has the shell's own name until its program is in place.
+    fn close_until(&mut self, about: &str) {
+        let surface = self.app.surface().unwrap();
+        self.until(|d| {
+            d.event(Event::Closed { surface });
+            d.app.asked().is_some_and(|a| a.1 == about)
+        });
+    }
+
     fn until_text(&mut self, text: &str) {
         self.until(|d| d.screen().contains(text));
     }
@@ -834,14 +844,9 @@ fn closing_asks_while_a_program_runs() {
 
     let mut d = desk("set -m; sleep 600; echo never");
     let surface = d.app.surface().unwrap();
-    d.until(|d| {
-        d.event(Event::Closed { surface });
-        d.app.asked().is_some()
-    });
+    d.close_until("sleep is still running and will be stopped.");
     d.asked.clear();
-    let (title, about) = d.app.asked().unwrap();
-    assert_eq!(title, "Close this window?");
-    assert_eq!(about, "sleep is still running and will be stopped.");
+    assert_eq!(d.app.asked().unwrap().0, "Close this window?");
     d.key(Key::Escape);
     assert!(d.app.asked().is_none());
     d.event(Event::Closed { surface });
@@ -1148,24 +1153,12 @@ fn a_tab_behind_goes_on() {
 #[test]
 fn closing_a_tab_names_what_would_stop() {
     let mut d = desk("set -m; sleep 600; echo never");
-    let surface = d.app.surface().unwrap();
-    d.until(|d| {
-        d.event(Event::Closed { surface });
-        d.app.asked().is_some()
-    });
+    d.close_until("sleep is still running and will be stopped.");
     assert_eq!(d.names(), ["[sleep]"]);
     d.key(Key::Escape);
     d.click(Do::NewTab);
-    d.until(|d| {
-        d.event(Event::Closed { surface });
-        d.app.asked().is_some_and(|a| a.1.contains(" are "))
-    });
-    let (title, about) = d.app.asked().unwrap();
-    assert_eq!(title, "Close this window?");
-    assert_eq!(
-        about,
-        "sleep and sleep are still running and will be stopped."
-    );
+    d.close_until("sleep and sleep are still running and will be stopped.");
+    assert_eq!(d.app.asked().unwrap().0, "Close this window?");
     d.key(Key::Escape);
     // Another tab than the one that shows: it is brought to the front, and asked about.
     let ids = d.app.tab_names();

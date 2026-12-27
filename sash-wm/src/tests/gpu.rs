@@ -2477,6 +2477,23 @@ fn gpu_blur_softens_what_is_behind_a_glass_window() {
     );
 }
 
+/// A renderer built again (after a lost context) draws a still panel's glass anew: the kept
+/// textures were the old context's, and the glass was black until something moved below it.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_glass_after`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_glass_after_a_new_renderer() {
+    let harness = blur_scene(
+        crate::layout::Rect::new(200, 100, 1200, 800),
+        Some((1600, 1000)),
+    );
+    let state = &harness.server.state;
+    let (_, _, before) = frame_at_scale(&mut renderer(), state, 1.0);
+    let (_, _, after) = frame_at_scale(&mut renderer(), state, 1.0);
+    assert!(before == after, "the same picture from another renderer");
+}
+
 /// The blur strength setting (glass.blur, owner 2026-12-12), on a 1600 x 1000 output
 /// with a wide window (the red edge at x = 800; the row at y = 300, in the green
 /// tile): up to 55 the measured spread is within 25%; no stop is sharper than the

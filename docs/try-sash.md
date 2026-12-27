@@ -21,7 +21,8 @@ whole system, as always on Arch, installs Sash, and asks its own questions. If p
 **remove** something you use, answer no and tell me. To read the script first: `less get-sash.sh`.
 
 Passwords that apps save are kept by oo7, which comes with it. If you already have GNOME Keyring,
-KWallet or another one, that one stays in use.
+KWallet or another one, that one stays in use. The first time an app saves a password, you choose
+one that protects them all. Sash may ask for it once after you log in.
 
 ## 2. Start it
 

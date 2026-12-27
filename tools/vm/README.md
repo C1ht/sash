@@ -71,7 +71,8 @@ python3 -I tools/vm/arch.py ~/.cache/sash/arch-packages/guest      # results in 
 
 Arch's own basic image (508 MB, pinned by checksum, downloaded once) with the oldest x86-64
 processor: the command a new user types, start-sash on a text console, saved passwords with oo7
-(what oo7 itself cannot do yet is printed, not failed), an update while Sash runs, sash-dm, removing, and tools/switch-to-packages.sh there and back. It takes Arch's packages from
+and then with gnome-keyring alone (what oo7 itself cannot do yet is printed, not failed), an
+update while Sash runs, sash-dm, removing, and tools/switch-to-packages.sh there and back. It takes Arch's packages from
 the Arch Linux Archive, of the day in packaging/arch/Containerfile. Parts can be named as the last
 words (`switch`). It uses the same sockets as the other scenarios: one at a time.
 

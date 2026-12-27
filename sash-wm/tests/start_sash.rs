@@ -139,10 +139,10 @@ fn each_place_it_is_typed_in() {
     let s = Scratch::new();
     let bus = UnixListener::bind(s.at("bus")).unwrap();
 
-    // A text console: as data/sash.desktop, the environment left as it was.
+    // A text console: as data/sash.desktop, of the type its login has in a login manager.
     let desktop = include_str!("../../data/sash.desktop");
     assert!(desktop.contains("\nExec=/usr/bin/sash-wm --backend drm\n"));
-    let drm = "started:--backend drm::tty:";
+    let drm = "started:--backend drm::wayland:";
     s.starts(CONSOLE, drm);
     // Empty counts as not set, as for sash-wm.
     s.starts(

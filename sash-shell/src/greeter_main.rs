@@ -37,6 +37,8 @@ fn main() {
     .with_power(Box::new(sash_shell::power::systemctl))
     // sash-wm keeps our last picture up until the desktop's first one.
     .with_stay(std::env::var_os("SASH_DM_STAY").is_some_and(|v| v == "1"))
+    // The picture for a person who shares none; only here, never in tests.
+    .with_default_wallpaper(&sash_ui::wallpaper::Defaults::installed().dark)
     // Each user's lock screen, as their shell shares it.
     .with_backgrounds(Some(sash_shell::login_background::DIR.into()));
     let started = greeter.started();

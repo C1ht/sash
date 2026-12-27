@@ -14,16 +14,20 @@
 //! already runs, however it was started, and what D-Bus starts on first use is left alone,
 //! so there are never two. Nothing is enabled. A failure is one line of fixed words.
 //!
-//! Then the startup apps: they may want the keyring, so they wait for this, a second at most.
+//! Then the login keyring is opened, when there is one and it is closed (keyring/login.rs),
+//! and then the startup apps come: they may want what is in it. They wait for all this, but
+//! never for ever.
 
 use std::{
     os::unix::net::UnixStream,
     path::Path,
-    sync::mpsc::{Receiver, channel},
+    sync::mpsc::{Receiver, Sender, channel},
     time::{Duration, Instant},
 };
 
 use zbus::blocking::Connection;
+
+use crate::keyring::login::Login;
 
 pub const TARGET: &str = "sash-session.target";
 pub const SECRETS: &str = "org.freedesktop.secrets";
@@ -37,8 +41,11 @@ const SOUND_MANAGERS: [&str; 3] = [
 ];
 const PULSEAUDIO: [&str; 2] = ["pulseaudio.socket", "pulseaudio.service"];
 
-/// How long the startup apps wait at most (PROPOSAL).
+/// How long the startup apps wait for the session's bus at most (PROPOSAL).
 pub const APPS_WAIT: Duration = Duration::from_secs(1);
+/// And from then on for the services and a look at the keyring (PROPOSAL). Only a question
+/// about it makes them wait longer (keyring/login.rs, ANSWER_WAIT).
+pub const SERVICES_WAIT: Duration = Duration::from_secs(3);
 /// How long a Secret Service started here may take to answer.
 const SECRETS_WAIT: Duration = Duration::from_millis(800);
 /// How long the bus and systemd may take for one answer.
@@ -55,29 +62,43 @@ enum Start {
 }
 
 /// At the login: `bus` brings the session's bus once it knows the display (session_env.rs;
-/// None: there is none), `runtime` is XDG_RUNTIME_DIR. Then `apps`, always.
+/// None: there is none), `runtime` is XDG_RUNTIME_DIR, `keyring` opens the login keyring.
+/// Then `apps`, always.
 pub fn at_login(
     bus: Receiver<Option<Connection>>,
     runtime: Option<std::path::PathBuf>,
+    keyring: Option<Login>,
     apps: impl FnOnce() + Send + 'static,
 ) {
-    let (done, services) = channel::<()>();
+    // How much longer the apps wait; closed when all is done.
+    let (wait, services): (Sender<Duration>, _) = channel();
     let named = |name: &str| std::thread::Builder::new().name(name.into());
     let started = named("sash-services").spawn(move || {
         if let Ok(Some(bus)) = bus.recv() {
+            let _ = wait.send(SERVICES_WAIT);
             start(&bus, runtime.as_deref());
+            if let Some(keyring) = keyring {
+                keyring.open(&bus, &wait);
+            }
         }
-        drop(done);
     });
     if started.is_err() {
         eprintln!("sash-shell: no thread for the session's services");
     }
     let started = named("sash-startup-apps").spawn(move || {
-        let _ = services.recv_timeout(APPS_WAIT);
+        wait_for(&services);
         apps();
     });
     if started.is_err() {
         eprintln!("sash-shell: no thread for the startup apps");
+    }
+}
+
+/// Until the other end is closed, or the time it last gave is over.
+pub(crate) fn wait_for(services: &Receiver<Duration>) {
+    let mut until = Instant::now() + APPS_WAIT;
+    while let Ok(more) = services.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        until = Instant::now() + more;
     }
 }
 

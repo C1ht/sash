@@ -18,7 +18,9 @@ use sash_ui::{
 
 use super::{Shell, edge};
 use crate::{
-    apps, dock,
+    apps,
+    desktop::DesktopEntry,
+    dock,
     launcher::{
         self, FileRef, Request,
         arrangement::{self, Arrangement},
@@ -27,6 +29,7 @@ use crate::{
     },
     look,
     menu::{self, FileAction, Menu, Owner},
+    pins,
     recent_files::{self, Defaults, RecentFile, default_app_in},
     recents,
 };
@@ -103,6 +106,21 @@ pub(super) fn of_launcher(owner: &Owner) -> bool {
     )
 }
 
+/// The app that opens web pages, of those `usable`: the first installed one `named` (the
+/// mimeapps lists), else the first that says it can.
+fn browser(
+    apps: &apps::Apps,
+    named: &[String],
+    usable: impl Fn(&DesktopEntry) -> bool,
+) -> Option<usize> {
+    let web = |t: &String| t == find::WEB_PAGES;
+    let mut entries = apps.entries.iter();
+    let named = named.iter().find_map(|id| apps.by_id(id));
+    named
+        .or_else(|| entries.position(|e| usable(e) && e.mime_types.iter().any(web)))
+        .filter(|&i| !apps.is_built_in(i) && usable(&apps.entries[i]))
+}
+
 impl Shell {
     /// Where the launcher's searches look (main.rs: the session's; tests: scratch
     /// folders). Without it it finds apps, settings and sums only.
@@ -114,6 +132,27 @@ impl Shell {
     /// What removes the user's Flatpak apps; without it no app offers Remove.
     pub fn with_flatpak(mut self, start: StartFlatpak) -> Self {
         self.launch.start_flatpak = Some(start);
+        self
+    }
+
+    /// A user who never had a pins file gets the first pins (owner, 2026-12-27): Files,
+    /// the Terminal, Settings, Software and the default browser by the mimeapps `lists`,
+    /// those installed. Saved at once, so that nothing joins them later by itself. A file
+    /// that is there, also an empty one, is left alone. main.rs only.
+    pub fn with_first_pins(mut self, lists: &[PathBuf]) -> Self {
+        let file = self.state_dir.as_deref().map(|d| d.join(pins::FILE));
+        if file.is_some_and(|f| pins::load(&f).is_some()) {
+            return self;
+        }
+        let named = Defaults::read(lists).ids(find::WEB_PAGES);
+        let mut ids = pins::FIRST.map(str::to_owned).to_vec();
+        ids.extend(
+            browser(&self.apps, &named, |e| !e.no_display)
+                .map(|i| self.apps.entries[i].id.clone())
+                .filter(|id| crate::recents::valid_id(id)),
+        );
+        self.apps.set_pinned_ids(&ids);
+        self.save_pins();
         self
     }
 
@@ -178,16 +217,7 @@ impl Shell {
     /// The app that opens web pages: the first installed one the lists name, else the
     /// first that says it can. Reads no file (the finder's thread read the lists).
     fn set_launcher_browser(&mut self) {
-        let named = self.launch.browsers.iter();
-        let browser = named
-            .filter_map(|id| self.apps.by_id(id))
-            .next()
-            .or_else(|| {
-                let web = |t: &String| t == find::WEB_PAGES;
-                let mut entries = self.apps.entries.iter();
-                entries.position(|e| e.mime_types.iter().any(web))
-            })
-            .filter(|&i| !self.apps.is_built_in(i));
+        let browser = browser(&self.apps, &self.launch.browsers, |_| true);
         self.launcher.set_browser(browser, &self.apps);
     }
 
@@ -775,6 +805,102 @@ mod tests {
         shell.apps = apps::Apps::from_entries(Vec::new());
         shell.set_launcher_browser();
         assert_eq!(shell.launcher.browser(), None);
+    }
+
+    /// A new user's dock (owner, 2026-12-27), and everybody who is not one.
+    #[test]
+    fn a_new_user_gets_the_first_pins() {
+        use sash_ui::apps::{FILES_ID, SETTINGS_ID, SOFTWARE_ID, TERMINAL_ID};
+        let home = std::env::temp_dir().join(format!("sash-first-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let web = "MimeType=x-scheme-handler/https;\n";
+        let hidden = "NoDisplay=true\nMimeType=x-scheme-handler/https;\n";
+        let entry = |(id, more): (&str, &str)| {
+            let text =
+                format!("[Desktop Entry]\nType=Application\nName={id}\nExec=/bin/true\n{more}");
+            sash_ui::desktop::parse(text.as_bytes(), id, "", None).unwrap()
+        };
+        let list = home.join("mimeapps.list");
+        let named = |id: &str| {
+            let text = format!("[Default Applications]\nx-scheme-handler/https={id}\n");
+            std::fs::write(&list, text).unwrap();
+        };
+        // The dock at a start in the state folder `state`, and the file after it.
+        let start = |state: &str, installed: &[&str], others: &[(&str, &str)]| {
+            let entries = installed.iter().map(|id| (*id, "")).chain(others.to_vec());
+            let entries = entries.map(entry).collect();
+            let dir = home.join(state);
+            // Built without Shell::new's look at /usr/bin: only the made-up apps.
+            let mut shell = Shell::new(apps::Apps::from_entries(Vec::new()), Some(dir.clone()));
+            shell.apps = apps::Apps::from_entries(entries);
+            if let Some(ids) = pins::load(&dir.join(pins::FILE)) {
+                shell.apps.set_pinned_ids(&ids);
+            }
+            let shell = shell.with_first_pins(std::slice::from_ref(&list));
+            let file = dir.join(pins::FILE);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while shell.saver.waiting(&file).is_some() {
+                assert!(std::time::Instant::now() < end, "written");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                shell.launcher.arrangement().is_none(),
+                "it follows the dock"
+            );
+            (
+                shell.apps.pinned_ids(),
+                std::fs::read_to_string(&file).unwrap(),
+            )
+        };
+        let ours = [SOFTWARE_ID, SETTINGS_ID, FILES_ID, TERMINAL_ID];
+        let four = [FILES_ID, TERMINAL_ID, SETTINGS_ID, SOFTWARE_ID];
+        let browsers = [
+            ("chooser.desktop", hidden),
+            ("fox.desktop", web),
+            ("other.desktop", web),
+            ("foot.desktop", ""),
+        ];
+
+        named("other.desktop");
+        let (pins, file) = start("named", &ours, &browsers);
+        assert_eq!(pins, [&four[..], &["other.desktop"]].concat());
+        assert_eq!(file, pins::text(&pins), "saved at once");
+        // Another default later changes nothing.
+        named("fox.desktop");
+        assert_eq!(start("named", &ours, &browsers).0, pins);
+
+        // No list names one: the first shown that opens web pages.
+        named("gone.desktop");
+        let (pins, _) = start("unnamed", &ours, &browsers);
+        assert_eq!(pins, [&four[..], &["fox.desktop"]].concat());
+        // A default that is never shown is no app to pin.
+        named("chooser.desktop");
+        assert_eq!(start("hidden", &ours, &browsers).0, four);
+
+        // No browser: none, also once there is one.
+        assert_eq!(start("none", &ours, &[]).0, four);
+        named("fox.desktop");
+        assert_eq!(start("none", &ours, &browsers).0, four, "not by surprise");
+
+        // What is not installed is left out, also when that is everything.
+        let (pins, _) = start("some", &[SETTINGS_ID, FILES_ID], &browsers[..1]);
+        assert_eq!(pins, [FILES_ID, SETTINGS_ID]);
+        let (pins, file) = start("nothing", &[], &browsers[3..]);
+        assert!(pins.is_empty() && file.is_empty());
+
+        // A file that is there stays, byte for byte.
+        for (state, text, pinned) in [
+            ("empty", "", &[][..]),
+            ("kept", "foot.desktop\ngone.desktop\n", &["foot.desktop"]),
+        ] {
+            std::fs::create_dir_all(home.join(state)).unwrap();
+            std::fs::write(home.join(state).join(pins::FILE), text).unwrap();
+            let (pins, file) = start(state, &ours, &browsers);
+            assert_eq!(pins, pinned, "{state}");
+            assert_eq!(file, text, "{state}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A state folder from before the launcher had a list of its own: it shows the dock's

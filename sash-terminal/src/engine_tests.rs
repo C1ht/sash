@@ -51,7 +51,7 @@ fn look_over(engine: &mut Engine) {
     }
     text(engine);
     // (Not `selected`, which would hide a fault.)
-    engine.term().selection_to_string();
+    engine.copied();
     let place = engine.place(size.columns / 2, size.lines / 2);
     let (from, to) = engine.word(place);
     assert!(from <= place && place <= to);
@@ -112,6 +112,50 @@ fn a_selection_is_taken_on_and_an_empty_one_is_none() {
     assert_eq!(e.selected().as_deref(), Some("hello"));
     e.select(at(3), at(3), true);
     assert_eq!(e.selected().as_deref(), Some("hello world\n"));
+}
+
+/// A wide letter that does not fit at a line's end stands on the next one. 0.26.0 copies
+/// the letter of the line above for it, and panics when there is none.
+#[test]
+fn a_wide_letter_that_did_not_fit_is_copied() {
+    let select = |e: &mut Engine, from: (usize, usize), to: (usize, usize), lines| {
+        let ends = (e.place(from.0, from.1), e.place(to.0, to.1));
+        e.select((ends.0, Side::Left), (ends.1, Side::Right), lines);
+    };
+    let mut e = engine(5, 4);
+    e.read("above\r\n漢字語x".as_bytes());
+    assert_eq!(text(&e)[..3], ["above", "漢 字", "語 x"]);
+    select(&mut e, (0, 1), (4, 1), false);
+    assert_eq!(e.selected().as_deref(), Some("漢字語"));
+    select(&mut e, (0, 0), (4, 1), false);
+    assert_eq!(e.selected().as_deref(), Some("above\n漢字語"));
+    select(&mut e, (0, 1), (2, 2), false);
+    assert_eq!(e.selected().as_deref(), Some("漢字語x"));
+    select(&mut e, (0, 1), (0, 1), true);
+    assert_eq!(e.selected().as_deref(), Some("漢字語x\n"));
+
+    // The first line there is: as the random run found it.
+    let mut e = engine(3, 1);
+    e.read(b"  ");
+    e.clear();
+    select(&mut e, (0, 0), (2, 0), false);
+    e.read("😀".as_bytes());
+    look_over(&mut e);
+    let mut e = engine(3, 2);
+    e.read("a 😀".as_bytes());
+    select(&mut e, (0, 0), (2, 0), false);
+    assert_eq!(e.selected().as_deref(), Some("a 😀"));
+}
+
+/// Half of a wide letter at a line's start: 0.26.0 counts to before the line.
+#[test]
+fn half_a_wide_letter_does_not_lose_its_line() {
+    let mut e = engine(8, 3);
+    e.read("漢one\r\ntwo\x1b[1;1H\x1b[P".as_bytes());
+    let ends = (e.place(0, 0), e.place(7, 1));
+    e.select((ends.0, Side::Left), (ends.1, Side::Right), false);
+    look_over(&mut e);
+    assert_eq!(e.selected().as_deref(), Some("one\ntwo"));
 }
 
 #[test]

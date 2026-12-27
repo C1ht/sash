@@ -51,6 +51,10 @@ if on_a_console; then
     stop "Sash is already running on another console. Ctrl+Alt+F1 to F12 switch between them."
 fi
 
+# The console's login is of the type tty; what starts here is a desktop. libseat tells logind
+# the same with it, for as long as Sash runs: oo7 asks in a window only in such a session.
+export XDG_SESSION_TYPE=wayland
+
 # A profile read below may itself end in start-sash: straight on then, never round again.
 [ -z "$SASH_STARTING" ] || exec "$wm" --backend drm
 export SASH_STARTING=1

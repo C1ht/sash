@@ -41,8 +41,8 @@ pub const NAMESPACE: &str = "arrival";
 pub(super) const ARRIVAL_WAKE: u64 = 54;
 pub const ARRIVAL_TIMER: u64 = 54;
 
-/// The picture's size, and where its pixels come from: the decoding thread.
-type Job = ((u32, u32), Receiver<Option<Vec<u8>>>);
+/// Where the picture comes from: the decoding thread.
+type Job = Receiver<Paper>;
 
 /// The shell's part of it, from its start until sash-wm has the picture.
 pub(super) struct Arriving {
@@ -92,6 +92,7 @@ impl Shell {
     pub(super) fn start_arrival(&mut self, ctl: &mut Ctl) {
         // The main display's size, from the settings: they come before any surface.
         let size = self.expected_wallpaper().map(|(_, px)| px);
+        let others = self.expected_sizes();
         let Some(arriving) = &mut self.arriving else {
             return;
         };
@@ -101,17 +102,26 @@ impl Shell {
         };
         let (tx, rx) = channel();
         let (shared, waker) = (arriving.shared.take(), ctl.waker());
+        let (uid, default) = (
+            Some(arriving.uid),
+            self.default_wallpaper.dark().map(Path::to_owned),
+        );
         let spawned = std::thread::Builder::new()
             .name("arrival".into())
             .spawn(move || {
-                let _ = tx.send(shared.and_then(|s| s.draw(size)));
+                let own = shared.and_then(|s| s.draw(size));
+                let mut paper = Paper::new(own, default.as_deref(), size, uid);
+                for size in others {
+                    paper.fit(size);
+                }
+                let _ = tx.send(paper);
                 waker.wake(ARRIVAL_WAKE);
             });
         if spawned.is_err() {
             self.give_up_arrival(ctl);
             return;
         }
-        arriving.job = Some((size, rx));
+        arriving.job = Some(rx);
         ctl.timer(ARRIVAL_TIMER, FIRST_WALLPAPER_WAIT);
     }
 
@@ -124,16 +134,11 @@ impl Shell {
         let Some(arriving) = &mut self.arriving else {
             return;
         };
-        let Some((size, Ok(pixels))) = arriving.job.as_ref().map(|(s, rx)| (*s, rx.try_recv()))
-        else {
+        let Some(Ok(paper)) = arriving.job.as_ref().map(Receiver::try_recv) else {
             return;
         };
         arriving.job = None;
-        arriving.paper = Some(Paper {
-            pixels,
-            size,
-            uid: Some(arriving.uid),
-        });
+        arriving.paper = Some(paper);
         for output in outputs {
             let look = arriving.look.preset.look();
             let view = LockScreen::clock_view(self.loader.clone(), Shown::clock(), look);
@@ -185,7 +190,8 @@ impl Shell {
         let (Some(view), Some(paper)) = (arriving.views.get_mut(&surface), &arriving.paper) else {
             return false;
         };
-        view.draw(canvas, paper.wallpaper(&arriving.look));
+        let wallpaper = paper.wallpaper(&arriving.look, canvas.size());
+        view.draw(canvas, wallpaper);
         true
     }
 

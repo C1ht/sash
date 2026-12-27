@@ -99,8 +99,13 @@ Icons (STAND-INS, a designer must replace them): ink plate gradient
 8 at 89 px, two tones white 96%/45%, no accent colour. The browser icon
 is the logo (white ring on #0D0D0F). Chrome glyphs: Tabler (MIT) at 1.75 px.
 
-Wallpaper: native 5120 px wide or more, cool graphite/teal family; a
-separate light default. Cover-fit, never stretched.
+Wallpaper: cover-fit, never stretched. The defaults (owner, 2026-12-27) are
+folded ribbons of cloth in teal and blue, 3840 x 2160, one light and one
+dark (data/backgrounds; superseding "native 5120 px wide or more"). The
+desktop shows its appearance's; the lock and login screens the dark one in
+both, since their words are white. The gradient between two tokens (dark:
+the chrome to the accent tile; light: the raised to the accent tile) shows
+only in the place of a file that is missing or does not load.
 
 Open: dock-on-side details beyond the mirror; the browser draws its own
 tab strip under our 34 px bar (keep both for now); cursor size default 24,
@@ -494,6 +499,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   a second one ("Type it again") for a new password; an extra choice as small words (2
   lines) with a toggle at the end; what went wrong, or "Checking", small and primary (3
   lines); Cancel and the service's own word (accent) at the end, 8 apart.
+  For the login keyring (owner, 2026-12-27) the words are Sash's own, PROPOSAL, in the same
+  places. None made yet: "Choose a password for your keyring"; "Your keyring keeps the
+  passwords your apps save. This password protects them."; "You may be asked for it when you
+  log in. Pick one you will remember: without it, what is saved cannot be opened."; two
+  fields; Create. One that exists: "Unlock your keyring"; "Type its password, so your apps
+  can use the passwords they have saved."; "If you never chose one, try the password you log
+  in with."; one field; Unlock.
 - Displays (mockup 40, 2026-12-16): the arrangement card 199 high (radius 13, raised,
   hairline), 21 below the description; the display drawn at most 384 x 108 keeping
   its resolution's shape, radius 8, the accent at 14% inside a 2 px accent ring, its

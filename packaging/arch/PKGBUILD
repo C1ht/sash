@@ -13,7 +13,7 @@ pkgbase=sash
 pkgname=(sash-desktop sash-core sash-text-editor sash-gallery sash-calculator sash-calendar
          sash-terminal sash-system-monitor sash-software sash-dm)
 [[ ! -f keyring/sash.gpg ]] || pkgname+=(sash-keyring)
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 arch=(x86_64)
 url=https://github.com/C1ht/sash
@@ -133,6 +133,7 @@ package_sash-core() {
     install -Dm644 data/systemd/sash-session.conf "$units/session-.scope.d/50-sash.conf"
     _tree data/gtk/themes usr/share/themes
     _tree data/icons/Sash usr/share/icons/Sash
+    install -Dm644 -t "$pkgdir/usr/share/backgrounds/sash" data/backgrounds/default-{light,dark}.jpg
     install -Dm644 -t "$pkgdir/usr/share/fonts/sash" "sash-text/fonts/DMSans[opsz,wght].ttf" \
         sash-text/fonts/OFL-DMSans.txt
 }

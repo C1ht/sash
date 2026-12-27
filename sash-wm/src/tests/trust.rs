@@ -748,6 +748,11 @@ fn the_real_shell_gets_privilege_and_the_apps_it_starts_do_not() {
     )
     .expect("entry");
 
+    // Pinned: the dock's first app, whatever is installed here.
+    let state = dir.file("home/.local/state/sash");
+    std::fs::create_dir_all(&state).expect("the state folder");
+    std::fs::write(state.join("pinned"), "foot.desktop\n").expect("the pins");
+
     let mut command = super::sealed::shell(&dir, &harness);
     command.env("XDG_DATA_DIRS", dir.file("data"));
     let pid = harness

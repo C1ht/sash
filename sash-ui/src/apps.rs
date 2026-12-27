@@ -17,8 +17,9 @@ use std::{
 use crate::desktop::{self, DesktopEntry};
 use sash_text::ClientText;
 
-/// The pinned apps until the settings protocol keeps a list: the first installed
-/// desktop file id of each group, in this order (a fixed default).
+/// What a list of apps starts with as pinned: the first installed desktop file id of each
+/// group, in this order. The shell puts the user's own pins, or a new user's first ones
+/// (sash-shell's pins.rs), in their place.
 const PINNED: &[&[&str]] = &[
     &[
         "foot.desktop",

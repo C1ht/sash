@@ -7221,7 +7221,9 @@ Steps N0 to N4 on the branch, one commit each (CLAUDE.md "Notifications redesign
   oo7 0.7.3 keeps the path of a cancelled Unlock (`pending_unlocks` is cleared only by an
   unlock), so after Cancel later Unlocks of that keyring get a dead prompt until oo7 is
   restarted: its bug, not worked around. oo7 takes any password for an empty keyring.
-  gnome-keyring itself is not tried. Not tried on the owner's session.
+  Not tried on the owner's session. gnome-keyring: tried in the Arch guest (2026-12-27); a new
+  password there needs `password-strength` in the answer, or it asks whether to keep the
+  passwords unprotected (Sash sends it since).
 - Next, each asked first: K2 (the login screen and Flatpak), K3 (NetworkManager), K4 (a
   Settings page).
 
@@ -8533,6 +8535,10 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
 - Known limits: the ring of a running program stands still; no tab can be moved or dragged out; a
   path with spaces is found only as a program's own link; a search does not find what is split
   by a program's own line ends; nothing says that a tab behind has something new (step 3).
+- Copying (2026-12-27): what is selected is put together by Sash's own `Engine::copied`. The engine's
+  0.26.0 took the letter of the line above for a wide letter that did not fit at the end of the last
+  line (at the first line there is, it panicked: nothing was copied), and lost a line that starts
+  with half a wide letter. Found by the random test; its seed is in sash-terminal/proptest-regressions.
 
 ## Shared components, step 1: sections, rows and radio buttons (owner, 2026-12-26), as built
 
@@ -8685,8 +8691,8 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   | Autostart, Xwayland, sashapps.slice, the session log | as after any login | the shell and sash-wm |
   | PipeWire, WirePlumber | enabled (Arch does it for everyone), else started at the login | systemd, the shell |
   | The Secret Service | oo7 when its unit is enabled; one with an activation file on first use; else started at the login | systemd, D-Bus, the shell |
-  | The keyring open | no, unless /etc/pam.d/login has the lines | Sash's dialog asks at first use |
-  | logind's Type | `tty`, not `wayland` | only the session's controller could change it (libseat); nothing in Sash reads it |
+  | The keyring open | no, unless /etc/pam.d/login has the lines | Sash asks once at the login ("The login keyring", below) |
+  | logind's Type | `tty`; `wayland` while Sash runs | start-sash sets XDG_SESSION_TYPE and libseat tells logind; oo7 asks in a window only then |
 
 - Leaving Sash comes back to the console, still logged in, so the user manager goes on, unlike
   after a login manager's logout. The desktop's services are stopped (below); the sound and an
@@ -8714,8 +8720,10 @@ tests. Nothing is enabled.
      alone.
   3. The Secret Service: only if `org.freedesktop.secrets` has no owner and D-Bus does not start it
      on first use, the unit systemd knows as `dbus-org.freedesktop.secrets.service`.
-  4. The startup apps, once this is done, after 1 s at the latest (PROPOSAL): they may want the
-     keyring.
+  4. The login keyring, opened when there is one and it is closed ("The login keyring", below).
+  5. The startup apps, once this is done: they may want the keyring. They wait 1 s for the
+     session's bus, then 3 s for the services, and only while a question about the keyring may be
+     open longer (all PROPOSAL).
 - What is missing or fails is one log line in fixed words. No notification, also with no Secret
   Service at all (owner).
 - A PipeWire that comes after the shell is found: the volume is read again with the status button's
@@ -8742,6 +8750,41 @@ tests. Nothing is enabled.
 - Tests: sash-shell/src/session_services/tests.rs (a stand-in systemd and Secret Service on private
   buses), session_end.rs (a stand-in systemctl), cast_stream.rs (`--ignored a_private_pipewire`: a
   private PipeWire that comes after the shell and goes away). Not tried with a real systemd.
+
+### The login keyring (owner, 2026-12-27), as built
+
+- **Once at the login** (sash-shell/src/keyring/login.rs, on the thread of the session services,
+  only where they are started): the keyring the Secret Service calls `default` is opened when it
+  is closed. Nothing is asked when it is open, when there is none or none made yet, or with no
+  service. A service that D-Bus starts on first use is started for it only when a keyring's file
+  is there.
+- One `Unlock`, and its `Prompt` when there is one, both of the standard interface; never again by
+  itself in that login, whatever the answer. oo7 and gnome-keyring then ask in Sash's dialog,
+  KWallet in its own window: one question either way.
+- A closed keyring has 2 s first (PROPOSAL): the login screen's password reaches oo7 only after it
+  has started. While the session is locked it waits.
+- The startup apps wait for the answer, 62 s at most from the look at the keyring (PROPOSAL). The
+  desktop waits for nothing, and the question stays.
+- **The words** are Sash's own for the login keyring, in two kinds (docs/design.md, "Keyring
+  dialog"). oo7 sends the same question ("Unlock Keyring", one password) for a keyring that exists
+  and for one that was never made, and shows both as a closed keyring. "Choose a password" is
+  shown only when all of this holds (sash-shell/src/keyring/look.rs), else the usual question:
+  the service's process is of `oo7-daemon.service`; no other keyring is closed; the keyring shows
+  no item (oo7 shows a closed one's items); and there is no keyring's file, KWallet's included,
+  in any data folder Sash or systemd names. oo7 takes any password for a keyring with nothing in
+  it, so what is typed then does become its password. If it is refused all the same, the next
+  question is the usual one.
+- gnome-keyring says itself when a keyring is new; its words are kept, but for the one question
+  Sash causes at the login. A folder named only in a drop-in of oo7's own unit is not known.
+- **start-sash** sets XDG_SESSION_TYPE=wayland for what it starts. sash-wm chooses its backend by
+  other signs; libseat gives logind the type when it opens the seat, and logind goes back to
+  `tty` when Sash lets the seat go. In the user's systemd the four variables session_env.rs has
+  always set stay until the last logout, as after any login.
+- Known limits: after Cancel, oo7 0.7.3 opens the keyring for nobody until it is started again
+  (issue 748). gnome-keyring asks again when an app itself wants it, in its own words.
+- Tests: keyring/login/tests.rs (a stand-in service and systemd on private buses), goldens, and
+  tools/vm/arch.py with the real oo7 and gnome-keyring (`keyring`, `gnome`, `login_screen`).
+  KWallet only as a stand-in.
 
 ## zbus 5.19.0 with a fix of our own (RUSTSEC-2026-0724; owner, 2026-12-27), as built
 
@@ -8783,7 +8826,7 @@ yet: no key, no server.
   password is told there is none and nobody is asked: oo7 0.7.3 hides what a closed keyring has
   (its issue 614; the fix proposed there does not reach a keyring closed since the login). Opened
   first, everything is there. After a Cancel it cannot be opened until oo7 starts again (issue 748,
-  mended there after 0.7.3). Proposed, not built: the shell opens an existing keyring at login.
+  mended there after 0.7.3). So the shell opens it at the login ("The login keyring").
 - **The address** is in `~/.config/sash-release` (0600), and in the root's README.md, in the command to
   install Sash (owner, 2026-12-27). The scripts stop when it is in another file, or when the upload
   login or the secret part of a key is in any.
@@ -8806,3 +8849,59 @@ yet: no key, no server.
   at every step of an upload). compose.yaml was tried with Docker Compose on podman, not on Docker.
   The podman way was tried by hand on Debian 13 (podman 5.4.2, systemd, sshd, ufw) in a container:
   downloads from another machine, a taken port, a restart, `remove`, a container beside it.
+
+## A new user's dock (owner, 2026-12-27), as built
+
+- docs/arch-packages-investigation.md, question 15. With no pins file at all, the shell pins Files,
+  the Terminal, Settings, Software and the default browser (sash-shell's `pins::FIRST` and
+  `with_first_pins`), those that are installed, and saves them at once. It replaces the list of
+  other desktops' apps that a new user got before (foot, Firefox, Nautilus, gedit and the like).
+- The browser is the first installed one the mimeapps.list files name for https, else the first
+  shown app that says it opens https; one that is never shown (NoDisplay) is not pinned.
+- Because the list is saved at the first start, nothing joins it by itself: a browser or an app
+  installed later is pinned by hand.
+- A file that is there is never touched: empty, damaged, too large, unreadable or a link to
+  nothing. The last two used to count as no file.
+- The launcher shows the dock's pins until it has a list of its own, as before.
+- Known limit: somebody from an earlier version who never pinned or moved anything has no file
+  either, and gets the new list once.
+- Tests: `a_new_user_gets_the_first_pins` (made-up homes and apps), `a_new_users_dock` (goldens
+  `dock-first-dark-x1` and `dock-first-light-x1`).
+
+## The default wallpaper (owner, 2026-12-27), as built
+
+- Two files in /usr/share/backgrounds/sash (data/backgrounds, in `sash-core` and
+  tools/install-sash.sh), shown while no wallpaper is chosen, each swappable by itself:
+  default-light.jpg on the desktop in the light appearance; default-dark.jpg on the desktop in the
+  dark one, and on the lock and login screens in both. White text is 1.1 to 1.4 to 1 on the light
+  one and at least 5.3 to 1 on the dark one. tools/wallpapers.py draws both.
+- `sash_ui::wallpaper::Defaults` names them; only the programs' main code uses the installed ones.
+  sash-wm never opens them. A missing or broken one gives its own appearance's gradient; the user is
+  told nothing.
+- They load like a chosen picture: the same loader, caps and thread, and the login waits as long. A
+  change of appearance keeps the picture shown until the other is there. Each display of another
+  size gets its own, cut to its shape (sash-shell's `shell/default_wallpaper.rs`).
+- The desktop never keeps the other appearance's picture. The lock screen's is always ready, as a
+  preset's own is: in dark it is the desktop's (one copy), in light its own. When the appearance
+  changes the dark picture passes between the two, so it is not decoded again and a lock never
+  shows the light one.
+- Nothing is copied to the login screen's shared folder for them: it opens default-dark.jpg itself,
+  and the picture that rises off the desktop is made the same way. A preset whose picture is the
+  desktop's, blurred or not, has the dark one.
+- Settings: one tile "Default", which shows what the desktop shows. The two files are listed too,
+  "Ribbons, light" and "Ribbons, dark": without that nobody could have one of them in both
+  appearances.
+- Measured at 5120 x 1440 (release build, headless): the shell's own memory is 3.5 MiB with no
+  picture, 34 MiB in the dark appearance and 62 MiB in the light one (the lock screen's picture kept
+  as well, 28 MiB: decoding it when the screen locks would make the lock screen a quarter of a
+  second late). The desktop's picture is there after 0.25 s, the lock screen's after 0.31 s.
+- At 5120 x 1440 a quarter of the picture is cut at the top and a quarter at the bottom.
+- Known limits, both older: a chosen wallpaper is made for the main display's size only, so a
+  display of another size shows the gradient; so does a lock preset with a blurred picture there.
+- Found on the way: a renderer built again after a lost context kept the glass made in the old one,
+  so a still panel's glass was black until something moved below it. The blur cache now belongs to
+  its context (`gpu_glass_after_a_new_renderer`).
+- Tests: sash-wm's `first_wallpaper`, the login screen's
+  `the_default_picture_is_for_who_shares_none`, Settings' `the_default_tile_follows_the_appearance`
+  and `the_defaults_can_be_chosen_for_good`, and sash-shell's `default_picture` (the shipped files;
+  SASH_LOOK_OUT writes the login screen on them and prints the contrast of its texts).

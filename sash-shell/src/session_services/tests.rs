@@ -211,7 +211,7 @@ fn the_startup_apps_always_start() {
     let apps = |bus: Receiver<Option<Connection>>| {
         let (tx, rx) = channel();
         let begun = Instant::now();
-        at_login(bus, None, move || tx.send(begun.elapsed()).unwrap());
+        at_login(bus, None, None, move || tx.send(begun.elapsed()).unwrap());
         rx.recv_timeout(Duration::from_secs(20)).expect("started")
     };
     let (tx, none) = channel();

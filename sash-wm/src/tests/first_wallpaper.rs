@@ -21,7 +21,7 @@ use sash_shell::{
     apps::Apps,
     shell::{FIRST_WALLPAPER_TIMER, LoadWallpaper, Shell},
 };
-use sash_ui::app::Runtime;
+use sash_ui::{app::Runtime, wallpaper::Defaults};
 
 use super::{
     harness::{Harness, Remote, WAIT},
@@ -286,5 +286,359 @@ fn startup_apps_start_only_in_a_running_session() {
             rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
         }
         assert_eq!(started.get(), 1);
+    });
+}
+
+/// One picture as the default in both appearances.
+fn only(path: &str) -> Defaults {
+    let path = std::path::PathBuf::from(path);
+    Defaults {
+        light: path.clone(),
+        dark: path,
+    }
+}
+
+/// Three upright stripes, black, grey and white, over 16:9; the top and bottom quarters
+/// are of another colour: what a 32:9 display cuts.
+fn stripes() -> Vec<u8> {
+    let (w, h) = (160u32, 90u32);
+    let mut pixels = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let edge = y < h / 4 - 2 || y >= h * 3 / 4 + 2;
+            let v = [0u8, 0x80, 0xFF][(x * 3 / w) as usize];
+            pixels.extend(if edge {
+                [255, 0, 0, 255]
+            } else {
+                [v, v, v, 255]
+            });
+        }
+    }
+    sash_ui::wallpaper::encode_png(&pixels, (w, h)).unwrap()
+}
+
+/// The wallpaper while none is chosen (owner, 2026-12-27): the default picture, waited for
+/// at login like a chosen one, made for each display's own shape and cut, not stretched.
+#[test]
+fn the_default_picture_covers_every_display() {
+    let dir = Scratch::new();
+    let path = write(&dir, "default.png", &stripes());
+    let mut harness =
+        Harness::new_with_outputs(&[("A", (1600, 900), 1.0), ("B", (1600, 450), 1.0)]);
+    let state = &mut harness.server.state;
+    state.trust.fake_starts = true;
+    state.shell_process.pid = Some(4242);
+    let stream = state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = shell()
+            .with_default_wallpaper(only(&path))
+            .with_login(Box::new(|| {}));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        assert!(rt.app().wallpaper_waiting(), "as for a chosen picture");
+        pump(&mut rt, "both displays", |rt| {
+            rt.app().wallpaper_loaded() && rt.app().default_wallpapers_for_tests() == (1, true)
+        });
+        for _ in 0..20 {
+            rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+        }
+        let at = |rt: &mut Runtime<Shell>, size: (u32, u32), x: u32, y: u32| {
+            let surface = (1..12)
+                .find(|s| rt.buffer_size(*s) == Some(size))
+                .expect("the display's wallpaper");
+            let pixels = rt.last_pixels(surface).expect("drawn");
+            let i = ((y * size.0 + x) * 4) as usize;
+            pixels[i..i + 3].to_vec()
+        };
+        for size in [(1600, 900), (1600, 450)] {
+            for (x, v) in [(200, 0), (800, 0x80), (1400, 0xFF)] {
+                assert_eq!(at(&mut rt, size, x, size.1 / 2), [v; 3], "{size:?} at {x}");
+            }
+        }
+        // The whole height at 16:9; its middle half at 32:9.
+        assert_eq!(at(&mut rt, (1600, 900), 800, 2), [255, 0, 0]);
+        assert_eq!(at(&mut rt, (1600, 450), 800, 2), [0x80; 3]);
+        assert_eq!(at(&mut rt, (1600, 450), 800, 447), [0x80; 3]);
+        // The display goes, and its picture with it.
+        server.on_server(|h| {
+            assert!(h.remove_output(1));
+        });
+        pump(&mut rt, "one display's picture", |rt| {
+            rt.app().default_wallpapers_for_tests() == (0, true)
+        });
+        assert!(rt.app().wallpaper_loaded());
+    });
+}
+
+/// A default picture that is missing or broken leaves the stand-in, on every display, and
+/// login waits for nothing.
+#[test]
+fn without_a_default_picture_the_stand_in_shows() {
+    let dir = Scratch::new();
+    let broken = write(&dir, "broken.jpg", b"no picture");
+    let missing = dir.file("missing.jpg").to_string_lossy().into_owned();
+    for path in [broken, missing] {
+        let mut harness =
+            Harness::new_with_outputs(&[("A", (800, 600), 1.0), ("B", (640, 480), 1.0)]);
+        let state = &mut harness.server.state;
+        state.shell_process.pid = Some(4242);
+        let stream = state.privileged_connection_for_tests();
+        harness.run_with_remote(move |server| {
+            let shell = shell()
+                .with_default_wallpaper(only(&path))
+                .with_login(Box::new(|| {}));
+            let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+            pump(&mut rt, "the stand-in", |_| shown_on(&server) == [0, 1]);
+            assert_eq!(rt.timers_pending(FIRST_WALLPAPER_TIMER), 1, "no wait");
+            pump(&mut rt, "the other display's", |rt| {
+                rt.app().default_wallpapers_for_tests() == (1, true)
+            });
+            assert!(!rt.app().wallpaper_loaded());
+            let (from, _) = sash_shell::wallpaper::stand_in(rt.app().theme().tokens);
+            let surface = (1..12)
+                .find(|s| rt.buffer_size(*s) == Some((640, 480)))
+                .unwrap();
+            assert_eq!(first_pixel(&mut rt, surface), [from.r, from.g, from.b, 255]);
+        });
+    }
+}
+
+/// A chosen wallpaper wins, also a broken one (the stand-in, as before); with none chosen
+/// again the default is back.
+#[test]
+fn a_chosen_wallpaper_wins_over_the_default() {
+    let dir = Scratch::new();
+    let default = write(&dir, "default.png", &png((4, 2), 0x40));
+    let chosen = write(&dir, "chosen.png", &png((4, 2), 0x90));
+    let broken = write(&dir, "broken.png", b"no picture");
+    let mut harness = Harness::new();
+    let state = &mut harness.server.state;
+    state.settings.values.wallpaper = chosen;
+    state.shell_process.pid = Some(4242);
+    let stream = state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = shell().with_default_wallpaper(only(&default));
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        let sample = |rt: &mut Runtime<Shell>| rt.app().wallpaper_sample().map(|p| p[0]);
+        pump(&mut rt, "the chosen one", |rt| sample(rt) == Some(0x90));
+        let set = |server: &Remote, value: String| {
+            server.on_server(move |h| {
+                let pair = ("wallpaper".to_owned(), value);
+                h.server.state.broadcast_settings(&[pair]);
+                h.server.flush();
+            });
+        };
+        set(&server, String::new());
+        pump(&mut rt, "the default", |rt| sample(rt) == Some(0x40));
+        set(&server, broken);
+        pump(&mut rt, "the stand-in", |rt| sample(rt).is_none());
+    });
+}
+
+/// The top left of a surface's last picture (the lock screen draws nothing there).
+fn corner(rt: &mut Runtime<Shell>, surface: u32) -> [u8; 3] {
+    let p = first_pixel(rt, surface);
+    [p[0], p[1], p[2]]
+}
+
+fn appearance(server: &Remote, value: &str) {
+    let pair = ("appearance".to_owned(), value.to_owned());
+    server.on_server(move |h| {
+        h.server.state.broadcast_settings(&[pair]);
+        h.server.flush();
+    });
+}
+
+/// Each appearance has its default picture on the desktop, of every display, and changes to
+/// the other with no gradient in between; the lock screen has the dark one throughout
+/// (owner, 2026-12-27). Starting in either appearance.
+#[test]
+fn the_default_follows_the_appearance_and_the_lock_screen_stays_dark() {
+    const LIGHT: u8 = 0xE0;
+    const DARK: u8 = 0x20;
+    for start in ["dark", "light"] {
+        let dir = Scratch::new();
+        let files = Defaults {
+            light: write(&dir, "light.png", &png((4, 2), LIGHT)).into(),
+            dark: write(&dir, "dark.png", &png((4, 2), DARK)).into(),
+        };
+        let mut harness =
+            Harness::new_with_outputs(&[("A", (800, 600), 1.0), ("B", (640, 480), 1.0)]);
+        let state = &mut harness.server.state;
+        state.shell_process.pid = Some(4242);
+        state.settings.values.appearance = match start {
+            "light" => sash_theme::Appearance::Light,
+            _ => sash_theme::Appearance::Dark,
+        };
+        let stream = state.privileged_connection_for_tests();
+        harness.run_with_remote(move |server| {
+            let shell = shell().with_default_wallpaper(files);
+            let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+            let on = |rt: &mut Runtime<Shell>, size| {
+                (1..12)
+                    .find(|s| rt.buffer_size(*s) == Some(size))
+                    .expect("a wallpaper")
+            };
+            let grey = |of: &str| [if of == "light" { LIGHT } else { DARK }; 3];
+            // Dark: one picture for the other display; light: the lock screen's as well.
+            let kept = |of: &str| (if of == "light" { 2 } else { 1 }, true);
+            pump(&mut rt, "both displays and the lock's glass", |rt| {
+                rt.app().wallpaper_loaded()
+                    && rt.app().default_wallpapers_for_tests() == kept(start)
+                    && rt.app_mut().lock_glass_ready()
+            });
+            let (a, b) = (on(&mut rt, (800, 600)), on(&mut rt, (640, 480)));
+            pump(&mut rt, "drawn", |rt| {
+                corner(rt, a) == grey(start) && corner(rt, b) == grey(start)
+            });
+            let changed = |rt: &mut Runtime<Shell>, next: &str| {
+                rt.app_mut().lock_glass_ready()
+                    && rt.app().default_wallpapers_for_tests() == kept(next)
+                    // Only the light desktop's lock screen has a picture of its own.
+                    && rt.app().lock_picture_loaded() == (next == "light")
+            };
+            let other = if start == "dark" { "light" } else { "dark" };
+            for next in [other, start, other, start] {
+                appearance(&server, next);
+                pump(&mut rt, "the appearance's pictures", |rt| {
+                    for surface in [a, b] {
+                        let seen = corner(rt, surface);
+                        assert!(
+                            seen == grey("light") || seen == grey("dark"),
+                            "a gradient in between: {seen:?}"
+                        );
+                    }
+                    corner(rt, a) == grey(next) && corner(rt, b) == grey(next) && changed(rt, next)
+                });
+            }
+            // Locked, the desktop is not drawn; the lock screen stays the dark one.
+            server.on_server(|h| {
+                h.chord(&[super::harness::keys::ALT, super::harness::keys::L]);
+            });
+            pump(&mut rt, "locked", |rt| {
+                rt.app().lock_phase() == sash_shell::shell::LockPhase::Locked
+                    && rt.app().lock_clock_surfaces().len() == 1
+            });
+            let locks = [
+                rt.app().lock_surface().unwrap(),
+                rt.app().lock_clock_surfaces()[0],
+            ];
+            for next in [start, other, start, other] {
+                appearance(&server, next);
+                let settled = Instant::now() + Duration::from_millis(150);
+                pump(&mut rt, "the change while locked", |rt| {
+                    for surface in locks {
+                        assert_eq!(corner(rt, surface), grey("dark"), "the lock screen");
+                    }
+                    Instant::now() > settled && changed(rt, next)
+                });
+            }
+        });
+    }
+}
+
+/// One default missing or broken: the gradient of its own appearance, and the other
+/// picture as it is. The lock screen in the dark one's place: the dark gradient.
+#[test]
+fn one_default_missing_leaves_the_other() {
+    let dir = Scratch::new();
+    let good = write(&dir, "good.png", &png((4, 2), 0x90));
+    let broken = write(&dir, "broken.jpg", b"no picture");
+    let missing = dir.file("missing.jpg").to_string_lossy().into_owned();
+    let ends = |mode| {
+        let c = sash_shell::wallpaper::stand_in(sash_theme::Theme::of(mode)).0;
+        [c.r, c.g, c.b]
+    };
+    let (light, dark) = (ends(sash_theme::Mode::Light), ends(sash_theme::Mode::Dark));
+    // (light's file, dark's file, the light desktop, the dark desktop, the lock screen)
+    let cases = [
+        (good.clone(), broken.clone(), [0x90; 3], dark, dark),
+        (good.clone(), missing, [0x90; 3], dark, dark),
+        (broken, good, light, [0x90; 3], [0x90; 3]),
+    ];
+    for (light, dark, on_light, on_dark, on_lock) in cases {
+        let mut harness = Harness::new();
+        let state = &mut harness.server.state;
+        state.shell_process.pid = Some(4242);
+        let stream = state.privileged_connection_for_tests();
+        harness.run_with_remote(move |server| {
+            let shell = shell().with_default_wallpaper(Defaults {
+                light: light.into(),
+                dark: dark.into(),
+            });
+            let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+            pump(&mut rt, "a wallpaper", |_| shown_on(&server) == [0]);
+            let wallpaper = (1..12)
+                .find(|s| rt.buffer_size(*s) == Some((800, 600)))
+                .unwrap();
+            pump(&mut rt, "dark", |rt| corner(rt, wallpaper) == on_dark);
+            appearance(&server, "light");
+            pump(&mut rt, "light", |rt| corner(rt, wallpaper) == on_light);
+            server.on_server(|h| {
+                h.chord(&[super::harness::keys::ALT, super::harness::keys::L]);
+            });
+            pump(&mut rt, "locked", |rt| {
+                rt.app().lock_phase() == sash_shell::shell::LockPhase::Locked
+            });
+            let lock = rt.app().lock_surface().unwrap();
+            assert_eq!(corner(&mut rt, lock), on_lock, "in light");
+            appearance(&server, "dark");
+            for _ in 0..40 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                assert_eq!(corner(&mut rt, lock), on_lock, "and in dark");
+            }
+        });
+    }
+}
+
+/// A lock preset whose picture is the desktop's, blurred: the dark default too, in both
+/// appearances, and made again when a wallpaper is chosen.
+#[test]
+fn a_blurred_desktop_preset_has_the_dark_default() {
+    let dir = Scratch::new();
+    let files = Defaults {
+        light: write(&dir, "light.png", &png((4, 2), 0xE0)).into(),
+        dark: write(&dir, "dark.png", &png((4, 2), 0x20)).into(),
+    };
+    let mut harness = Harness::new();
+    let state = &mut harness.server.state;
+    state.shell_process.pid = Some(4242);
+    let stream = state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = shell().with_default_wallpaper(files);
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("the shell");
+        let set = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<_> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            server.on_server(move |h| {
+                h.server.state.broadcast_settings(&pairs);
+                h.server.flush();
+            });
+        };
+        pump(&mut rt, "the default", |rt| rt.app().wallpaper_loaded());
+        set(&[
+            ("lock.preset.1", "places=|desktop=on|blur=34"),
+            ("lock.preset", "1"),
+        ]);
+        pump(&mut rt, "the blurred picture", |rt| {
+            rt.app_mut().lock_glass_ready() && rt.app().lock_picture_loaded()
+        });
+        server.on_server(|h| {
+            h.chord(&[super::harness::keys::ALT, super::harness::keys::L]);
+        });
+        pump(&mut rt, "locked", |rt| {
+            rt.app().lock_phase() == sash_shell::shell::LockPhase::Locked
+        });
+        let lock = rt.app().lock_surface().unwrap();
+        let near = |rt: &mut Runtime<Shell>, grey: u8| corner(rt, lock)[0].abs_diff(grey) < 3;
+        pump(&mut rt, "dark", |rt| near(rt, 0x20));
+        for next in ["light", "dark", "light"] {
+            appearance(&server, next);
+            for _ in 0..40 {
+                rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
+                assert!(near(&mut rt, 0x20), "still the dark one in {next}");
+            }
+        }
     });
 }

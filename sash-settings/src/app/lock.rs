@@ -340,7 +340,11 @@ impl SettingsApp {
     /// The picture a preview draws under the preset ("": none).
     fn picture_of(&mut self, preset: &Preset) -> String {
         match preset.picture() {
-            Source::Desktop => self.value("wallpaper").to_owned(),
+            Source::Desktop => match (self.value("wallpaper"), &self.default_wallpaper) {
+                // The dark one in either appearance, as the lock screen has it.
+                ("", Some(defaults)) => defaults.dark.to_string_lossy().into_owned(),
+                (chosen, _) => chosen.to_owned(),
+            },
             Source::Own => preset.wallpaper.clone(),
             Source::Colour(_) => String::new(),
             Source::Folder => {
@@ -366,7 +370,15 @@ impl SettingsApp {
 
     fn preview(&mut self, preset: &Preset, shape: Shape) -> Rc<LockPreview> {
         let picture = self.picture_of(preset);
-        let mode = self.theme.tokens.mode;
+        let default = preset.picture() == Source::Desktop
+            && self.value("wallpaper").is_empty()
+            && self.default_wallpaper.is_some();
+        // The gradient in the dark default's place is the dark one.
+        let mode = if default {
+            sash_theme::Mode::Dark
+        } else {
+            self.theme.tokens.mode
+        };
         let key = format!("{}\0{picture}\0{mode:?}\0{shape:?}", preset.value());
         if let Some((_, p)) = self.lock.previews.iter().find(|(k, _)| *k == key) {
             return p.clone();

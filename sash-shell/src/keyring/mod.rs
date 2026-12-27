@@ -18,6 +18,9 @@
 //!   limit.)
 //! - One question at a time, the others wait in order; at most [`MAX_SESSIONS`].
 //! - The password goes out encrypted (exchange.rs) and is overwritten after.
+//! - For the login keyring the words are Sash's own, plainer than the service's: one to choose
+//!   a password when there is certainly no keyring yet (look.rs), one to open it. For any
+//!   other question they are the service's.
 //! - Everything shown is client text (a keyring's name comes from an app): never
 //!   logged or recorded, no Debug output.
 //! - The name is asked for without replacing another owner; held by another program,
@@ -26,13 +29,17 @@
 
 pub mod dialog;
 pub mod exchange;
+pub mod login;
+pub mod look;
 #[cfg(test)]
 mod tests;
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::Duration,
@@ -59,6 +66,45 @@ const MAX_PROPERTIES: usize = 32;
 /// How long the service may take over an answer (opening a keyring is slow on
 /// purpose): the bus's usual limit.
 const TIMEOUT: Duration = Duration::from_secs(25);
+
+/// How long the service may take to say what its login keyring is like, before it is asked
+/// for its question.
+const LOOK_WAIT: Duration = Duration::from_secs(1);
+
+/// What the login's opening of the keyring (login.rs) and the dialog tell each other.
+#[derive(Default)]
+pub struct Opening {
+    locked: AtomicBool,
+    asking: AtomicBool,
+}
+
+impl Opening {
+    /// Whether the session is locked, as the shell last said.
+    pub fn session_locked(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+    }
+
+    fn ask(&self, on: bool) {
+        self.asking.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether Sash itself has asked for the login keyring now.
+    fn asking(&self) -> bool {
+        self.asking.load(Ordering::Relaxed)
+    }
+}
+
+/// What a question for a password is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum About {
+    /// The login keyring, which is not made yet.
+    Unmade,
+    /// The login keyring.
+    Login,
+    /// Something else, or not known.
+    #[default]
+    Other,
+}
 
 /// What is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +169,7 @@ struct Session {
     words: HashMap<String, Word>,
     /// PerformPrompt may be called.
     ready: bool,
+    about: About,
     shown: Option<Shown>,
 }
 
@@ -159,6 +206,7 @@ struct Shared {
     state: Mutex<State>,
     jobs: Sender<Job>,
     wake: Mutex<Option<Wake>>,
+    opening: Arc<Opening>,
 }
 
 impl Shared {
@@ -168,6 +216,7 @@ impl Shared {
             state: Mutex::default(),
             jobs,
             wake: Mutex::default(),
+            opening: Arc::default(),
         });
         (shared, rx)
     }
@@ -196,6 +245,7 @@ impl Shared {
             shared: None,
             words: HashMap::new(),
             ready: false,
+            about: About::Other,
             shown: None,
         });
         if state.sessions.len() == 1 {
@@ -242,7 +292,7 @@ impl Shared {
         session.shared = Some(Arc::new(shared));
         session.ready = false;
         session.shown = Some(Shown {
-            ask: ask(id, confirm, &session.words),
+            ask: ask(id, confirm, &session.words, session.about),
             busy: false,
         });
         state.last_id = id;
@@ -326,14 +376,14 @@ fn word(value: &OwnedValue) -> Option<Word> {
     }
 }
 
-fn ask(id: u64, confirm: bool, words: &HashMap<String, Word>) -> Ask {
+fn ask(id: u64, confirm: bool, words: &HashMap<String, Word>, about: About) -> Ask {
     let text = |name: &str| match words.get(name) {
         Some(Word::Text(t)) => t.clone(),
         _ => ClientText::default(),
     };
     let flag = |name: &str| matches!(words.get(name), Some(Word::Flag(true)));
     let some = |name: &str| Some(text(name)).filter(|t| !t.is_empty());
-    Ask {
+    let ask = Ask {
         id,
         kind: match (confirm, flag("password-new")) {
             (true, _) => Kind::Confirm,
@@ -347,6 +397,65 @@ fn ask(id: u64, confirm: bool, words: &HashMap<String, Word>) -> Ask {
         choice: some("choice-label").map(|t| (t, flag("choice-chosen"))),
         go: some("continue-label"),
         cancel: some("cancel-label"),
+    };
+    match about {
+        About::Unmade => in_own_words(ask, true),
+        About::Login => in_own_words(ask, false),
+        About::Other => ask,
+    }
+}
+
+/// A question for the login keyring's password in words of Sash's own (PROPOSAL).
+pub fn in_own_words(mut ask: Ask, unmade: bool) -> Ask {
+    if ask.kind != Kind::Password {
+        return ask;
+    }
+    // A password the service did not take belongs to a keyring that is there after all.
+    let (title, message, description, go) = if unmade && ask.warning.is_empty() {
+        ask.kind = Kind::NewPassword;
+        (
+            "Choose a password for your keyring",
+            "Your keyring keeps the passwords your apps save. This password protects them.",
+            "You may be asked for it when you log in. Pick one you will remember: without it, \
+             what is saved cannot be opened.",
+            "Create",
+        )
+    } else {
+        (
+            "Unlock your keyring",
+            "Type its password, so your apps can use the passwords they have saved.",
+            "If you never chose one, try the password you log in with.",
+            "Unlock",
+        )
+    };
+    ask.title = title.into();
+    ask.message = message.into();
+    ask.description = description.into();
+    ask.go = Some(go.into());
+    ask.cancel = None;
+    ask
+}
+
+/// What a question from `service` is about, asked on a thread of its own, so a service that
+/// does not answer holds nothing up for long.
+fn about(
+    connection: &zbus::blocking::Connection,
+    service: &str,
+    homes: &[PathBuf],
+    opening: &Opening,
+) -> About {
+    let (tx, found) = mpsc::channel();
+    let (bus, name, homes) = (connection.clone(), service.to_owned(), homes.to_vec());
+    let _ = std::thread::Builder::new()
+        .name("sash-keyring-look".into())
+        .spawn(move || tx.send(look::look(&bus, &name, &homes)));
+    match found.recv_timeout(LOOK_WAIT) {
+        Ok(Some(found)) if found.unmade => About::Unmade,
+        // gnome-keyring also asks for its certificates' passwords.
+        Ok(Some(found)) if found.locked && found.alone && (found.oo7 || opening.asking()) => {
+            About::Login
+        }
+        _ => About::Other,
     }
 }
 
@@ -415,12 +524,22 @@ impl Interface {
 }
 
 /// Calls the service back, one call after the other, until the shell ends.
-fn work(shared: &Shared, jobs: &Receiver<Job>, connection: &zbus::blocking::Connection) {
-    let ready = |key: &Key, reply: &str, choice: Option<bool>, text: &str| {
+fn work(
+    shared: &Shared,
+    jobs: &Receiver<Job>,
+    connection: &zbus::blocking::Connection,
+    homes: &[PathBuf],
+) {
+    let ready = |key: &Key, reply: &str, choice: Option<bool>, new: bool, text: &str| {
         let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
         if let Some(on) = choice {
             // Wrapped twice, as gcr sends it.
             properties.insert("choice-chosen", Value::Value(Box::new(Value::Bool(on))));
+        }
+        if new {
+            // Not empty (the dialog sends no empty one). Without this gnome-keyring takes it
+            // for empty and asks whether to keep the passwords unprotected.
+            properties.insert("password-strength", Value::Value(Box::new(Value::I32(1))));
         }
         let sent = connection.call_method(
             Some(key.0.as_str()),
@@ -443,15 +562,17 @@ fn work(shared: &Shared, jobs: &Receiver<Job>, connection: &zbus::blocking::Conn
                     continue;
                 };
                 let begin = exchange.begin();
+                let about = about(connection, &key.0, homes, &shared.opening);
                 match shared.state().find(&key) {
                     Some(s) => {
                         s.exchange = Some(exchange);
+                        s.about = about;
                         // Before the call: the service may ask before it answers it.
                         s.ready = true;
                     }
                     None => continue,
                 }
-                ready(&key, "", None, &begin);
+                ready(&key, "", None, false, &begin);
             }
             Job::Answer(key, answer) => {
                 let parts = shared.state().find(&key).and_then(|s| {
@@ -459,11 +580,13 @@ fn work(shared: &Shared, jobs: &Receiver<Job>, connection: &zbus::blocking::Conn
                         s.exchange.clone()?,
                         s.shared.clone()?,
                         s.words.contains_key("choice-label"),
+                        matches!(s.words.get("password-new"), Some(Word::Flag(true))),
                     ))
                 });
-                let Some((exchange, with, has_choice)) = parts else {
+                let Some((exchange, with, has_choice, new)) = parts else {
                     continue;
                 };
+                let new = new && matches!(answer, Answer::Password { .. });
                 let (reply, choice, text) = match answer {
                     Answer::Password { secret, choice } => {
                         let Some(text) = exchange.send(&with, secret.bytes()) else {
@@ -478,7 +601,7 @@ fn work(shared: &Shared, jobs: &Receiver<Job>, connection: &zbus::blocking::Conn
                 if let Some(s) = shared.state().find(&key) {
                     s.ready = true;
                 }
-                ready(&key, reply, choice.filter(|_| has_choice), &text);
+                ready(&key, reply, choice.filter(|_| has_choice), new, &text);
             }
             Job::Done(key) => {
                 let _ = connection.call_method(
@@ -502,12 +625,18 @@ pub struct Keyring {
 impl Keyring {
     /// The real session bus (sash-shell's main only).
     pub fn session() -> Self {
-        Self::start(zbus::blocking::connection::Builder::session)
+        Self::start(
+            zbus::blocking::connection::Builder::session,
+            look::data_homes(),
+        )
     }
 
-    /// On the connection `builder` makes (tests: a private bus).
-    pub fn serve(builder: zbus::blocking::connection::Builder<'static>) -> Self {
-        Self::start(move || Ok(builder))
+    /// On the connection `builder` makes, keyrings kept in `homes` (tests: a private bus).
+    pub fn serve(
+        builder: zbus::blocking::connection::Builder<'static>,
+        homes: Vec<PathBuf>,
+    ) -> Self {
+        Self::start(move || Ok(builder), homes)
     }
 
     /// A question with no bus behind it, for tests of the shell: ask with
@@ -525,6 +654,7 @@ impl Keyring {
         builder: impl FnOnce() -> zbus::Result<zbus::blocking::connection::Builder<'static>>
         + Send
         + 'static,
+        homes: Vec<PathBuf>,
     ) -> Self {
         let (shared, jobs) = Shared::new();
         let status = Arc::new(Mutex::new(Status::Starting));
@@ -548,7 +678,7 @@ impl Keyring {
                 if let Ok(c) = connection
                     && now != Status::NoBus
                 {
-                    work(&serve, &jobs, &c);
+                    work(&serve, &jobs, &c, &homes);
                 }
             });
         if spawned.is_err() {
@@ -559,6 +689,16 @@ impl Keyring {
 
     pub fn status(&self) -> Status {
         *self.status.lock().unwrap()
+    }
+
+    /// For the login's opening of the keyring (login.rs).
+    pub fn opening(&self) -> Arc<Opening> {
+        self.shared.opening.clone()
+    }
+
+    /// The shell says whether the session is locked.
+    pub fn session_locked(&self, locked: bool) {
+        self.shared.opening.locked.store(locked, Ordering::Relaxed);
     }
 
     /// Called when the question on the screen may have changed (the shell's waker).

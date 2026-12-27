@@ -369,6 +369,8 @@ type EntryKey = (ObjectId, String);
 #[derive(Default)]
 pub struct Cache {
     entries: HashMap<EntryKey, Entry>,
+    /// The GL context all of it was made in.
+    context: Option<ContextId<GlesTexture>>,
     scratch: Option<(GlesTexture, Size<i32, BufferCoords>, ContextId<GlesTexture>)>,
     /// Passes drawn since startup (tests: a still desktop draws none).
     pub passes: u64,
@@ -585,6 +587,14 @@ pub fn fill(
         .collect();
     let output_name = state.output().map(|o| o.name()).unwrap_or_default();
     let mut cache = state.blur.borrow_mut();
+    // Textures are their GL context's: a renderer built again (backend/recovery.rs) makes
+    // every blur anew, else a still panel's glass would stay black.
+    let context = renderer.context_id();
+    if cache.context.as_ref() != Some(&context) {
+        cache.entries.clear();
+        cache.scratch = None;
+        cache.context = Some(context);
+    }
     for ((_, on), entry) in cache.entries.iter_mut() {
         if *on == output_name {
             entry.seen = false;

@@ -88,7 +88,18 @@ fn main() -> std::process::ExitCode {
     // session (nested, and in the tests that start this program, the settings are others).
     let shared =
         sash_shell::login_background::dir_for(std::env::var_os("SASH_OWN_SESSION").as_deref());
+    // The keyring's dialog (org.gnome.keyring.SystemPrompter, owner 2026-12-22) for the
+    // Secret Service that is installed: only here, never in tests, and only when sash-wm runs
+    // the session (nested, the bus is another desktop's).
+    let keyring = std::env::var_os("SASH_OWN_SESSION")
+        .is_some_and(|v| v == "1")
+        .then(sash_shell::keyring::Keyring::session);
+    let opening = keyring.as_ref().map(|k| k.opening());
     let mut shell = Shell::new(Apps::scan(), recents::state_dir())
+        // A new user's dock; only here, so no test pins what this computer has.
+        .with_first_pins(&recent_files::mimeapps_lists())
+        // The wallpaper while none is chosen (owner, 2026-12-27); only here, never in tests.
+        .with_default_wallpaper(sash_ui::wallpaper::Defaults::installed())
         .with_user(recent_files::path(), &launcher::account_name())
         .with_login_name(&std::env::var("USER").unwrap_or_default())
         .with_audio(
@@ -145,14 +156,7 @@ fn main() -> std::process::ExitCode {
         // only here, never in tests, and only when sash-wm runs the session itself
         // (nested, the session and its password prompts are another desktop's).
         .with_polkit_agent(std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1"))
-        // The keyring's dialog (org.gnome.keyring.SystemPrompter, owner 2026-12-22) for
-        // the Secret Service that is installed: only here, never in tests, and only when
-        // sash-wm runs the session (nested, the bus is another desktop's).
-        .with_keyring(
-            std::env::var_os("SASH_OWN_SESSION")
-                .is_some_and(|v| v == "1")
-                .then(sash_shell::keyring::Keyring::session),
-        )
+        .with_keyring(keyring)
         // The lock screen checks the password through the system's PAM service; only
         // here. logind's lock-session and sleep (the system bus) only when sash-wm runs
         // the session itself: nested, they are the host desktop's.
@@ -245,6 +249,8 @@ fn main() -> std::process::ExitCode {
                 Some(bus) => sash_shell::session_services::at_login(
                     bus,
                     std::env::var_os("XDG_RUNTIME_DIR").map(Into::into),
+                    // The keyring is opened once, now (owner, 2026-12-27).
+                    opening.map(sash_shell::keyring::login::Login::new),
                     apps,
                 ),
                 None => apps(),

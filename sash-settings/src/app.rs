@@ -374,6 +374,8 @@ pub struct SettingsApp {
     layouts: Vec<Layout>,
     wallpapers: Vec<Wallpaper>,
     thumbs: HashMap<String, Rc<Thumb>>,
+    /// The picture that shows while no wallpaper is chosen; None: the stand-in.
+    default_wallpaper: Option<sash_ui::wallpaper::Defaults>,
     layout_field: Option<NodeId>,
     /// The blur slider's value label (changed in place during a drag).
     /// The picker row whose choices are open.
@@ -620,6 +622,7 @@ impl SettingsApp {
             targets: Vec::new(),
             layouts,
             wallpapers,
+            default_wallpaper: None,
             thumbs: HashMap::new(),
             layout_field: None,
             open: None,
@@ -2033,6 +2036,7 @@ pub fn system() -> SettingsApp {
         .with_software_cache(sash_ui::desktop::session_software_cache())
         .with_calculator_cache(sash_ui::desktop::session_calculator_cache())
         .with_apps(AppsData::session())
+        .with_default_wallpaper(sash_ui::wallpaper::Defaults::installed())
         .with_wallpaper_picks(crate::pick::Picks::session_file())
         .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
         .with_disks(Box::new(crate::disk::Session::default()))

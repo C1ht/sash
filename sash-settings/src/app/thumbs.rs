@@ -37,6 +37,8 @@ pub(super) type Drawn = ((u32, u32), Option<Rc<Vec<u8>>>);
 pub(super) enum ThumbSource {
     StandIn(sash_theme::Mode),
     File(PathBuf),
+    /// The default wallpaper, else the stand-in as the desktop then has it.
+    Default(PathBuf, sash_theme::Mode),
 }
 
 impl PictureSource for Thumb {
@@ -46,19 +48,23 @@ impl PictureSource for Thumb {
         {
             return pixels.clone();
         }
+        let covered = |path: &Path| {
+            let decoded = self
+                .decoded
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    sash_ui::wallpaper::load_fitted(path, THUMB_SOURCE)
+                        .ok()
+                        .map(Rc::new)
+                })
+                .clone();
+            decoded.and_then(|d| sash_ui::wallpaper::cover_pixels(&d.0, d.1, (width, height)))
+        };
         let pixels = match &self.source {
             ThumbSource::StandIn(mode) => Some(stand_in(*mode, width, height)),
-            ThumbSource::File(path) => {
-                let decoded = self
-                    .decoded
-                    .borrow_mut()
-                    .get_or_insert_with(|| {
-                        sash_ui::wallpaper::load_fitted(path, THUMB_SOURCE)
-                            .ok()
-                            .map(Rc::new)
-                    })
-                    .clone();
-                decoded.and_then(|d| sash_ui::wallpaper::cover_pixels(&d.0, d.1, (width, height)))
+            ThumbSource::File(path) => covered(path),
+            ThumbSource::Default(path, mode) => {
+                covered(path).or_else(|| Some(stand_in(*mode, width, height)))
             }
         }
         .map(Rc::new);
@@ -95,10 +101,33 @@ pub(super) fn stand_in(mode: sash_theme::Mode, width: u32, height: u32) -> Vec<u
 }
 
 impl SettingsApp {
-    /// The thumbnail for a wallpaper path ("" is the default stand-in), kept for the
-    /// session.
+    /// What a picture is called: its file's name, but for the two defaults, which are also
+    /// there to be chosen for good (the "Default" follows the appearance).
+    pub(super) fn picture_name(&self, path: &str) -> Text {
+        let path = Path::new(path);
+        match &self.default_wallpaper {
+            Some(d) if d.light == path => "Ribbons, light".into(),
+            Some(d) if d.dark == path => "Ribbons, dark".into(),
+            _ => {
+                let name = path.file_name().unwrap_or_default();
+                ClientText::new(name.to_string_lossy().as_bytes()).into()
+            }
+        }
+    }
+
+    /// The default wallpapers' files (`system` only: tests give their own).
+    pub fn with_default_wallpaper(mut self, files: sash_ui::wallpaper::Defaults) -> Self {
+        self.default_wallpaper = Some(files);
+        self.thumbs.remove("");
+        self
+    }
+
+    /// The thumbnail for a wallpaper path ("" is the default), kept for the session.
     pub(super) fn thumb(&mut self, key: String) -> Rc<Thumb> {
         let theme = self.theme;
+        let mode = theme.tokens.mode;
+        let default = self.default_wallpaper.as_ref();
+        let default = default.map(|d| d.of(mode).to_owned());
         self.thumbs
             .entry(key.clone())
             .or_insert_with(|| {
@@ -111,7 +140,10 @@ impl SettingsApp {
                         };
                         ThumbSource::StandIn(mode)
                     } else if key.is_empty() {
-                        ThumbSource::StandIn(theme.tokens.mode)
+                        match default {
+                            Some(file) => ThumbSource::Default(file, mode),
+                            None => ThumbSource::StandIn(mode),
+                        }
                     } else {
                         ThumbSource::File(PathBuf::from(&key))
                     },
