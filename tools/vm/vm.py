@@ -91,10 +91,11 @@ class VM:
 
     def __init__(self, workdir, image, iso, memory="4G", cpus=4, gpu="virtio-gpu-pci",
                  cpu="kvm64", firmware="uefi", ssh_port=None, extra_iso=None, size="8G",
-                 credentials=()):
+                 credentials=(), sockets="sash-vm"):
         self.workdir = workdir
         # Socket paths must be short (108 bytes): they live in $XDG_RUNTIME_DIR.
-        sockets = os.path.join(os.environ["XDG_RUNTIME_DIR"], "sash-vm")
+        # Guests that run at the same time each have a folder of their own.
+        sockets = os.path.join(os.environ["XDG_RUNTIME_DIR"], sockets)
         os.makedirs(sockets, mode=0o700, exist_ok=True)
         self.serial_path = os.path.join(sockets, "serial.sock")
         self.qmp_path = os.path.join(sockets, "qmp.sock")

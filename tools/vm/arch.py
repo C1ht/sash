@@ -3,24 +3,30 @@
 # Sash's Arch packages on a computer as a new user has it: Arch's own basic image in QEMU,
 # with the oldest x86-64 processor there is. Follows docs/try-sash.md word for word, with a
 # repository in a folder signed by a key made in the guest: installs, logs in on a text console,
-# start-sash, updates to a second version
-# while Sash runs, logs in through sash-dm, removes everything; then a computer where
-# tools/install-sash.sh installed Sash goes over to the packages and back.
+# start-sash, saves passwords, updates from the version before while Sash runs, logs in
+# through sash-dm, removes everything; then a computer where tools/install-sash.sh installed
+# Sash goes over to the packages and back.
 # Prints PASS/FAIL per check; pictures of the guest's own display go to OUTDIR. Nothing is
-# shown on the host. The guest's disk is thrown away at the next run.
+# shown on the host.
 #
-#   tools/vm/arch-iso.sh PACKAGES ~/.cache/sash/arch-packages/guest
+#   tools/vm/arch-iso.sh PACKAGES ~/.cache/sash/arch-packages/guest [BEFORE]
 #   python3 -I tools/vm/arch.py ~/.cache/sash/arch-packages/guest [OUTDIR [PART...]]
+#
+# Without parts: every guest of RUNS (at the end), each on a new computer of its own with its
+# folder in OUTDIR, SASH_VM_JOBS of them at the same time (3; 4 GB of memory each).
 #
 # The image (508 MB, once) is downloaded from Arch and checked. Pictures are of made-up
 # content only.
 
 import os
 import re
+import struct
+import subprocess
 import sys
 import time
 import urllib.request
 import hashlib
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools", "vm"))
@@ -36,7 +42,8 @@ IMAGE_SHA256 = "88c9f42aeb42f14f851371cd64e49764fa470970c2397eb3ad89372a33308ae4
 HOME = os.path.abspath(sys.argv[1])
 OUT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.join(HOME, "out")
 ONLY = sys.argv[3:]
-WORK = os.path.join(HOME, "work")
+NAME = os.path.basename(OUT)
+WORK = os.path.join(HOME, "work", NAME)
 SNAPSHOT = re.search(r"^ARG SNAPSHOT=(.*)$",
                      open(os.path.join(ROOT, "packaging/arch/Containerfile")).read(), re.M)[1]
 # The image's own person, with the password it is documented with.
@@ -92,14 +99,73 @@ def picture():
 
 def drawn(left, top, right, bottom, share):
     """Sash's wallpaper is in the bottom right corner (never on a text console), and at least
-    this share of the area (fractions of the display) is nearly white, as its words are."""
+    this share of the area (fractions of the display) is as light as the words on a dark
+    wallpaper, or as dark as those on a light one."""
     w, h, pixels = picture()
     r, g, b = pixels[-3 * (4 * w + 5):][:3]
     if not (g > r + 8 and b > r + 8):
         return False
     points = [3 * (y * w + x) for y in range(int(top * h), int(bottom * h))
               for x in range(int(left * w), int(right * w))]
+    if min(r, g, b) > 150:
+        return sum(max(pixels[i:i + 3]) < 100 for i in points) > share * len(points)
     return sum(min(pixels[i:i + 3]) > 180 for i in points) > share * len(points)
+
+
+def ribbons():
+    """Which of Sash's two wallpapers shows, by its blue ribbon and the sky above: "dark",
+    "light", or the two colours seen."""
+    w, _, pixels = picture()
+    blue, sky = (tuple(pixels[3 * (y * w + x):][:3]) for x, y in ((1426, 638), (1700, 120)))
+    if max(sky) < 110 and blue[2] > blue[0] + 60:
+        return "dark"
+    if min(sky) > 215 and min(blue) > 160 and blue[2] > blue[0] + 15:
+        return "light"
+    return f"{blue} {sky}"
+
+
+def bare(name):
+    """What the desktop shows with every window put away, which come back after."""
+    vm.keys("meta_l", "d")
+    time.sleep(2)
+    shot(name)
+    got = ribbons()
+    vm.keys("meta_l", "d")
+    time.sleep(1.5)
+    return got
+
+
+def click(x, y):
+    """At this pixel; the pointer goes back to its corner."""
+    vm.pointer_abs(x, y, 1920, 1200)
+    time.sleep(0.5)
+    vm.button("left", True)
+    time.sleep(0.1)
+    vm.button("left", False)
+    time.sleep(0.5)
+    vm.pointer_abs(0, 0, 1920, 1200)
+
+
+def state(name):
+    return run(f"cat /home/{WHO}/.local/state/sash/{name} 2> /dev/null")
+
+
+def write(name, text):
+    """A file of the person's in their home, for them only."""
+    path = f"/home/{WHO}/{name}"
+    run(f"runuser -u {WHO} -- mkdir -p {os.path.dirname(path)}; printf '%b' '{text}' > {path}; "
+        f"chown {WHO}: {path}; chmod 600 {path}")
+
+
+def png(name, width, height, data):
+    """Pixels as a picture in OUT."""
+    rows = b"".join(b"\0" + data[3 * width * y:][:3 * width] for y in range(height))
+    chunk = lambda kind, d: struct.pack(">I", len(d)) + kind + d + struct.pack(  # noqa: E731
+        ">I", zlib.crc32(kind + d))
+    with open(os.path.join(OUT, f"{name}.png"), "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
+            ">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
 
 
 def dock_drawn():
@@ -207,8 +273,8 @@ def start_sash():
     vm.type_text("start-sash\n")
 
 
-def desktop(name):
-    ok = until(lambda: pid("sash-wm") and pid("sash-shell") and dock_drawn(), 45)
+def desktop(name, there=None):
+    ok = until(lambda: pid("sash-wm") and pid("sash-shell") and (there or dock_drawn)(), 45)
     time.sleep(3)
     shot(name)
     return ok
@@ -227,7 +293,7 @@ def set_up():
         if os.path.exists(os.path.join(WORK, name)):
             os.remove(os.path.join(WORK, name))
     vm = vmlib.VM(WORK, image(), os.path.join(HOME, "arch.iso"), size="40G",
-                  credentials=("getty.ttys.serial=ttyS0",))
+                  credentials=("getty.ttys.serial=ttyS0",), sockets=f"sash-vm/{NAME}")
     vm.start()
     log_in_on_the_serial_line()
     run("until systemctl is-active -q pacman-init; do sleep 1; done", 120)
@@ -244,8 +310,12 @@ def set_up():
     print("guest:", run("uname -r"), run("pacman -Q glibc systemd | paste -sd' '"), flush=True)
 
 
-def install():
-    offer("first")
+def install_before():
+    install("first")
+
+
+def install(folder="own"):
+    offer(folder)
     serve()
     enabled = "find /etc/systemd -type l | sort"
     before = run(enabled)
@@ -290,6 +360,171 @@ def first_start():
     shot("04-settings")
 
 
+FOUR = ["sash-files", "sash-terminal", "sash-settings", "sash-software"]
+# Settings beside a Terminal, as first_start leaves them: "Light" and "Dark" under Theme.
+LIGHT, DARK = (1246, 337), (1460, 337)
+
+
+def browser():
+    """Before the first start: an app that opens web pages, made up."""
+    run("printf '[Desktop Entry]\\nType=Application\\nName=Yonder\\nExec=true\\n"
+        "MimeType=x-scheme-handler/https;\\n' > /usr/share/applications/yonder.desktop")
+
+
+def kept_look():
+    return " ".join(state("settings").split()[:2])
+
+
+def pins():
+    return [line.removesuffix(".desktop") for line in state("pinned").split()]
+
+
+def locked(name, appearance):
+    """Locks, looks, and comes back in with the password."""
+    vm.keys("meta_l", "d")
+    time.sleep(1)
+    vm.keys("meta_l", "l")
+    time.sleep(3)
+    shot(name)
+    check(f"{appearance}: the lock screen has the dark ribbons", ribbons() == "dark" and
+          clock_drawn(), ribbons())
+    vm.keys("spc")
+    time.sleep(1)
+    vm.type_text(f"{WHO}\n")
+    check(f"{appearance}: the password unlocks", until(lambda: not clock_drawn() and dock_drawn()
+          and ribbons() == appearance, 15), ribbons())
+    vm.keys("meta_l", "d")
+    time.sleep(1.5)
+
+
+def status_is_dark():
+    """The network's, sound's and power's icons, with five apps in the dock."""
+    w, _, pixels = picture()
+    return any(max(pixels[3 * (y * w + x):][:3]) < 110
+               for y in range(1128, 1166) for x in range(1088, 1130))
+
+
+def new_look():
+    """What a new person sees, who chose nothing (after first_start)."""
+    check("the dock's first apps, and the browser", pins() == [*FOUR, "yonder"], pins())
+    check("the desktop has the dark ribbons", (got := bare("40-dark-desktop")) == "dark", got)
+    locked("41-dark-lock", "dark")
+    wm, shell = pid("sash-wm"), pid("sash-shell")
+    click(*LIGHT)
+    check("Settings: Light is kept", until(lambda: "appearance=light" in state("settings"), 10),
+          kept_look())
+    time.sleep(2)
+    shot("42-light-settings")
+    check("the dock's status icons are dark on the light dock", status_is_dark())
+    until(status_is_dark, 75, 1)
+    shot("42-light-settings-later")
+    check("or are a minute later", status_is_dark())
+    check("at once the light ribbons", (got := bare("43-light-desktop")) == "light", got)
+    locked("44-light-lock", "light")
+    click(*DARK)
+    check("Settings: Dark is kept", until(lambda: "appearance=dark" in state("settings"), 10),
+          kept_look())
+    time.sleep(2)
+    check("and the dark ones again", (got := bare("45-dark-again")) == "dark", got)
+    check("nothing was started again for it", (wm, shell) == (pid("sash-wm"), pid("sash-shell")))
+
+
+def unchanged():
+    """After the update: somebody of the version before who chose nothing."""
+    check("the ribbons came with the update", (got := bare("46-updated-desktop")) == "dark", got)
+    print("      the dock now:", *pins(), flush=True)
+
+
+# A person of the version before with choices of their own.
+CHOICES = {
+    ".local/state/sash/pinned": "sash-calculator.desktop\\nsash-files.desktop\\n",
+    ".local/state/sash/launcher": "app\\tsash-calendar.desktop\\napp\\tsash-files.desktop\\n",
+    ".local/share/sash/calendar/mine.ics":
+        "BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nPRODID:-//made up//EN\\r\\nX-WR-CALNAME:Mine\\r\\n"
+        "BEGIN:VEVENT\\r\\nUID:one@made.up\\r\\nDTSTAMP:20261201T100000Z\\r\\n"
+        "DTSTART:20261224T180000\\r\\nDTEND:20261224T200000\\r\\nSUMMARY:Made up\\r\\n"
+        "END:VEVENT\\r\\nEND:VCALENDAR\\r\\n",
+}
+
+
+def theirs():
+    """The person's own files of Sash's by checksum, but for the logs."""
+    lines = run(f"cd /home/{WHO} && find .local/state/sash .local/share/sash -type f "
+                "-not -path '*/logs/*' -exec sha256sum {} + | sort -k2").splitlines()
+    return {line.split(maxsplit=1)[1]: line.split()[0] for line in lines}
+
+
+def orange():
+    """Their own wallpaper shows."""
+    w, _, pixels = picture()
+    return all(abs(a - b) < 12 for x, y in ((1426, 638), (1700, 120)) for a, b in zip(
+        pixels[3 * (y * w + x):][:3], (200, 110, 40)))
+
+
+def choices():
+    """In the version before (after first_start): light and an accent in Settings; then, out
+    of Sash, a wallpaper of their own, pins, the launcher and a calendar. A saved password."""
+    global settings_before, theirs_before, kept_password
+    click(*LIGHT)
+    time.sleep(1)
+    click(1298, 418)
+    check("before: chosen in Settings", until(lambda: "appearance=light" in state("settings")
+          and "accent=blue" in state("settings"), 10), kept_look())
+    log_out()
+    run("python3 - << 'E'\nimport struct, zlib\n"
+        "c = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d))\n"
+        f"open('/home/{WHO}/orange.png', 'wb').write(b'\\x89PNG\\r\\n\\x1a\\n' "
+        "+ c(b'IHDR', struct.pack('>IIBBBBB', 1920, 1200, 8, 2, 0, 0, 0)) "
+        "+ c(b'IDAT', zlib.compress((b'\\0' + bytes((200, 110, 40)) * 1920) * 1200)) + c(b'IEND', b''))\nE\ntrue")
+    run(f"chown {WHO}: /home/{WHO}/orange.png; "
+        f"echo wallpaper=/home/{WHO}/orange.png >> /home/{WHO}/.local/state/sash/settings")
+    for name, text in CHOICES.items():
+        write(name, text)
+    start_sash()
+    check("before: their desktop", until(lambda: pid("sash-shell") and orange(), 45))
+    time.sleep(3)
+    shot("50-before-the-update")
+    ask(STORE, "store")
+    shot("51-before-a-password")
+    vm.type_text("blueberry\n")
+    kept_password = answer("store", 5).startswith("0")
+    print("      a password saved in the version before:", answer("store", 1), flush=True)
+    vm.keys("esc")
+    settings_before, theirs_before = state("settings"), theirs()
+
+
+def kept():
+    """After the update and a new login: all of it is as it was."""
+    now = theirs()
+    lost = sorted(set(theirs_before) - set(now))
+    check("no file of theirs is gone", not lost, lost)
+    print("      changed:", *(n for n in theirs_before if now.get(n) != theirs_before[n]),
+          "/ new:", *(set(now) - set(theirs_before)), flush=True)
+    for name in CHOICES:
+        check(f"as it was: {name}", now.get(name) == theirs_before.get(name))
+    check("as they were: the settings", set(settings_before.splitlines())
+          <= set(state("settings").splitlines()), kept_look())
+    check("their wallpaper and pins, not the new ones", orange())
+    shot("53-their-desktop")
+    vm.keys("meta_l", "l")
+    time.sleep(3)
+    shot("54-their-lock-screen")
+    vm.keys("spc")
+    time.sleep(1)
+    vm.type_text(f"{WHO}\n")
+    time.sleep(4)
+
+
+def kept_after():
+    """A login after every other one has ended, so the keyring is closed."""
+    read_at_login()
+    log_in_anew("52-their-next-login", drawn=orange)
+    if kept_password:
+        asked_at_login("52-their-next-login")
+    kept()
+    log_out()
+
+
 def ask(command, name, terminal=False):
     """A command as a person's app: from the launcher, or typed in the Terminal. (Not from
     here: oo7 asks in a window only when the program's own login is a desktop's.)"""
@@ -321,7 +556,7 @@ print("opened", keeper.unlock_sync([keyring])[0])
 """
 
 
-def log_in_anew(name):
+def log_in_anew(name, drawn=None):
     """Out of every login, this serial line's too, and in again with start-sash: what keeps the
     passwords ends with the last one."""
     log_out()
@@ -333,7 +568,7 @@ def log_in_anew(name):
           was not in ("", "0") and not run(f"ls -d /proc/{was} 2> /dev/null"), was)
     run("rm -f /tmp/auto")
     start_sash()
-    desktop(name)
+    desktop(name, drawn)
 
 
 def read_at_login():
@@ -469,8 +704,10 @@ def gnome():
     desktop("33-oo7-again")
 
 
-def update():
+def update(there=None):
     """While Sash runs, as pacman -Syu in its Terminal would."""
+    there = there or dock_drawn
+    print("      from", run("pacman -Q sash-core"), flush=True)
     wm, shell = pid("sash-wm"), pid("sash-shell")
     was = running("sash-shell")
     offer("next")
@@ -483,26 +720,108 @@ def update():
     shot("05-after-the-update")
     check("the desktop stays up, on the old sash-wm until the next login",
           pid("sash-wm") == wm and "(deleted)" in run(f"readlink /proc/{wm}/exe")
-          and dock_drawn())
+          and there())
     check("logging out", log_out())
     start_sash()
-    check("start-sash again, now the new version", desktop("06-next-login")
+    check("start-sash again, now the new version", desktop("06-next-login", there)
           and running("sash-wm") == run("sha256sum < /usr/bin/sash-wm"))
-    check("logging out again", log_out())
 
 
-def login_screen():
-    """The optional package, started by hand as in docs/sash-dm.md; nothing is switched on."""
-    works(f"{PACMAN} -S sash-dm", "pacman -S sash-dm")
-    check("installing the login screen does not switch it on",
-          run("systemctl is-enabled sash-dm") == "disabled")
-    # A new person's keyring, not the one made before with another password.
-    run(f"systemctl stop user@$(id -u {WHO}); rm -rf /home/{WHO}/.local/share/keyrings", 60)
+def update_with_choices():
+    update(orange)
+
+
+def try_login_screen():
+    """As in docs/sash-dm.md: by hand, nothing is switched on."""
     run("systemd-run --unit=sash-dm-try --collect -p KillMode=mixed -p TimeoutStopSec=30 "
         "-p KeyringMode=shared /usr/bin/sash-dm --vt 8")
     check("the login screen shows", until(
         lambda: "sash-greeter" in run("ps -eo comm") and clock_drawn(), 30))
     time.sleep(2)
+
+
+def slide(name):
+    """Logs in at the login screen into the light appearance and follows a column at the left
+    edge: the dark picture's, then less of it, then none (its green is never as light)."""
+    until(lambda: int(run("date +%S").lstrip("0") or 0) < 40, 30, 1)
+    vm.keys("spc")
+    time.sleep(0.7)
+    vm.type_text(f"{WHO}\n")
+    frames, black, end = [], [], time.monotonic() + 25
+    while time.monotonic() < end:
+        w, h, data = picture()
+        if sum(b < 8 for b in data[::997]) > 0.95 * len(data[::997]):
+            black.append((time.monotonic(), w, h, data))
+            continue
+        rows = 0
+        while rows < h and data[3 * (rows * w + 14) + 1] < 150:
+            rows += 1
+        frames.append((time.monotonic(), rows, data))
+        if rows == 0 and sum(f[1] == 0 for f in frames) > 10:
+            break
+    heights = [f[1] for f in frames]
+    print("      rows of the dark picture:", re.sub(r"(\b\d+\b)( \1\b)+", r"\1 ..",
+                                                  " ".join(map(str, heights))), flush=True)
+    whole, moving = [f for f in frames if f[1] == h], [f for f in frames if 0 < f[1] < h]
+    check(f"{name}: the dark picture is seen rising off the light desktop", moving,
+          f"{len(moving)} pictures")
+    check(f"{name}: it only rises, and is gone", heights == sorted(heights, reverse=True)
+          and heights[-1] == 0)
+    gone = next((f[0] for f in frames if f[1] < h), frames[-1][0])
+    check(f"{name}: no black picture in between", not black,
+          f"{len(frames) + len(black)} pictures; black, ms before the rise: "
+          f"{[round((gone - f[0]) * 1000) for f in black]}")
+    for i, f in enumerate(black[:2]):
+        png(f"{name}-black-{i}", *f[1:])
+    print(run(f"grep -ahE 'taking the display|off first|start-up' /home/{WHO}/.local/state/sash/logs/session.log "
+              "| cut -c1-230"), flush=True)
+    print(run("journalctl -b -o short-precise --no-pager -t sash-dm -t sash-dm-session "
+              "-u sash-dm-try | grep -aE 'sash-(dm|greeter): |start-up|taking the display|off first' "
+              "| tail -n 14 | cut -c1-190"), flush=True)
+    if whole and moving:
+        stood = whole[-1][2]
+        off = [max(abs(a - b) for y in range(0, rows, 7) for a, b in zip(
+            data[3 * (y * w + 14):][:3], stood[3 * ((y + h - rows) * w + 14):][:3]))
+            for _, rows, data in moving]
+        check(f"{name}: what rises is what the login screen showed", max(off) <= 4, off)
+        png(f"{name}-stood", w, h, stood)
+        for i, f in enumerate(moving[:4]):
+            png(f"{name}-rising-{i}", w, h, f[2])
+    check(f"{name}: the light desktop", desktop(f"{name}-desktop") and ribbons() == "light",
+          ribbons())
+
+
+def light_login():
+    """sash-dm into the light appearance, for somebody whose first desktop it is, and again
+    when their shell has shared what the login screen should look like."""
+    works(f"{PACMAN} -S sash-dm", "pacman -S sash-dm")
+    write(".local/state/sash/settings", "appearance=light\\n")
+    run(f"chmod 700 /home/{WHO}/.local/state/sash; chown -R {WHO}: /home/{WHO}/.local")
+    try_login_screen()
+    shot("60-login-screen")
+    check("the login screen has the dark ribbons", ribbons() == "dark", ribbons())
+    slide("61-first")
+    check("the dock's first apps, with no browser", pins() == FOUR, pins())
+    check("logging out goes back to the login screen",
+          log_out() and until(lambda: "sash-greeter" in run("ps -eo comm") and clock_drawn(), 20))
+    time.sleep(2)
+    shot("62-login-screen-again")
+    check("still the dark ribbons", ribbons() == "dark", ribbons())
+    slide("63-again")
+    log_out()
+    run("systemctl stop sash-dm-try", 60)
+    vm.keys("ctrl", "alt", "f3")
+
+
+def login_screen():
+    """The optional package, started by hand as in docs/sash-dm.md; nothing is switched on."""
+    log_out()
+    works(f"{PACMAN} -S sash-dm", "pacman -S sash-dm")
+    check("installing the login screen does not switch it on",
+          run("systemctl is-enabled sash-dm") == "disabled")
+    # A new person's keyring, not the one made before with another password.
+    run(f"systemctl stop user@$(id -u {WHO}); rm -rf /home/{WHO}/.local/share/keyrings", 60)
+    try_login_screen()
     shot("07-login-screen")
     vm.keys("spc")
     time.sleep(0.7)
@@ -535,6 +854,7 @@ def login_screen():
 
 
 def remove():
+    log_out()
     page(6)
     check("no Sash package is left", run("pacman -Qq | grep ^sash") == "")
     print("      left:", run("find /etc /usr /var/lib -path /var/lib/pacman -prune -o "
@@ -595,12 +915,49 @@ def switch():
     works(script, "install-sash.sh works again")
 
 
+# Each on a computer of its own.
+RUNS = {
+    "new": (install, browser, first_start, new_look, keyring, remove),
+    "gnome": (install, first_start, gnome),
+    "update": (install_before, first_start, update, unchanged, login_screen),
+    "kept": (install_before, first_start, choices, update_with_choices, kept_after),
+    "light": (install, light_login),
+    "switch": (switch,),
+}
+# It follows a movement of 233 ms: with nothing beside it, at the end.
+ALONE = ("light",)
+
+
+def every_run():
+    """All of RUNS, some at the same time, each as this program with its parts."""
+    image()
+    waiting, going, codes = [n for n in RUNS if n not in ALONE] + list(ALONE), {}, {}
+    while waiting or going:
+        while waiting and len(going) < (1 if waiting[0] in ALONE else int(
+                os.environ.get("SASH_VM_JOBS", "3"))):
+            name = waiting.pop(0)
+            folder = os.path.join(OUT, name)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "log.txt"), "w") as log:
+                going[name] = subprocess.Popen(
+                    [sys.executable, "-I", __file__, HOME, folder,
+                     *(part.__name__ for part in RUNS[name])], stdout=log, stderr=log)
+        for name in [n for n, p in going.items() if p.poll() is not None]:
+            codes[name] = going.pop(name).returncode
+            with open(os.path.join(OUT, name, "log.txt")) as log:
+                print(f"=== {name}\n{log.read()}", flush=True)
+        time.sleep(2)
+    print("in all:", *(f"{name} {'ok' if code == 0 else 'FAILED'}" for name, code in codes.items()))
+    return any(codes.values())
+
+
+if not ONLY:
+    sys.exit(every_run())
 set_up()
 try:
-    for part in (install, first_start, keyring, gnome, update, login_screen, remove, switch):
-        if not ONLY or part.__name__ in ONLY:
-            print(f"== {part.__name__}", flush=True)
-            part()
+    for name in ONLY:
+        print(f"== {name}", flush=True)
+        globals()[name]()
 finally:
     try:
         text = run("journalctl -b -o short --no-pager -p warning | tail -n 300", 60)

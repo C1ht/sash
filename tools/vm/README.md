@@ -65,7 +65,7 @@ overlay (`login/`) that the next run throws away. `login-guest.sh` is its part i
 ## The Arch packages
 
 ```sh
-tools/vm/arch-iso.sh PACKAGES ~/.cache/sash/arch-packages/guest    # builds a second version too
+tools/vm/arch-iso.sh PACKAGES ~/.cache/sash/arch-packages/guest [BEFORE]
 python3 -I tools/vm/arch.py ~/.cache/sash/arch-packages/guest      # results in guest/out
 ```
 
@@ -73,8 +73,11 @@ Arch's own basic image (508 MB, pinned by checksum, downloaded once) with the ol
 processor: the command a new user types, start-sash on a text console, saved passwords with oo7
 and then with gnome-keyring alone (what oo7 itself cannot do yet is printed, not failed), an
 update while Sash runs, sash-dm, removing, and tools/switch-to-packages.sh there and back. It takes Arch's packages from
-the Arch Linux Archive, of the day in packaging/arch/Containerfile. Parts can be named as the last
-words (`switch`). It uses the same sockets as the other scenarios: one at a time.
+the Arch Linux Archive, of the day in packaging/arch/Containerfile. BEFORE is the release before, to
+update from; without it a second version is built. Six guests, three at the same time
+(`SASH_VM_JOBS`), each with its own disk and folder of results, the
+login's slide alone at the end; parts can be named as the last
+words (`install light_login`), for one guest with those.
 
 QEMU: the system's `qemu-system-x86_64` and `edk2-ovmf`, else a copy unpacked into
 `~/.cache/sash/vm/qemu` (`usr/bin`, `usr/lib` for the libraries that are missing, `usr/share`),
