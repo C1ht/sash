@@ -255,11 +255,7 @@ impl LockScreen {
         };
         self.clear(row);
         for (i, user) in login.users.iter().enumerate() {
-            let mut button = Node::button(Text::Client(user.name.clone()));
-            if i == login.user {
-                button = button.accent();
-            }
-            let id = self.ui.add(row, button);
+            let id = self.add_word(row, Text::Client(user.name.clone()), i == login.user);
             self.targets.push((id, Target::User(i)));
         }
     }
@@ -270,11 +266,7 @@ impl LockScreen {
         };
         self.clear(row);
         for (i, session) in login.sessions.iter().enumerate() {
-            let mut button = Node::button(Text::Client(session.clone()));
-            if i == login.session {
-                button = button.accent();
-            }
-            let id = self.ui.add(row, button);
+            let id = self.add_word(row, Text::Client(session.clone()), i == login.session);
             self.targets.push((id, Target::Session(i)));
         }
     }

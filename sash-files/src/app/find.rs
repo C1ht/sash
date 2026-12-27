@@ -26,7 +26,7 @@ impl FilesApp {
     }
 
     /// The folder a search looks through (None: what shows is only filtered).
-    fn search_folder(&self) -> Option<PathBuf> {
+    pub(super) fn search_folder(&self) -> Option<PathBuf> {
         match (&self.search_root, &self.place) {
             (Some(root), _) => Some(root.clone()),
             (None, Place::Folder(dir)) if !self.in_trash() => Some(dir.clone()),
@@ -40,6 +40,8 @@ impl FilesApp {
             self.search_over();
             return;
         }
+        // What was folded away is looked through, and shows.
+        self.folded.clear();
         if self.folder_items.is_none() {
             self.folder_items = Some(std::mem::take(&mut self.all));
         }
@@ -153,6 +155,7 @@ impl FilesApp {
         self.end_search();
         // Spaces alone stay in the field.
         self.search = typed;
+        self.folded.clear();
         if let Some(items) = items {
             self.all = items;
             self.reshow();

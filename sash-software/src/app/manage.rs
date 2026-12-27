@@ -111,7 +111,7 @@ impl SoftwareApp {
             self.ui.set_field_text(field, &text);
         }
         let sort = INSTALLED_SORTS.get(self.seen.sort).copied().unwrap_or("");
-        self.button(tools, sort, None, Target::Menu(Menu::Sort));
+        self.sort_button(tools, sort);
 
         let find = self.seen.find.trim().to_owned();
         let mut ids: Vec<String> = self
@@ -244,16 +244,9 @@ impl SoftwareApp {
                 .ui
                 .add(row, Node::row().spacing(8).align(Align::Center));
             self.pill(actions, id, Pill::Row);
-            let more = self.ui.add(
-                actions,
-                Node::stack()
-                    .width(Size::Fixed(34))
-                    .height(Size::Fixed(29))
-                    .align(Align::Center)
-                    .radius(8.0)
-                    .pressable(self.named("More for", id)),
-            );
-            self.glyph(more, Symbol::More, 17, quiet);
+            let glyph = self.symbol(Symbol::More);
+            let more = Node::icon_button(glyph, self.named("More for", id));
+            let more = self.ui.add(actions, more);
             self.targets
                 .push((more, Target::Menu(Menu::App(id.clone()))));
         }

@@ -446,6 +446,13 @@ fn goldens_of_narrow_windows() {
     a.set_size(small);
     send(&mut a, Input::Shortcut('n'));
     golden(&mut a, small, "small-new-event");
+    a.set_size(SIZE);
+    type_text(&mut a, "Dinner with Tom Sunday at 20:00 every 2 weeks");
+    click(&mut a, "More options");
+    click(&mut a, "Repeats");
+    click(&mut a, "Another way…");
+    a.set_size(small);
+    golden(&mut a, small, "small-repeat");
     let mut a = empty();
     a.set_size(small);
     golden(&mut a, small, "small-first-start");

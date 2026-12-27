@@ -104,6 +104,8 @@ pub const KNOB: Color = WHITE;
 /// (docs/design.md, "QUICK SETTINGS (80)").
 pub const KNOB_LINE: Color = BLACK.at(12);
 pub const KNOB_SHADOW: Color = BLACK.at(35);
+/// The shadow under a switch's knob: 1 below, 2 soft (docs/design.md, "SWITCH").
+pub const SWITCH_SHADOW: Color = BLACK.at(30);
 /// The kind "Other" on the Disk Map (docs/design.md, "DISK MAP").
 pub const MAP_OTHER: Color = Color::hex(0x9AA3AA);
 /// A glyph on a dark plate in a pop-up notification and the screenshot tool (white 85%).

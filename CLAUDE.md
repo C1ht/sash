@@ -55,6 +55,17 @@ change this file without the owner's approval.
 - Debian comes later (owner, 2026-12-26): no debian:trixie build after a step, superseding
   the lines below that ask for one, until the desktop is mostly done and the owner says so.
   The login test in the virtual machine stays.
+- Arch packages (owner, 2026-12-27; lifts the pause above for Arch only):
+  docs/arch-packages-investigation.md, its recommendations accepted. An own pacman repository,
+  one package per app, `sash-core`, the metapackage `sash-desktop`, `sash-dm` optional (it
+  enables nothing), all at one version. Settings > Updates gets "Update everything" (a fixed
+  systemd unit running `pacman -Syu`; no root code of Sash's own). The signing key is the owner's
+  alone and never on a server; only the owner releases and uploads; no server address in this
+  repository; no access log. At most one release a week but for major bugs and security. Tests of
+  installing and updating in a virtual machine are allowed. Steps in that document's order, a
+  stop after each.
+- The advisory RUSTSEC-2026-0724 (zbus 5) is allowed in deny.toml for now (owner, 2026-12-27); it
+  is fixed before anyone else installs Sash.
 
 ## Names
 
@@ -742,6 +753,14 @@ change this file without the owner's approval.
   "Open with" opens once; Properties changes the default app, and permissions of your own
   files only.
 - "New tab" (the plus) is always in the bar, not in the file dialog (owner, 2026-12-26).
+- Groups (owner, 2026-12-27; board 94): they follow the sorting (Name, Date, Size, Kind; search
+  by folder, Trash by when deleted). "Show in groups" is on by default and remembered per folder,
+  not on the closed settings list. No empty groups, no heading with only one; none in the file
+  dialog. By date, folders stand among the files by their own date; in every other sorting they
+  come first. Downloads starts as a list, newest first; a folder the user has set stays as set.
+- The heading is sash-ui's `GroupHeading`: it stays at the top, is pushed by the next one and
+  follows the glide. Ctrl+A and Select all take folded files too. Details: docs/plan.md ("Files:
+  groups that follow the sorting").
 - Archives: Compress makes .zip, .7z and .tar.xz, with a password (AES-256) for .zip and
   .7z; Extract opens those and .tar.gz, .tgz and .gz (owner, 2026-12-26; opened only). Crates
   zip, sevenz-rust2, tar, lzma-rust2 and flate2 (approved), no bzip2.
@@ -3697,6 +3716,12 @@ change this file without the owner's approval.
 - Step 1 (built): sections, rows and radio buttons (docs/design.md, "ROWS AND SECTIONS"). No
   grey boxes; pages at most 620 wide (not the Disk Map or the lock screen's editor); a click
   anywhere on a row works its one clear control, never a slider, several choices or a red button.
+- Step 2 (built): every button, switch, checkbox, radio button, segmented control, slider and
+  level bar is sash-ui's; docs/design.md, "BUTTONS AND CHOICES", has the values and the few that
+  keep their own look. Pointed at 5%, pressed 8%, nothing shrinks; disabled is an outline with
+  secondary words; more than three choices is a dropdown. Movement is sash-ui's and follows
+  effects.animations; a switch's knob slides from where it is drawn, also when its page is built
+  again. What the boards do not show goes on a list for the owner, not into the code.
 - `cargo run -p sash-ui --example components` shows the parts in every state (debug builds only,
   in no program); each new part is added to it.
 - UX rules:

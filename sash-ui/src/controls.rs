@@ -20,10 +20,13 @@ use sash_text::ClientText;
 
 use crate::{
     geometry::Rect,
-    icon::{IconLoader, IconSource, Symbol, SymbolIcon},
+    icon::{IconLoader, IconSource, Symbol, SymbolIcon, WorkingRing},
     scroll::Go,
     theme::{Overlay, TextLevel},
-    tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle},
+    tree::{
+        AccessRole, Align, ICON_BUTTON, Insets, Node, NodeId, OFF_LINE, Paint, Reacts, Size, Text,
+        TextStyle,
+    },
     ui::Ui,
 };
 
@@ -75,16 +78,26 @@ pub const DIALOG_BUTTONS_GAP: i32 = 10;
 /// Lines of a dialog's message at most, and the space between them (line height 1.5).
 pub const DIALOG_LINES: usize = 3;
 pub const DIALOG_LINE_GAP: i32 = 3;
-/// The checkbox: its box, radius, tick and gap.
+/// A button: beside its words, and beside a glyph; the line and the last part of a split
+/// one, and how far that line keeps from the edges.
+pub const BUTTON_SIDE: i32 = 16;
+pub const BUTTON_GLYPH_SIDE: i32 = 13;
+pub const SPLIT: i32 = 34;
+pub const SPLIT_LINE: (i32, i32) = (1, 8);
+/// Between icon buttons that belong together.
+pub const ICON_BUTTONS_GAP: i32 = 3;
+/// The line of what is disabled and has lost its fill.
+const OUTLINE: Option<(Paint, f32)> = Some((Paint::Hairline, 1.0));
+/// The checkbox: its box, radius, tick, the tick's line on the 24 grid and the gap.
 pub const CHECKBOX: i32 = 17;
 pub const CHECKBOX_RADIUS: f32 = 5.0;
 pub const CHECKBOX_TICK: i32 = 12;
+const CHECKBOX_TICK_LINE: u16 = 300;
 pub const CHECKBOX_GAP: i32 = 10;
 /// The radio button: round, 17; chosen, a ring of 5 in the accent around a hole; not
 /// chosen, a line of 1.5. Its label is 10 away.
 pub const RADIO: i32 = 17;
 pub const RADIO_RING: f32 = 5.0;
-pub const RADIO_LINE: f32 = 1.5;
 pub const RADIO_GAP: i32 = 10;
 /// A code's cells.
 pub const CODE_CELL: (i32, i32) = (44, 55);
@@ -132,6 +145,28 @@ pub struct Dropdown {
 }
 
 pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> NodeId {
+    dropdown(ui, parent, d, None, icons)
+}
+
+/// A dropdown whose choices have a colour of their own: a ticked box in it, before the
+/// value.
+pub fn add_coloured_dropdown(
+    ui: &mut Ui,
+    parent: NodeId,
+    d: Dropdown,
+    color: TickColor,
+    icons: &Icons,
+) -> NodeId {
+    dropdown(ui, parent, d, Some(color), icons)
+}
+
+fn dropdown(
+    ui: &mut Ui,
+    parent: NodeId,
+    d: Dropdown,
+    color: Option<TickColor>,
+    icons: &Icons,
+) -> NodeId {
     let (width, left) = if d.bare {
         let value = ui.text_width(&d.value.shaped(), TextStyle::LABEL).ceil() as i32;
         let icon = d.icon.as_ref().map_or(0, |_| ITEM_ICON + GAP);
@@ -160,6 +195,7 @@ pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> 
         node
     } else {
         node.fill(Paint::Overlay(Overlay::Pressed))
+            .when_off(None, OUTLINE)
     };
     if d.bare {
         node = node.bleed(0, GAP);
@@ -167,6 +203,9 @@ pub fn add_dropdown(ui: &mut Ui, parent: NodeId, d: Dropdown, icons: &Icons) -> 
     let id = ui.add(parent, node);
     if let Some(icon) = d.icon {
         ui.add(id, Node::icon(icon).icon_size(ITEM_ICON));
+    }
+    if let Some(color) = color {
+        add_tick_box(ui, id, Tick::On, Some(color), icons);
     }
     ui.add(
         id,
@@ -534,6 +573,7 @@ pub fn add_segmented(
             .align(Align::Center)
             .fill(Paint::Overlay(Overlay::Pressed))
             .radius(CONTROL_RADIUS)
+            .when_off(None, OUTLINE)
             .group()
             .named(name)
             .access_role(AccessRole::RadioGroup),
@@ -625,17 +665,117 @@ fn slider_beside(
     (slider, label)
 }
 
-/// A button's tone: white 8% (Cancel), the accent (the one action a dialog suggests),
-/// or the danger colour at 16% with danger text (an action that cannot be undone).
+/// A button's tone: 8% (most things), the accent (the one thing the page is for), the
+/// danger colour at 16% with danger text (what cannot be undone), or no fill until it is
+/// pointed at (a small action beside a heading or in a row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Plain,
     Accent,
     Danger,
+    Bare,
 }
 
-/// A 34-high button of radius 8, its label centred (13/500; 13/600 on the accent and
-/// danger tones), `width` wide or as wide as its label.
+impl Tone {
+    /// `glass`: on a panel of glass its fill is what is pointed at there, 8% too
+    /// (docs/design.md, "SHARED PANEL AND MENU LOOK").
+    fn fill(self, glass: bool) -> Option<Paint> {
+        match self {
+            Tone::Plain if glass => Some(Paint::Overlay(Overlay::Hover)),
+            Tone::Plain => Some(Paint::Overlay(Overlay::Pressed)),
+            Tone::Accent => Some(Paint::Accent),
+            Tone::Danger => Some(Paint::DangerAt(16)),
+            Tone::Bare => None,
+        }
+    }
+
+    fn words(self) -> (TextLevel, TextStyle) {
+        match self {
+            Tone::Plain | Tone::Bare => (TextLevel::Primary, TextStyle::LABEL),
+            Tone::Accent => (TextLevel::OnAccent, TextStyle::HEADER),
+            Tone::Danger => (TextLevel::Danger, TextStyle::HEADER),
+        }
+    }
+}
+
+/// A button (docs/design.md, "BUTTONS"): 34 high, its words centred, as wide as they are
+/// or as it is told.
+pub struct Push {
+    label: Text,
+    tone: Tone,
+    name: Option<Text>,
+    description: Option<Text>,
+    glyph: Option<Rc<dyn IconSource>>,
+    width: Size,
+    leading: bool,
+    chosen: Option<bool>,
+    disabled: bool,
+    working: bool,
+}
+
+impl Push {
+    pub fn new(label: impl Into<Text>, tone: Tone) -> Self {
+        Self {
+            label: label.into(),
+            tone,
+            name: None,
+            description: None,
+            glyph: None,
+            width: Size::Content,
+            leading: false,
+            chosen: None,
+            disabled: false,
+            working: false,
+        }
+    }
+
+    /// What it is announced as, when that says more than its words.
+    pub fn named(mut self, name: impl Into<Text>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn described(mut self, text: impl Into<Text>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// A glyph (17) before its words.
+    pub fn glyph(mut self, source: Rc<dyn IconSource>) -> Self {
+        self.glyph = Some(source);
+        self
+    }
+
+    pub fn width(mut self, width: Size) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Its words at the left (a column of choices as wide as what they are in).
+    pub fn leading(mut self) -> Self {
+        self.leading = true;
+        self
+    }
+
+    /// One of several that choose: the chosen one keeps 12%.
+    pub fn chosen(mut self, on: bool) -> Self {
+        self.chosen = Some(on);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// At work: a ring in place of its glyph, and it cannot be pressed.
+    pub fn working(mut self, working: bool) -> Self {
+        self.working = working;
+        self
+    }
+}
+
+/// A [`Push`] that says no more than its words, `width` wide or as wide as they are.
 pub fn add_button(
     ui: &mut Ui,
     parent: NodeId,
@@ -643,46 +783,144 @@ pub fn add_button(
     tone: Tone,
     width: Option<i32>,
 ) -> NodeId {
-    let label = label.into();
-    let (fill, ring, level, style) = match tone {
-        Tone::Plain => (
-            Paint::Overlay(Overlay::Pressed),
-            None,
-            TextLevel::Primary,
-            TextStyle::LABEL,
-        ),
-        // The outline marks the shape (interactive shapes are never only a fill).
-        Tone::Accent => (
-            Paint::Accent,
-            Some(Paint::Accent),
-            TextLevel::OnAccent,
-            TextStyle::HEADER,
-        ),
-        Tone::Danger => (
-            Paint::DangerAt(16),
-            Some(Paint::DangerAt(16)),
-            TextLevel::Danger,
-            TextStyle::HEADER,
-        ),
+    let width = width.map_or(Size::Content, Size::Fixed);
+    add_push(ui, parent, Push::new(label, tone).width(width))
+}
+
+pub fn add_push(ui: &mut Ui, parent: NodeId, b: Push) -> NodeId {
+    let left = if b.glyph.is_some() || b.working {
+        BUTTON_GLYPH_SIDE
+    } else {
+        BUTTON_SIDE
     };
+    push(ui, parent, b, (left, BUTTON_SIDE), None)
+}
+
+/// A button that opens a menu: an arrow after its words. `open` while the menu shows.
+pub fn add_menu_button(ui: &mut Ui, parent: NodeId, b: Push, open: bool, icons: &Icons) -> NodeId {
+    let sides = (BUTTON_GLYPH_SIDE, BUTTON_GLYPH_SIDE);
+    push(ui, parent, b, sides, Some((open, icons)))
+}
+
+fn push(
+    ui: &mut Ui,
+    parent: NodeId,
+    b: Push,
+    (left, right): (i32, i32),
+    menu: Option<(bool, &Icons)>,
+) -> NodeId {
+    let (level, style) = b.tone.words();
+    // In a width of its own its words stand in the middle, and may come near its sides.
+    let centred = !b.leading && b.width != Size::Content;
+    let (left, right) = if centred { (3, 3) } else { (left, right) };
     let mut node = Node::row()
+        .width(b.width)
         .height(Size::Fixed(CONTROL_HEIGHT))
-        .padding(sides(0, 16, 0, 16))
+        .padding(sides(0, right, 0, left))
         .align(Align::Center)
-        .fill(fill)
         .radius(CONTROL_RADIUS)
-        .pressable(label.clone());
-    if let Some(ring) = ring {
-        node = node.ring(ring, 1.0);
+        .pressable(b.name.unwrap_or_else(|| b.label.clone()))
+        .disabled(b.disabled);
+    let chosen = b.chosen == Some(true);
+    let fill = if chosen {
+        Some(Paint::Overlay(Overlay::Strong))
+    } else {
+        b.tone.fill(ui.is_panel())
+    };
+    if let Some(fill) = fill {
+        node = node.fill(fill);
     }
-    if let Some(w) = width {
-        node = node.width(Size::Fixed(w));
+    node = node.when_off(fill.filter(|_| chosen), OUTLINE);
+    if let Some(on) = b.chosen {
+        node = node.checked(on);
+    }
+    if let Some(text) = b.description {
+        node = node.description(text);
+    }
+    if let Some((open, _)) = menu {
+        node = node.expanded(open).access(|a| a.opens_menu = true);
+    }
+    if b.working {
+        node = node.access(|a| a.busy = true);
     }
     let id = ui.add(parent, node);
-    ui.add(id, Node::spacer().height(Size::Fixed(1)));
-    ui.add(id, Node::label(label).text_style(style).level(level));
-    ui.add(id, Node::spacer().height(Size::Fixed(1)));
+    if centred {
+        ui.add(id, Node::spacer().height(Size::Fixed(1)));
+    }
+    let mark = if b.working {
+        Some((
+            Rc::new(WorkingRing) as Rc<dyn IconSource>,
+            TextLevel::Accent,
+        ))
+    } else {
+        b.glyph.map(|g| (g, level))
+    };
+    if let Some((source, level)) = mark {
+        ui.add(id, Node::icon(source).icon_size(ICON_BUTTON).level(level));
+        ui.add(id, gap(GAP, 1));
+    }
+    ui.add(id, Node::label(b.label).text_style(style).level(level));
+    if let Some((_, icons)) = menu {
+        ui.add(id, gap(GAP, 1));
+        let arrow = glyph(icons, Symbol::ChevronDown);
+        ui.add(id, Node::icon(arrow).icon_size(GLYPH).level(level));
+    }
+    if centred {
+        ui.add(id, Node::spacer().height(Size::Fixed(1)));
+    }
     id
+}
+
+/// A button in two parts: the usual thing on the left, and an arrow named `more` that
+/// opens a menu with the rest. Returns both. Disable it with `Ui::set_disabled` on the
+/// parent of the two.
+pub fn add_split_button(
+    ui: &mut Ui,
+    parent: NodeId,
+    b: Push,
+    more: impl Into<Text>,
+    open: bool,
+    icons: &Icons,
+) -> (NodeId, NodeId) {
+    let (level, style) = b.tone.words();
+    let mut whole = Node::row()
+        .height(Size::Fixed(CONTROL_HEIGHT))
+        .align(Align::Center)
+        .radius(CONTROL_RADIUS)
+        .when_off(None, OUTLINE)
+        .disabled(b.disabled);
+    if let Some(fill) = b.tone.fill(ui.is_panel()) {
+        whole = whole.fill(fill);
+    }
+    let whole = ui.add(parent, whole);
+    let half = |name: Text| {
+        Node::row()
+            .height(Size::Fixed(CONTROL_HEIGHT))
+            .align(Align::Center)
+            .radius(CONTROL_RADIUS)
+            .reacts(Reacts::Half)
+            .pressable(name)
+    };
+    let name = b.name.unwrap_or_else(|| b.label.clone());
+    let first = half(name).padding(sides(0, BUTTON_SIDE, 0, BUTTON_SIDE));
+    let first = ui.add(whole, first);
+    ui.add(first, Node::label(b.label).text_style(style).level(level));
+    let line = Node::row()
+        .width(Size::Fixed(SPLIT_LINE.0))
+        .height(Size::Fixed(CONTROL_HEIGHT - 2 * SPLIT_LINE.1))
+        .radius(0.0)
+        .fill(Paint::TextAt(level, 35))
+        .when_off(Some(Paint::Hairline), None);
+    ui.add(whole, line);
+    let rest = half(more.into())
+        .width(Size::Fixed(SPLIT))
+        .padding(sides(0, 0, 0, (SPLIT - GLYPH) / 2))
+        .expanded(open)
+        .access(|a| a.opens_menu = true);
+    let rest = ui.add(whole, rest);
+    let arrow = Node::icon(glyph(icons, Symbol::ChevronDown)).icon_size(GLYPH);
+    ui.add(rest, arrow.level(level));
+    (first, rest)
 }
 
 /// What `add_dialog` made: the dim behind it, the card, the column the app adds its
@@ -797,48 +1035,101 @@ pub fn add_dialog_buttons(
     (c, a)
 }
 
-/// A checkbox and its label (13): a 17 box of radius 5, on: the accent with a tick
-/// (text on the accent); off: a 1.5 px ring of the muted text. It is one pressable
-/// named by its label, announced as checked or not.
+/// What a checkbox says: some of what is inside is on, when it stands for several things.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tick {
+    Off,
+    On,
+    Some,
+}
+
+impl From<bool> for Tick {
+    fn from(on: bool) -> Self {
+        if on { Tick::On } else { Tick::Off }
+    }
+}
+
+/// A checkbox and its label (docs/design.md, "CHECKBOX"): a press on the box or the words
+/// changes it; what the pointer and the keyboard show stands around the box alone.
 pub fn add_checkbox(
     ui: &mut Ui,
     parent: NodeId,
     label: impl Into<Text>,
-    on: bool,
+    tick: impl Into<Tick>,
     icons: &Icons,
 ) -> NodeId {
     let label = label.into();
+    let tick = tick.into();
     let id = ui.add(
         parent,
         Node::row()
             .spacing(CHECKBOX_GAP)
             .align(Align::Center)
-            .radius(CHECKBOX_RADIUS)
             .pressable(label.clone())
-            .checked(on)
+            .checked(tick == Tick::On)
+            .access(|a| a.mixed = tick == Tick::Some)
             .access_role(AccessRole::CheckBox),
     );
-    let mut mark = Node::stack()
+    add_tick_box(ui, id, tick, None, icons);
+    ui.add(id, Node::label(label).text_style(TextStyle::LABEL));
+    id
+}
+
+/// The colours of a tick box that stands for something with a colour of its own (a
+/// calendar): its fill, its line while it has no tick, and the tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickColor {
+    pub fill: sash_theme::Color,
+    pub line: sash_theme::Color,
+    pub ink: sash_theme::Color,
+}
+
+/// The box of a checkbox alone, in the accent or a colour of its own; what it is in is
+/// what is pressed.
+pub fn add_tick_box(
+    ui: &mut Ui,
+    parent: NodeId,
+    tick: Tick,
+    color: Option<TickColor>,
+    icons: &Icons,
+) {
+    let mark = Node::stack()
         .width(Size::Fixed(CHECKBOX))
         .height(Size::Fixed(CHECKBOX))
         .align(Align::Center)
-        .radius(CHECKBOX_RADIUS);
-    mark = if on {
-        mark.fill(Paint::Accent)
+        .radius(CHECKBOX_RADIUS)
+        .shows_state();
+    let mark = if tick == Tick::Off {
+        match color {
+            Some(c) => mark
+                .ring(Paint::Token(c.line), OFF_LINE)
+                .reacts(Reacts::Not),
+            None => choice_line(mark),
+        }
     } else {
-        mark.ring(Paint::Text(TextLevel::Muted), 1.5)
+        mark.fill(color.map_or(Paint::Accent, |c| Paint::Token(c.fill)))
+            .reacts(Reacts::Not)
+            .when_off(Some(Paint::Overlay(Overlay::Strong)), None)
     };
-    let mark = ui.add(id, mark);
-    if on {
-        ui.add(
-            mark,
-            Node::icon(glyph(icons, Symbol::Check))
-                .icon_size(CHECKBOX_TICK)
-                .level(TextLevel::OnAccent),
-        );
-    }
-    ui.add(id, Node::label(label));
-    id
+    let mark = ui.add(parent, mark);
+    let sign = match tick {
+        Tick::Off => return,
+        Tick::On => Symbol::Check,
+        Tick::Some => Symbol::Minimize,
+    };
+    let sign = SymbolIcon::lined(icons.clone(), sign, CHECKBOX_TICK_LINE);
+    let sign = Node::icon(sign).icon_size(CHECKBOX_TICK);
+    ui.add(
+        mark,
+        sign.level(color.map_or(TextLevel::OnAccent, |c| TextLevel::Fixed(c.ink))),
+    );
+}
+
+/// The line of a checkbox or a radio button that is not chosen: darker while pointed at.
+fn choice_line(mark: Node) -> Node {
+    mark.ring(Paint::Text(TextLevel::Muted), OFF_LINE)
+        .reacts(Reacts::Line(Paint::Text(TextLevel::Primary)))
+        .when_off(None, Some((Paint::Hairline, OFF_LINE)))
 }
 
 /// One of a few choices that all show (docs/design.md, "RADIO BUTTON").
@@ -909,21 +1200,20 @@ pub fn add_radio_face(ui: &mut Ui, parent: NodeId, r: Radio) {
 }
 
 fn radio_face(ui: &mut Ui, row: NodeId, r: Radio, state: bool) {
-    let (paint, width) = match (r.chosen, r.disabled) {
-        (true, false) => (Paint::Accent, RADIO_RING),
-        // It loses its colour, and keeps its shape.
-        (true, true) => (Paint::Overlay(Overlay::Strong), RADIO_RING),
-        (false, false) => (Paint::Text(TextLevel::Muted), RADIO_LINE),
-        (false, true) => (Paint::Overlay(Overlay::Strong), RADIO_LINE),
-    };
-    let mut round = Node::stack()
+    let round = Node::stack()
         .width(Size::Fixed(RADIO))
         .height(Size::Fixed(RADIO))
-        .radius(RADIO as f32 / 2.0)
-        .ring(paint, width);
-    if r.chosen && !r.disabled {
-        round = round.fill(Paint::Text(TextLevel::OnAccent));
-    }
+        .radius(RADIO as f32 / 2.0);
+    let mut round = if r.chosen {
+        // Disabled it loses its colour, and keeps its shape.
+        round
+            .ring(Paint::Accent, RADIO_RING)
+            .fill(Paint::Text(TextLevel::OnAccent))
+            .reacts(Reacts::Not)
+            .when_off(None, Some((Paint::Overlay(Overlay::Strong), RADIO_RING)))
+    } else {
+        choice_line(round)
+    };
     if state {
         round = round.shows_state();
     }

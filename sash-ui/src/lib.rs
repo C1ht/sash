@@ -24,6 +24,7 @@ pub mod damage;
 pub mod desktop;
 mod focus;
 pub mod geometry;
+pub mod group_heading;
 pub mod icon;
 pub mod input;
 pub mod keyed;
@@ -54,6 +55,7 @@ pub use panel::{Edges, Keyboard, Layer, Panel, PanelSpec, Stats, View};
 pub use theme::{Surface, TextLevel, Theme};
 pub use tree::{
     Access, AccessRole, Align, Axis, Decor, Insets, Mark, MarkSide, Marks, Node, NodeId, Paint,
-    Painted, Painter, Picture, PictureSource, Role, Semantics, Size, TOGGLE, Text, TextStyle,
+    Painted, Painter, Picture, PictureSource, Reacts, Role, Semantics, Size, TOGGLE, Text,
+    TextStyle,
 };
 pub use ui::{Ui, UiEvent};

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use sash_theme::CalendarColor;
 use sash_ui::{
     AccessRole, Node, NodeId, Rect, Size, Symbol, Text, TextLevel, TextStyle,
-    controls::Tone,
+    controls::{self, Dropdown, Push, Tone},
     theme::{Overlay, TextLevel as Level},
     tree::{Align, Insets, Paint},
 };
@@ -36,6 +36,8 @@ const EDGE: i32 = 8;
 const DETAILS: i32 = 343;
 const LINE_CARD: i32 = 386;
 const FORM: i32 = 440;
+/// The widest a word of the new event's line gets ("Wednesday 30 September").
+const WORD: i32 = 212;
 const DAY_LIST: i32 = 280;
 const MENU: i32 = 233;
 const LIST_HEIGHT: i32 = 300;
@@ -345,7 +347,7 @@ impl CalendarApp {
         let name = self.name_of(occ).to_owned();
         self.lines(title, &name, TextStyle::TITLE, TextLevel::Primary, room, 3);
         if pane {
-            self.bare_square(head, Target::Close, Symbol::Close, "Close", CONTROL);
+            self.icon_button(head, Target::Close, Symbol::Close, "Close");
         }
         self.ui.add(card, gap(8));
 
@@ -460,8 +462,7 @@ impl CalendarApp {
             // The pane has its own way to close.
             if !pane {
                 self.ui.add(card, gap(13));
-                let close = self.button(card, Target::Close, "Close", Tone::Plain);
-                self.ui.set_width(close, Size::Fixed(inner));
+                self.wide_button(card, Target::Close, "Close", inner);
             }
             return;
         }
@@ -469,9 +470,8 @@ impl CalendarApp {
         let buttons = self
             .ui
             .add(card, Node::row().width(Size::Flex(1)).spacing(8));
-        let edit = self.button(buttons, Target::Edit, "Edit", Tone::Plain);
-        self.ui.set_width(edit, Size::Fixed(inner - CONTROL - 8));
-        self.square(buttons, Target::Delete, Symbol::Trash, "Delete");
+        self.wide_button(buttons, Target::Edit, "Edit", inner - CONTROL - 8);
+        self.icon_button(buttons, Target::Delete, Symbol::Trash, "Delete");
     }
 
     /// A repeat in words with its end: "Every week on Monday, until 18 December 2026".
@@ -518,9 +518,8 @@ impl CalendarApp {
             );
         }
         self.ui.add(card, gap(13));
-        let open = self.button(card, Target::Day(day), "Open the day", Tone::Plain);
         let width = DAY_LIST.min(self.size.0 - 2 * EDGE) - 42;
-        self.ui.set_width(open, Size::Fixed(width));
+        self.wide_button(card, Target::Day(day), "Open the day", width);
     }
 
     // ---- A new event -------------------------------------------------------------------
@@ -692,24 +691,19 @@ impl CalendarApp {
         self.ui.add(row, gap(3));
     }
 
-    /// A word that opens its picker.
+    /// What is chosen in a picker, in a sentence of them: as wide as it is.
     fn word(&mut self, row: NodeId, target: Target, name: &'static str, text: String) {
         let open = self.over.iter().any(|o| o.from == target);
-        let id = self.add(
-            row,
-            target,
-            Node::row()
-                .height(Size::Fixed(29))
-                .padding(insets(0, 8, 0, 8))
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(6.0)
-                .pressable(name)
-                .access_role(AccessRole::ComboBox)
-                .value_text(text.clone())
-                .expanded(open),
-        );
-        self.text(id, text, TextStyle::LABEL, TextLevel::Primary);
+        let d = Dropdown {
+            name: name.into(),
+            value: text.into(),
+            icon: None,
+            width: WORD,
+            open,
+            bare: true,
+        };
+        let id = controls::add_dropdown(&mut self.ui, row, d, &self.loader);
+        self.targets.push((id, target));
     }
 
     fn calendar_dropdown(&mut self, row: NodeId, id: &str, width: i32) {
@@ -901,28 +895,12 @@ impl CalendarApp {
                 } else {
                     rule.days.iter().any(|d| d.1 == i as u8)
                 };
-                let id = self.add(
-                    days,
-                    Target::OnDay(i as u8),
-                    Node::stack()
-                        .width(Size::Fixed((room / 7).min(42)))
-                        .height(Size::Fixed(CONTROL))
-                        .align(Align::Center)
-                        .fill(if on {
-                            Paint::Accent
-                        } else {
-                            Paint::Overlay(Overlay::Pressed)
-                        })
-                        .radius(RADIUS)
-                        .pressable(*name)
-                        .checked(on),
-                );
-                let level = if on {
-                    TextLevel::OnAccent
-                } else {
-                    TextLevel::Secondary
-                };
-                self.text(id, &name[..3], TextStyle::HEADER, level);
+                let day = Push::new(&name[..3], Tone::Bare)
+                    .named(*name)
+                    .width(Size::Fixed((room / 7).min(42)))
+                    .chosen(on);
+                let id = controls::add_push(&mut self.ui, days, day);
+                self.targets.push((id, Target::OnDay(i as u8)));
             }
         }
         if rule.freq == Freq::Monthly {

@@ -22,6 +22,7 @@ mod desktop_items;
 mod display_modes;
 mod dmabuf;
 mod dnd;
+mod dock_moves;
 mod dock_settings;
 mod dock_use;
 mod emoji;

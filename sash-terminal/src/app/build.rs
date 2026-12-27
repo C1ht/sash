@@ -60,7 +60,6 @@ const BOX_RADIUS: f32 = 13.0;
 const FIELD: i32 = 118;
 const FIELD_LEAST: i32 = 55;
 const BOX_BUTTON: i32 = 28;
-const BOX_BUTTON_RADIUS: f32 = 8.0;
 
 /// What a link opens in: the box under it.
 const TIP: i32 = 28;
@@ -83,8 +82,6 @@ const QUOTE_LINE: i32 = 17;
 const QUOTE_TEXT: f32 = 13.0;
 const BUTTONS_ABOVE: i32 = 21;
 const BUTTONS_GAP: i32 = 8;
-const BUTTON_SIDE: i32 = 16;
-const BUTTON_RADIUS: f32 = 8.0;
 /// How far a shadow has room.
 const REACH: i32 = 89;
 /// Between what floats and the window's edge.
@@ -431,18 +428,11 @@ impl TerminalApp {
             (Symbol::ChevronDown, "The next one", Do::Found { up: false }),
             (Symbol::Close, "Stop searching", Do::SearchClose),
         ] {
-            let side = (BOX_BUTTON - GLYPH) / 2;
-            let button = Node::row()
+            let button = Node::icon_button(SymbolIcon::new(self.icons.clone(), symbol), name)
                 .width(Size::Fixed(BOX_BUTTON))
                 .height(Size::Fixed(BOX_BUTTON))
-                .padding(insets(0, side, 0, side))
-                .align(Align::Center)
-                .radius(BOX_BUTTON_RADIUS)
-                .pressable(name)
                 .disabled(none && what != Do::SearchClose);
             let id = self.ui.add(node, button);
-            let glyph = self.icon(symbol).icon_size(GLYPH);
-            self.ui.add(id, glyph);
             self.targets.push((id, what));
         }
     }
@@ -793,17 +783,7 @@ impl TerminalApp {
                     Question::Close => "Close",
                     _ => "Close tab",
                 };
-                let button = Node::row()
-                    .height(Size::Fixed(controls::CONTROL_HEIGHT))
-                    .padding(insets(0, BUTTON_SIDE, 0, BUTTON_SIDE))
-                    .align(Align::Center)
-                    .radius(BUTTON_RADIUS)
-                    .fill(Paint::Overlay(Overlay::Hover))
-                    .pressable(words);
-                let id = self.ui.add(row, button);
-                let label = Node::label(words).text_style(TextStyle::HEADER);
-                self.ui.add(id, label.level(TextLevel::Danger));
-                id
+                controls::add_button(&mut self.ui, row, words, Tone::Danger, None)
             }
         };
         self.targets.push((yes, Do::Yes));

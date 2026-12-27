@@ -17,6 +17,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Align, Damage, Input, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui,
     UiEvent, View,
+    controls::{self, Push, Tone},
     theme::{Surface, TextLevel, Theme},
 };
 
@@ -224,14 +225,17 @@ impl Dialog {
             Some(t) => Text::Client(t.clone()),
             None => Text::Own(own.into()),
         };
-        let cancel = self
-            .ui
-            .add(buttons, Node::button(label("Cancel", &ask.cancel)));
-        let go = self.ui.add(
+        let cancel = controls::add_button(
+            &mut self.ui,
             buttons,
-            Node::button(label("Continue", &ask.go))
-                .accent()
-                .disabled(self.busy),
+            label("Cancel", &ask.cancel),
+            Tone::Plain,
+            None,
+        );
+        let go = controls::add_push(
+            &mut self.ui,
+            buttons,
+            Push::new(label("Continue", &ask.go), Tone::Accent).disabled(self.busy),
         );
         self.cancel = Some(cancel);
         self.go = Some(go);
@@ -414,8 +418,8 @@ mod tests {
         assert!(matches!(d.handle(), Some(Answer::No)));
     }
 
-    /// The choice pressed shows its tick at once: what is drawn again gives the pixels
-    /// of the whole dialog drawn anew.
+    /// The choice pressed turns its switch, its knob on the way: what is drawn again gives
+    /// the pixels of the whole dialog drawn anew.
     #[test]
     fn the_choice_is_drawn_again_when_pressed() {
         const SIZE: (u32, u32) = (1280, 800);
@@ -436,9 +440,16 @@ mod tests {
         for rect in damage.rects() {
             draw(&mut d, &mut screen, *rect);
         }
+        assert!(d.ui.animating());
+        for ms in [40, 400] {
+            for rect in View::frame(&mut d.ui, Duration::from_millis(ms)).rects() {
+                draw(&mut d, &mut screen, *rect);
+            }
+        }
+        assert!(!d.ui.animating());
         let mut whole = vec![0u8; screen.len()];
         draw(&mut d, &mut whole, all);
-        assert!(before != whole, "the tick shows");
+        assert!(before != whole, "the switch is on");
         assert!(screen == whole, "nothing old is left");
     }
 

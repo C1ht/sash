@@ -22,6 +22,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Input, Key, Modifiers, Pointer, Rect, Symbol, Ui, UiEvent, View,
     app::{App, Ctl, EditorEvent, Event, Received, SurfaceId, Transfer, WindowLook, WindowSpec},
+    controls::{self, Push, Tone},
     icon::{IconLoader, loader::SymbolIcon},
     scroll::Go,
     sidebar::{Sidebar, SidebarMode},
@@ -56,9 +57,7 @@ const FIND_FIELD: i32 = 170;
 /// PROPOSAL: 89) so the bar's buttons stay in view: FIND_REST is the rest of the find
 /// row with its padding and a count up to "99 of 99" (PROPOSAL).
 const FIND_FIELD_MIN: i32 = 89;
-const FIND_REST: i32 = 300;
-const SMALL_BUTTON: i32 = 28;
-const SMALL_RADIUS: f32 = 6.0;
+const FIND_REST: i32 = 331;
 const ASK_WIDTH: i32 = 440;
 /// The sidebar: 233 wide, padding 5 10 13 13; rows 29 high, radius 8.
 const SIDEBAR: i32 = 233;
@@ -1479,28 +1478,11 @@ impl EditorApp {
             (icons[1].clone(), "Previous match", Target::FindPrev),
             (icons[2].clone(), "Next match", Target::FindNext),
         ] {
-            let b = w.ui.add(
-                row,
-                Node::stack()
-                    .width(Size::Fixed(SMALL_BUTTON))
-                    .height(Size::Fixed(SMALL_BUTTON))
-                    .radius(SMALL_RADIUS)
-                    .align(Align::Center)
-                    .pressable(name),
-            );
-            w.ui.add(
-                b,
-                Node::icon(icon).icon_size(15).level(TextLevel::Secondary),
-            );
+            let b = w.ui.add(row, Node::icon_button(icon, name));
             w.targets.push((b, target));
         }
-        small_text_button(
-            w,
-            row,
-            "Replace",
-            Target::ReplaceRow,
-            find.replace.is_some(),
-        );
+        let on = Some(find.replace.is_some());
+        find_button(w, row, "Replace", Target::ReplaceRow, on);
         if let Some(replacement) = &find.replace {
             let row = w.ui.add(
                 bar,
@@ -1520,8 +1502,8 @@ impl EditorApp {
             w.ui.set_field_text(field, replacement);
             w.replace_field = Some(field);
             w.targets.push((field, Target::ReplaceField));
-            small_text_button(w, row, "Replace", Target::ReplaceOne, false);
-            small_text_button(w, row, "All", Target::ReplaceAll, false);
+            find_button(w, row, "Replace", Target::ReplaceOne, None);
+            find_button(w, row, "All", Target::ReplaceAll, None);
         }
     }
 
@@ -1672,11 +1654,8 @@ impl EditorApp {
         w.ui.add(row, Node::spacer());
         let last = answers.len() - 1;
         for (k, (answer, label)) in answers.into_iter().enumerate() {
-            let mut node = Node::button(label);
-            if k == last {
-                node = node.accent();
-            }
-            let b = w.ui.add(row, node);
+            let tone = if k == last { Tone::Accent } else { Tone::Plain };
+            let b = controls::add_button(&mut w.ui, row, label, tone, None);
             w.targets.push((b, Target::Answer(answer)));
         }
     }
@@ -2914,23 +2893,13 @@ impl EditorApp {
     }
 }
 
-fn small_text_button(w: &mut Win, row: NodeId, label: &'static str, target: Target, on: bool) {
-    let b = w.ui.add(
-        row,
-        Node::row()
-            .height(Size::Fixed(SMALL_BUTTON))
-            .radius(SMALL_RADIUS)
-            .fill(Paint::Overlay(if on {
-                Overlay::Strong
-            } else {
-                Overlay::Pressed
-            }))
-            .padding(insets(0, 10, 0, 10))
-            .align(Align::Center)
-            .pressable(label)
-            .checked(on),
-    );
-    w.ui.add(b, Node::label(label).level(TextLevel::Secondary));
+/// A button of the find bar; `on` while what it opens is shown.
+fn find_button(w: &mut Win, row: NodeId, label: &'static str, target: Target, on: Option<bool>) {
+    let mut push = Push::new(label, Tone::Plain);
+    if let Some(on) = on {
+        push = push.chosen(on);
+    }
+    let b = controls::add_push(&mut w.ui, row, push);
     w.targets.push((b, target));
 }
 

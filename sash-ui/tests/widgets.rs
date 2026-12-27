@@ -14,6 +14,7 @@ use sash_ui::{
     TextLevel, Theme, Ui, UiEvent,
     anim::ANIMATION,
     canvas::to_device,
+    controls::{self, Push, Tone},
     tree::{Align, Insets},
 };
 
@@ -39,7 +40,7 @@ fn dot() -> Rc<dyn IconSource> {
     Rc::new(Dot)
 }
 
-const W: i32 = 420;
+const W: i32 = 440;
 const H: i32 = 48;
 
 /// A dock-like row: a group of three icon buttons, a button with an icon, an accent
@@ -71,15 +72,15 @@ fn dock(theme: Theme) -> Dock {
     let files = ui.add(apps, Node::icon_button(dot(), "Files"));
     let terminal = ui.add(apps, Node::icon_button(dot(), "Terminal"));
     let settings = ui.add(apps, Node::icon_button(dot(), "Settings"));
-    let open = ui.add(root, Node::button("Open").with_icon(dot()));
-    let power = ui.add(root, Node::button("Power off").accent());
+    let open = controls::add_push(&mut ui, root, Push::new("Open", Tone::Plain).glyph(dot()));
+    let power = controls::add_button(&mut ui, root, "Power off", Tone::Accent, None);
     let label = ui.add(
         root,
         Node::label("12:00")
             .level(TextLevel::Secondary)
             .width(Size::Flex(1)),
     );
-    let off = ui.add(root, Node::button("Off").disabled(true));
+    let off = controls::add_push(&mut ui, root, Push::new("Off", Tone::Plain).disabled(true));
     ui.resize(W, H);
     ui.take_damage();
     Dock {
@@ -140,8 +141,8 @@ fn every_interactive_widget_in_the_test_trees_has_an_accessible_name() {
 fn a_widget_without_an_accessible_name_fails() {
     for node in [
         Node::icon_button(dot(), ""),
-        Node::button(""),
-        Node::button("  "),
+        Node::row().pressable(""),
+        Node::row().pressable("  "),
         Node::icon_button(dot(), ClientText::new(b"")),
     ] {
         let mut ui = Ui::new(Node::row(), Theme::dark(), Surface::Raised);
@@ -230,8 +231,8 @@ fn a_group_is_entered_where_it_was_left() {
 fn a_vertical_group_uses_up_and_down() {
     let mut ui = Ui::new(Node::column().group(), Theme::dark(), Surface::Raised);
     let root = ui.root();
-    let a = ui.add(root, Node::button("A"));
-    let b = ui.add(root, Node::button("B"));
+    let a = controls::add_button(&mut ui, root, "A", Tone::Plain, None);
+    let b = controls::add_button(&mut ui, root, "B", Tone::Plain, None);
     ui.resize(200, 200);
     ui.key(Key::Tab, ms(0));
     ui.key(Key::Right, ms(0));
@@ -976,8 +977,8 @@ fn an_inert_widget_is_drawn_and_nothing_else() {
     );
     let root = ui.root();
     let group = ui.add(root, Node::row());
-    let a = ui.add(group, Node::button("A"));
-    let b = ui.add(root, Node::button("B"));
+    let a = controls::add_button(&mut ui, group, "A", Tone::Plain, None);
+    let b = controls::add_button(&mut ui, root, "B", Tone::Plain, None);
     ui.resize(W, H);
     ui.set_focus(Some(a));
     ui.set_inert(group, true);

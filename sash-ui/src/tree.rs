@@ -156,6 +156,8 @@ pub enum Paint {
     AccentAt(u8),
     Hairline,
     Text(TextLevel),
+    /// A text colour at a percentage of its alpha (the line in a split button).
+    TextAt(TextLevel, u8),
     Token(sash_theme::Color),
     /// Menus and dialogs inside a window (the popover token).
     Popover,
@@ -174,6 +176,23 @@ pub struct Decor {
     pub radius: Option<f32>,
     /// A ring inside the edge: its paint and logical width.
     pub ring: Option<(Paint, f32)>,
+}
+
+/// How a pressable, or the part of it that shows its state, answers the pointer
+/// (docs/design.md, "STATES").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Reacts {
+    /// 5% over what is there while pointed at, 8% while pressed.
+    #[default]
+    Fill,
+    /// The same, in the shape of the box it is a half of (a split button).
+    Half,
+    /// Its line takes this paint while pointed at (a checkbox that is not ticked).
+    Line(Paint),
+    /// Nothing changes (a ticked checkbox).
+    Not,
+    /// 8% while pressed; pointed at, something in it shows instead (`Node::on_point`).
+    Press,
 }
 
 /// A picture drawn by an app (a wallpaper thumbnail): premultiplied RGBA at the asked
@@ -235,6 +254,11 @@ pub struct Container {
     /// A direct child of a pressable that shows the pressable's hover, press and focus
     /// ring in its place (a theme card's preview: the label under it gets no box).
     pub shows_state: bool,
+    /// How it shows that it is pointed at and pressed.
+    pub reacts: Reacts,
+    /// How it is painted while it cannot be used (none: as always, with the secondary
+    /// text everything disabled has).
+    pub off: Option<Decor>,
     /// An area the app edits itself (the Text Editor's text): it takes focus and a
     /// place in the tab order like a pressable, is announced as a text field, and draws
     /// no hover, press or focus ring (its caret shows focus).
@@ -449,10 +473,8 @@ impl fmt::Debug for Icon {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonStyle {
-    /// No fill until hovered or pressed.
-    Flat,
-    /// The derived accent fill, with text on it.
-    Accent,
+    /// Only an icon: no fill until pointed at or pressed (docs/design.md, "BUTTONS").
+    Icon,
     /// An app tile: the icon on top, its caption (if shown) under it, the
     /// marks below the icon.
     Tile { caption: bool },
@@ -481,6 +503,8 @@ pub struct Button {
     pub detail: Option<Text>,
     /// Tiles only: a glyph drawn without the stand-in plate (the dock's launcher).
     pub bare: bool,
+    /// Icon buttons only: whether it is the chosen one (12%); none: it chooses nothing.
+    pub chosen: Option<bool>,
 }
 
 /// A slider over `stops` evenly spaced values (docs/design.md, "PANELS": 233 wide,
@@ -498,18 +522,53 @@ pub struct Slider {
     /// A small level bar with no glyph (quick settings' apps: 21 high, radius 8).
     pub compact: bool,
     /// A slider whose middle is zero (Gallery's edit sliders, docs/design.md
-    /// "GALLERY"): a thin track with a mark at the middle, the fill from the middle to
-    /// the knob, a smaller knob.
+    /// "SLIDER"): a mark at the middle, the fill from there to the knob.
     pub centred: bool,
     /// A media seek bar (Gallery's video controls, docs/design.md "GALLERY"): the
     /// track in this colour, the accent up to the value, the smaller knob (13).
     pub seek: Option<sash_theme::Color>,
-    /// The dock's panels (docs/design.md, "QUICK SETTINGS (80)"): the track over the
-    /// whole width, the knob with its line and shadow, the wheel moves it; `Muted`
-    /// draws the level in the tertiary colour.
+    /// The dock's panels (docs/design.md, "QUICK SETTINGS (80)"): the wheel moves it;
+    /// `Muted` draws the level in the tertiary colour.
     pub line: Option<LineLook>,
     /// How many stops a key, a wheel notch and the pointer move it by (1 with Shift).
     pub step: u16,
+}
+
+impl Slider {
+    /// Drawn as a level bar: all of it is the track.
+    pub(crate) fn is_bar(&self) -> bool {
+        self.bar.is_some() || self.compact
+    }
+
+    /// The value's share of `width`.
+    pub(crate) fn part(&self, width: i32) -> i32 {
+        let last = i64::from(self.stops.max(2) - 1);
+        (i64::from(width) * i64::from(self.value) / last) as i32
+    }
+
+    /// Where the knob is on a slider at `rect`: a seek bar's smaller one runs as far.
+    pub(crate) fn knob(&self, rect: Rect) -> Rect {
+        let k = self.knob_size();
+        let left = rect.x + self.part((rect.w - SLIDER_KNOB).max(0)) + (SLIDER_KNOB - k) / 2;
+        Rect::new(left, rect.y + rect.h / 2 - k / 2, k, k)
+    }
+
+    fn knob_size(&self) -> i32 {
+        if self.seek.is_some() {
+            SEEK_KNOB
+        } else {
+            SLIDER_KNOB
+        }
+    }
+
+    /// The corners of what the keyboard's ring stands around.
+    pub(crate) fn radius(&self) -> f32 {
+        match (self.compact, self.is_bar()) {
+            (true, _) => COMPACT_BAR_RADIUS,
+            (_, true) => LEVEL_BAR_RADIUS,
+            _ => self.knob_size() as f32 / 2.0,
+        }
+    }
 }
 
 /// How a panel's slider is drawn (`Slider::line`).
@@ -519,11 +578,10 @@ pub enum LineLook {
     Muted,
 }
 
-/// A centred slider (docs/design.md, "GALLERY"): track 3, the middle mark 1 x 9, knob
-/// 13.
-pub const CENTRED_TRACK: i32 = 3;
-pub const CENTRED_MARK: (i32, i32) = (1, 9);
-pub const CENTRED_KNOB: i32 = 13;
+/// A slider with a middle: its mark, 1 x 9 (docs/design.md, "SLIDER").
+pub const SLIDER_MIDDLE: (i32, i32) = (1, 9);
+/// A seek bar's knob over a picture (docs/design.md, "GALLERY").
+pub const SEEK_KNOB: i32 = 13;
 
 /// A level bar as the volume and brightness indicator draws it (docs/design.md,
 /// "VOLUME AND BRIGHTNESS INDICATOR"): its own track, a fill never narrower than
@@ -569,6 +627,8 @@ pub const SLIDER_TRACK: i32 = 5;
 pub const SLIDER_KNOB: i32 = 17;
 pub const TOGGLE: (i32, i32) = (44, 25);
 pub const TOGGLE_KNOB: i32 = 21;
+/// The line of a switch, a checkbox and a radio button with no fill.
+pub const OFF_LINE: f32 = 1.5;
 
 /// A one-line text field (the launcher's search). The text is what the user typed:
 /// it is kept here, never logged, and given to the app on request.
@@ -715,6 +775,12 @@ pub struct Access {
     pub expanded: Option<bool>,
     /// A list item that is the current one (a sidebar's page).
     pub selected: Option<bool>,
+    /// A checkbox over several things of which only some are on.
+    pub mixed: bool,
+    /// It opens a menu.
+    pub opens_menu: bool,
+    /// It is at work (an app being installed).
+    pub busy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -747,6 +813,18 @@ pub struct Node {
     /// above the parent's other children and taking no room in it (a menu under its
     /// control: `Node::at`).
     pub(crate) at: Option<(i32, i32)>,
+    /// Stays at the top of the scroll container it is in until it has gone this far past
+    /// its place, from its own top (`Node::sticks`).
+    pub(crate) sticks: Option<i32>,
+    /// Layout: where it stays, as offsets of its scroll container: from the one its place
+    /// reaches the top at, to the one it is pushed away from.
+    pub(crate) pin: Option<(i32, i32)>,
+    /// Layout: what sticks that it is in (itself too).
+    pub(crate) stuck_in: Option<NodeId>,
+    /// Shows only while something in the nearest `points` above it is pointed at or has
+    /// the keyboard (`Node::on_point`).
+    pub(crate) on_point: bool,
+    pub(crate) points: bool,
     /// Reaches this far past the place its parent gives it, left and right (negative:
     /// stays this far inside it), without moving what is beside it (`Node::bleed`).
     pub(crate) bleed: (i32, i32),
@@ -765,6 +843,8 @@ pub const ICON_TITLE_BAR: i32 = 15;
 pub const ICON_SEARCH: i32 = 21;
 pub const ICON_FOOTER: i32 = 21;
 pub const ICON_TRAY: i32 = 24;
+/// In a button (docs/design.md, "BUTTONS").
+pub const ICON_BUTTON: i32 = 17;
 /// An icon's size unless set ([`Node::icon_size`]): the footer's.
 pub const ICON_SIZE: i32 = ICON_FOOTER;
 pub const ICON_GAP: i32 = 8;
@@ -795,6 +875,11 @@ impl Node {
             port: None,
             port_clip: None,
             at: None,
+            sticks: None,
+            pin: None,
+            stuck_in: None,
+            on_point: false,
+            points: false,
             bleed: (0, 0),
             access: None,
         }
@@ -815,6 +900,8 @@ impl Node {
                 align: Align::Start,
                 group: false,
                 shows_state: false,
+                reacts: Reacts::Fill,
+                off: None,
                 editable: false,
                 whole: false,
                 name: None,
@@ -865,27 +952,6 @@ impl Node {
         )
     }
 
-    /// A button showing `label`, which is also its accessible name.
-    pub fn button(label: impl Into<Text>) -> Self {
-        Self::new(
-            Kind::Button(Button {
-                label: Some(label.into()),
-                icon: None,
-                name: None,
-                style: ButtonStyle::Flat,
-                marks: [None; MARKS],
-                mark_side: MarkSide::Below,
-                halo: None,
-                lit: false,
-                count: 0,
-                detail: None,
-                bare: false,
-            }),
-            Size::Content,
-            Size::Fixed(BUTTON_HEIGHT),
-        )
-    }
-
     /// An app tile: `icon` at `icon_size`, announced as `name`; with `caption` the
     /// name is also shown under the icon (the launcher's grid; the dock shows none).
     pub fn tile(
@@ -914,6 +980,7 @@ impl Node {
                 count: 0,
                 detail: None,
                 bare: false,
+                chosen: None,
             }),
             Size::Fixed(icon_size),
             Size::Fixed(icon_size + caption_height),
@@ -944,6 +1011,7 @@ impl Node {
                 count: 0,
                 detail: Some(detail.into()),
                 bare: false,
+                chosen: None,
             }),
             Size::Flex(1),
             Size::Fixed(ROW_HEIGHT),
@@ -1043,19 +1111,20 @@ impl Node {
         self
     }
 
-    /// A square button showing only an icon; `name` is what it is announced as.
+    /// A square button showing only an icon (34, the glyph 17); `name` is what it is
+    /// announced as. Of several that choose, the chosen one is `checked(true)`.
     pub fn icon_button(source: Rc<dyn IconSource>, name: impl Into<Text>) -> Self {
         Self::new(
             Kind::Button(Button {
                 label: None,
                 icon: Some(Icon {
                     source,
-                    size: ICON_SIZE,
+                    size: ICON_BUTTON,
                     level: None,
                     name: None,
                 }),
                 name: Some(name.into()),
-                style: ButtonStyle::Flat,
+                style: ButtonStyle::Icon,
                 marks: [None; MARKS],
                 mark_side: MarkSide::Below,
                 halo: None,
@@ -1063,6 +1132,7 @@ impl Node {
                 count: 0,
                 detail: None,
                 bare: false,
+                chosen: None,
             }),
             Size::Fixed(BUTTON_HEIGHT),
             Size::Fixed(BUTTON_HEIGHT),
@@ -1286,10 +1356,30 @@ impl Node {
         self
     }
 
-    /// A pressable's on/chosen state, announced as pressed.
-    pub fn checked(mut self, on: bool) -> Self {
+    /// How it answers the pointer (see `Reacts`).
+    pub fn reacts(mut self, how: Reacts) -> Self {
         if let Kind::Container(c) = &mut self.kind {
-            c.checked = Some(on);
+            c.reacts = how;
+        }
+        self
+    }
+
+    /// How it is painted while it cannot be used: `fill` and `ring` in place of its own,
+    /// with its own corners.
+    pub fn when_off(mut self, fill: Option<Paint>, ring: Option<(Paint, f32)>) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            let radius = c.decor.radius;
+            c.off = Some(Decor { fill, radius, ring });
+        }
+        self
+    }
+
+    /// A pressable's or an icon button's on/chosen state, announced as pressed.
+    pub fn checked(mut self, on: bool) -> Self {
+        match &mut self.kind {
+            Kind::Container(c) => c.checked = Some(on),
+            Kind::Button(b) => b.chosen = Some(on),
+            _ => {}
         }
         self
     }
@@ -1365,6 +1455,30 @@ impl Node {
         self
     }
 
+    /// At (0, `y`) in its parent, as wide as that, and staying at the top of the scroll
+    /// container they are in while its place is scrolled past, until its end is `until`
+    /// below that place's top: then it is pushed away (a group's heading). It is drawn and
+    /// hit over the rest of the container, with a line under it while it stays; it is a
+    /// tab stop of its own, also in a group.
+    pub fn sticks(mut self, y: i32, until: i32) -> Self {
+        self.at = Some((0, y));
+        self.sticks = Some(until);
+        self.width = Size::Flex(1);
+        self
+    }
+
+    /// Drawn only while something in the nearest widget above it that `points` is pointed
+    /// at, pressed or has the keyboard; it keeps its place and can be pressed always.
+    pub fn on_point(mut self) -> Self {
+        self.on_point = true;
+        self
+    }
+
+    pub fn points(mut self) -> Self {
+        self.points = true;
+        self
+    }
+
     /// Reaches `left` and `right` past the place its parent gives it, over the parent's
     /// padding or the room beside it, so its fill and ring stand around content that
     /// lines up with the page (a row, a bare dropdown at a row's end). Negative: that
@@ -1387,31 +1501,11 @@ impl Node {
         Self::row().width(Size::Flex(1)).height(Size::Flex(1))
     }
 
-    /// An icon in front of a button's label.
-    pub fn with_icon(mut self, source: Rc<dyn IconSource>) -> Self {
-        if let Kind::Button(b) = &mut self.kind {
-            b.icon = Some(Icon {
-                source,
-                size: ICON_SIZE,
-                level: None,
-                name: None,
-            });
-        }
-        self
-    }
-
     pub fn icon_size(mut self, size: i32) -> Self {
         match &mut self.kind {
             Kind::Icon(i) => i.size = size,
             Kind::Button(Button { icon: Some(i), .. }) => i.size = size,
             _ => {}
-        }
-        self
-    }
-
-    pub fn accent(mut self) -> Self {
-        if let Kind::Button(b) = &mut self.kind {
-            b.style = ButtonStyle::Accent;
         }
         self
     }
@@ -1497,6 +1591,11 @@ impl Node {
             Kind::Container(c) => c.pressable,
             Kind::Label(_) | Kind::Icon(_) | Kind::Separator => false,
         }
+    }
+
+    /// At work: it cannot be pressed now, and does not look disabled.
+    pub fn is_busy(&self) -> bool {
+        self.access.as_ref().is_some_and(|a| a.busy)
     }
 
     pub fn role(&self) -> Option<Role> {
@@ -1692,6 +1791,46 @@ impl Tree {
         out
     }
 
+    /// The offset the scroll container `id` is laid out at.
+    pub(crate) fn offset_of(&self, id: NodeId) -> i32 {
+        let key = match self.get(id).map(|n| &n.kind) {
+            Some(Kind::Container(c)) => c.scroll,
+            _ => None,
+        };
+        key.and_then(|k| self.scrolls.get(k)).copied().unwrap_or(0)
+    }
+
+    /// The order things are drawn in: the reading order, with what sticks to the top of a
+    /// scroll container (`Node::sticks`) after everything else in that.
+    pub(crate) fn paint_order(&self) -> Vec<NodeId> {
+        let order = self.order();
+        let sticks = |&id: &NodeId| self.get(id).is_some_and(|n| n.pin.is_some());
+        if !order.iter().any(sticks) {
+            return order;
+        }
+        let mut out = Vec::with_capacity(order.len());
+        self.paint_into(self.root(), &mut out, &mut Vec::new());
+        out
+    }
+
+    fn paint_into(&self, id: NodeId, out: &mut Vec<NodeId>, late: &mut Vec<NodeId>) {
+        let Some(node) = self.get(id) else { return };
+        out.push(id);
+        let scrolls = matches!(&node.kind, Kind::Container(c) if c.scroll.is_some());
+        let mut own = Vec::new();
+        for &child in &node.children {
+            let late = if scrolls { &mut own } else { &mut *late };
+            if self.get(child).is_some_and(|n| n.pin.is_some()) {
+                late.push(child);
+            } else {
+                self.paint_into(child, out, late);
+            }
+        }
+        for child in own {
+            self.paint_into(child, out, &mut Vec::new());
+        }
+    }
+
     /// Whether `id` or an ancestor is disabled.
     pub fn is_disabled(&self, id: NodeId) -> bool {
         let mut next = Some(id);
@@ -1718,7 +1857,8 @@ impl Tree {
 
     /// Interactive, enabled and not inert.
     pub fn is_focusable(&self, id: NodeId) -> bool {
-        self.get(id).is_some_and(Node::is_interactive)
+        self.get(id)
+            .is_some_and(|n| n.is_interactive() && !n.is_busy())
             && !self.is_disabled(id)
             && !self.is_inert(id)
     }
@@ -1771,11 +1911,15 @@ impl Tree {
         None
     }
 
-    /// The nearest group container holding `id`.
+    /// The nearest group container holding `id` (none past what sticks).
     pub(crate) fn group_of(&self, id: NodeId) -> Option<NodeId> {
-        let mut next = self.get(id)?.parent;
+        let own = self.get(id)?;
+        let mut next = own.parent.filter(|_| own.sticks.is_none());
         while let Some(p) = next {
             let node = self.get(p)?;
+            if node.sticks.is_some() {
+                return None;
+            }
             if matches!(&node.kind, Kind::Container(c) if c.group) {
                 return Some(p);
             }

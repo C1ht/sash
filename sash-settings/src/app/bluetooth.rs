@@ -18,7 +18,7 @@ use sash_shell::system::{
 };
 use sash_ui::{
     Align, Insets, Node, NodeId, Paint, Size, Text, TextLevel,
-    controls::{self, Tone},
+    controls::{self, Push, Tone},
     icon::Symbol,
     theme::Overlay,
 };
@@ -302,9 +302,10 @@ impl SettingsApp {
         } else {
             ("Search", Target::Search(true))
         };
-        let button = self.ui.add(
+        let button = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button(label)
+            Push::new(label, Tone::Plain)
                 .disabled(self.pair_busy.is_some())
                 .named(if searching {
                     "Stop searching"

@@ -308,6 +308,7 @@ fn goldens_of_the_library_viewer_and_editor() {
 
     click(&mut app, "Edit");
     assert_eq!(app.screen, Screen::Edit);
+    click(&mut app, "Crop to");
     click(&mut app, "3:2");
     // Exposure up, warmth down, by the keyboard.
     let exposure = app.slider("Exposure").expect("the exposure slider");
@@ -472,6 +473,7 @@ fn editing_saves_copies_that_never_overwrite() {
     assert!(app.ui.tree().is_disabled(save));
     click(&mut app, "Rotate");
     assert_eq!(app.edit().turns, 1);
+    click(&mut app, "Crop to");
     click(&mut app, "1:1");
     assert_eq!(app.edit().ratio, Ratio::Square);
     click(&mut app, "Flip");

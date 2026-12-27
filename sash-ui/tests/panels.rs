@@ -285,6 +285,8 @@ fn a_toggles_state_changes_its_shape_not_only_its_colour() {
     let (l, r_on) = knob_side(&on, w);
     assert!(r_on > l * 4, "on: the knob on the right ({l}, {r_on})");
     p.ui.set_checked(p.toggle, false);
+    sash_ui::View::frame(&mut p.ui, ms(500));
+    p.ui.advance(ms(1000));
     let (off, w, _) = render(&mut p.ui, 1.0);
     let (l, r_off) = knob_side(&off, w);
     assert!(l > r_off * 4, "off: the knob on the left ({l}, {r_off})");

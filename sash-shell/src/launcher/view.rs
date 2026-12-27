@@ -5,6 +5,7 @@
 use super::*;
 use sash_ui::{
     Paint, Text, TextStyle,
+    controls::{self, Tone},
     theme::{Overlay, TextLevel},
 };
 
@@ -133,14 +134,8 @@ impl Launcher {
     /// Pinned and All apps, or Clear while there is something typed.
     fn search_ends(&mut self, typed: bool) {
         if typed {
-            let clear = self.ui.add(
-                self.ends,
-                fixed(BUTTON, BUTTON)
-                    .radius(BUTTON_RADIUS)
-                    .pressable("Clear"),
-            );
-            let glyph = Node::icon(self.symbol(Symbol::Close)).icon_size(17);
-            self.ui.add(clear, glyph.level(TextLevel::Secondary));
+            let clear = Node::icon_button(self.symbol(Symbol::Close), "Clear");
+            let clear = self.ui.add(self.ends, clear);
             self.targets.push((clear, Target::Clear));
             return;
         }
@@ -834,27 +829,8 @@ impl Launcher {
     }
 
     fn footer_button(&mut self, row: NodeId, label: &'static str, danger: bool, target: Target) {
-        let (fill, style, level) = if danger {
-            (Paint::DangerAt(16), TextStyle::HEADER, TextLevel::Danger)
-        } else {
-            (
-                Paint::Overlay(Overlay::Hover),
-                TextStyle::LABEL,
-                TextLevel::Primary,
-            )
-        };
-        let button = self.ui.add(
-            row,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 16, 0, 16))
-                .align(Align::Center)
-                .fill(fill)
-                .radius(BUTTON_RADIUS)
-                .pressable(label),
-        );
-        self.ui
-            .add(button, Node::label(label).text_style(style).level(level));
+        let tone = if danger { Tone::Danger } else { Tone::Plain };
+        let button = controls::add_button(&mut self.ui, row, label, tone, None);
         self.targets.push((button, target));
     }
 

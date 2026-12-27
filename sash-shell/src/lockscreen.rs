@@ -32,10 +32,10 @@ use sash_text::{ClientText, TextStack};
 use sash_theme as tokens;
 use sash_theme::Overlay;
 use sash_ui::{
-    Align, Canvas, IconSource, Input, Insets, Node, NodeId, Paint, Pointer, Rect, Size, Text,
-    TextStyle, Ui, UiEvent, View,
+    Align, Canvas, IconSource, Input, Insets, Node, NodeId, Paint, Pointer, Reacts, Rect, Size,
+    Text, TextStyle, Ui, UiEvent, View,
     canvas::{self, to_device},
-    icon::{IconLoader, Symbol, SymbolIcon},
+    icon::{FULL_LINE, IconLoader, Symbol, SymbolIcon},
     theme::{Surface, TextLevel, Theme, color},
 };
 
@@ -1130,7 +1130,8 @@ impl LockScreen {
     }
 
     fn symbol(&self, symbol: Symbol) -> Rc<SymbolIcon> {
-        SymbolIcon::new(self.loader.clone(), symbol)
+        // It keeps its own look (docs/design.md, "LOCK SCREEN").
+        SymbolIcon::lined(self.loader.clone(), symbol, FULL_LINE)
     }
 
     fn build(&mut self) {
@@ -2535,6 +2536,39 @@ impl LockScreen {
         self.targets.push((button, target));
     }
 
+    /// A button of words, on the accent when it is the one meant. The lock and the login
+    /// screen keep this look of their own (docs/design.md, "LOCK SCREEN").
+    fn add_word(&mut self, row: NodeId, words: Text, accent: bool) -> NodeId {
+        const HEIGHT: i32 = 34;
+        const SIDE: i32 = 13;
+        let mut node = Node::row()
+            .height(Size::Fixed(HEIGHT))
+            .padding(Insets {
+                left: SIDE,
+                right: SIDE,
+                // Its words where they have always stood.
+                top: 1,
+                bottom: 0,
+            })
+            .align(Align::Center)
+            .pressable(words.clone());
+        if accent {
+            node = node
+                .fill(Paint::Accent)
+                .ring(Paint::Accent, 1.0)
+                .reacts(Reacts::Not);
+        }
+        let button = self.ui.add(row, node);
+        let level = if accent {
+            TextLevel::OnAccent
+        } else {
+            TextLevel::Primary
+        };
+        let words = Node::label(words).text_style(TextStyle::SMALL).level(level);
+        self.ui.add(button, words);
+        button
+    }
+
     /// The question for restart or power off (a destructive action asks first).
     fn fill_confirm(&mut self, power: Power) {
         let Some(row) = self.parts.confirm else {
@@ -2553,14 +2587,14 @@ impl LockScreen {
                 .level(TextLevel::Fixed(tokens::LOCK_STATUS)),
         );
         self.parts.shadowed.push(label);
-        let cancel = self.ui.add(row, Node::button("Cancel"));
+        let cancel = self.add_word(row, "Cancel".into(), false);
         self.targets.push((cancel, Target::Cancel));
         let verb = if power == Power::Restart {
             "Restart"
         } else {
             "Power off"
         };
-        let yes = self.ui.add(row, Node::button(verb).accent());
+        let yes = self.add_word(row, verb.into(), true);
         self.targets.push((yes, Target::Confirm(power)));
     }
 

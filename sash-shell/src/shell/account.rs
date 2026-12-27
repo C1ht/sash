@@ -225,6 +225,36 @@ impl Shell {
             .map(|(_, q)| &mut q.ui)
     }
 
+    /// The questions about logging out, an app's wish and what to share, and the
+    /// screenshot tool: their buttons and switches move too.
+    pub(super) fn asking_ui(&self, surface: SurfaceId) -> Option<&sash_ui::Ui> {
+        let log_out = self.account_ui.question.as_ref();
+        let consent = self.portal_ui.surface.as_ref();
+        let cast = self.cast_ui.surface.as_ref();
+        let (tools, card) = (&self.shots.tools, self.shots.card.as_ref());
+        log_out
+            .filter(|(s, _)| *s == surface)
+            .map(|(_, q)| &q.ui)
+            .or_else(|| Some(&consent.filter(|s| s.surface == surface)?.consent.ui))
+            .or_else(|| Some(&cast.filter(|s| s.surface == surface)?.picker.ui))
+            .or_else(|| Some(&tools.iter().find(|t| t.surface == surface)?.tool.ui))
+            .or_else(|| Some(&card.filter(|c| c.surface == surface)?.card.ui))
+    }
+
+    pub(super) fn asking_ui_mut(&mut self, surface: SurfaceId) -> Option<&mut sash_ui::Ui> {
+        let log_out = self.account_ui.question.as_mut();
+        let consent = self.portal_ui.surface.as_mut();
+        let cast = self.cast_ui.surface.as_mut();
+        let (tools, card) = (&mut self.shots.tools, self.shots.card.as_mut());
+        log_out
+            .filter(|(s, _)| *s == surface)
+            .map(|(_, q)| &mut q.ui)
+            .or_else(|| Some(&mut consent.filter(|s| s.surface == surface)?.consent.ui))
+            .or_else(|| Some(&mut cast.filter(|s| s.surface == surface)?.picker.ui))
+            .or_else(|| Some(&mut tools.iter_mut().find(|t| t.surface == surface)?.tool.ui))
+            .or_else(|| Some(&mut card.filter(|c| c.surface == surface)?.card.ui))
+    }
+
     pub(super) fn log_out_input(&mut self, input: Input, now: Duration, ctl: &mut Ctl) {
         let Some((surface, question)) = &mut self.account_ui.question else {
             return;

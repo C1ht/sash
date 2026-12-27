@@ -17,7 +17,7 @@ use sash_shell::lock_presets::{
 use sash_text::ClientText;
 use sash_ui::{
     Align, Node, NodeId, Paint, PictureSource, Size, Text,
-    controls::{self, MenuItem},
+    controls::{self, MenuItem, Push, Tone},
     icon::{IconLoader, Symbol},
     theme::TextLevel,
 };
@@ -574,20 +574,22 @@ impl SettingsApp {
         if let Some(d) = &self.lock.deleted {
             let slot = d.slot;
             rows::add_value(&mut self.ui, row, format!("Preset {slot} deleted"));
-            let undo = self.ui.add(row, Node::button("Undo"));
+            let undo = controls::add_button(&mut self.ui, row, "Undo", Tone::Plain, None);
             self.targets.push((undo, Target::LockUndo));
         }
         if let Some(slot) = shown {
-            let using = self.ui.add(
+            let using = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Use")
+                Push::new("Use", Tone::Plain)
                     .named("Use this preset")
                     .disabled(in_use == Some(slot)),
             );
             self.targets.push((using, Target::LockUse(slot)));
-            let delete = self.ui.add(
+            let delete = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Delete")
+                Push::new("Delete", Tone::Plain)
                     .named("Delete this preset")
                     .disabled(count < 2),
             );

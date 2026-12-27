@@ -10,6 +10,7 @@ pub mod choose;
 pub mod chooser;
 pub mod drives;
 pub mod format;
+pub mod groups;
 pub mod io;
 pub mod listing;
 pub mod mime;

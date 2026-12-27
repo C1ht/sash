@@ -28,7 +28,7 @@ use sash_ui::{
     IconSource, Node, NodeId, Size, Text, TextLevel,
     apps::Apps,
     autostart::{self, Startup},
-    controls::{self, MenuItem},
+    controls::{self, MenuItem, Push, Tone},
     icon::{Symbol, SymbolIcon},
     recent_files::default_app,
     user_files,
@@ -579,16 +579,18 @@ impl SettingsApp {
         if pages > 1 {
             let row = rows::add_row(&mut self.ui, group);
             let act = |p: usize| Target::Act(PageAction::Apps(Action::InstalledPage(p)));
-            let previous = self.ui.add(
+            let previous = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Previous")
+                Push::new("Previous", Tone::Plain)
                     .disabled(page == 0)
                     .named("Previous installed apps"),
             );
             self.targets.push((previous, act(page.saturating_sub(1))));
-            let next = self.ui.add(
+            let next = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Next")
+                Push::new("Next", Tone::Plain)
                     .disabled(page + 1 == pages)
                     .named("Next installed apps"),
             );
@@ -623,9 +625,11 @@ impl SettingsApp {
             if self.apps_state.removing.contains(&app.id) {
                 rows::add_value(&mut self.ui, row, "Uninstalling\u{2026}");
             } else if data.uninstaller.is_some() {
-                let button = self.ui.add(
+                let button = controls::add_push(
+                    &mut self.ui,
                     row,
-                    Node::button("Uninstall").named(Text::Client(name.prefixed("Uninstall"))),
+                    Push::new("Uninstall", Tone::Plain)
+                        .named(Text::Client(name.prefixed("Uninstall"))),
                 );
                 self.targets.push((
                     button,
@@ -681,9 +685,10 @@ impl SettingsApp {
         if self.apps_state.removed.is_some() {
             let row = next_row(self);
             self.text_pair(row, "Startup app removed", None);
-            let undo = self.ui.add(
+            let undo = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Undo").named("Undo removing the startup app"),
+                Push::new("Undo", Tone::Plain).named("Undo removing the startup app"),
             );
             self.targets.push((undo, Target::UndoRemoveStartup));
         }
@@ -710,9 +715,10 @@ impl SettingsApp {
             let row = next_row(self);
             self.pair(row, Text::Client(name.clone()), None);
             if own {
-                let remove = self.ui.add(
+                let remove = controls::add_push(
+                    &mut self.ui,
                     row,
-                    Node::button("Remove").named(Text::Client(name.prefixed("Remove"))),
+                    Push::new("Remove", Tone::Plain).named(Text::Client(name.prefixed("Remove"))),
                 );
                 self.targets.push((remove, Target::RemoveStartup(i)));
             }
@@ -724,17 +730,19 @@ impl SettingsApp {
         }
         if pages > 1 {
             let row = next_row(self);
-            let previous = self.ui.add(
+            let previous = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Previous")
+                Push::new("Previous", Tone::Plain)
                     .disabled(page == 0)
                     .named("Previous startup apps"),
             );
             self.targets
                 .push((previous, Target::StartupPage(page.saturating_sub(1))));
-            let next = self.ui.add(
+            let next = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Next")
+                Push::new("Next", Tone::Plain)
                     .disabled(page + 1 == pages)
                     .named("Next startup apps"),
             );
@@ -799,9 +807,12 @@ impl SettingsApp {
         );
         for i in found {
             let name = data.apps.entries[i].name.clone();
-            let add = self.ui.add(
+            let add = controls::add_push(
+                &mut self.ui,
                 list,
-                Node::button(Text::Client(name.clone())).named(Text::Client(name.prefixed("Add"))),
+                Push::new(Text::Client(name.clone()), Tone::Plain)
+                    .leading()
+                    .named(Text::Client(name.prefixed("Add"))),
             );
             self.targets.push((add, Target::AddStartup(i)));
         }

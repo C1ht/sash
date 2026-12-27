@@ -9,10 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The download folder's key in user-dirs.dirs.
+pub const DOWNLOADS: &str = "XDG_DOWNLOAD_DIR";
+
 /// The user folders the sidebar's Favourites show, in order, after Home.
 pub const FAVOURITES: [(&str, &str); 3] = [
     ("XDG_DOCUMENTS_DIR", "Documents"),
-    ("XDG_DOWNLOAD_DIR", "Downloads"),
+    (DOWNLOADS, "Downloads"),
     ("XDG_PICTURES_DIR", "Pictures"),
 ];
 

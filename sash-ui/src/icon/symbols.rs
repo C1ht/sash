@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The first-party chrome icons: Tabler Icons 3.50.0 (MIT, see NOTICE), embedded,
-//! unmodified. One set only (owner, M17 E3); every glyph is drawn on a 24 x 24 grid
-//! with a 2 px stroke and is a symbolic mask tinted with the theme's text colour.
+//! unmodified. One set only (owner, M17 E3); every glyph is made on a 24 x 24 grid with a
+//! line of 2, drawn with one of 1.7 (docs/design.md, "ICONS"), and is a symbolic mask
+//! tinted with the theme's text colour.
+
+use std::borrow::Cow;
+
+/// The line of every glyph, in hundredths on the 24 grid.
+pub const LINE: u16 = 170;
+/// The set's own line: the login and the lock screen keep it.
+pub const FULL_LINE: u16 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Symbol {
@@ -466,6 +474,20 @@ impl Symbol {
         }
     }
 
+    /// The glyph with a line of `line` hundredths. A filled glyph has none.
+    pub(crate) fn lined(self, line: u16) -> Cow<'static, [u8]> {
+        let own = self.svg();
+        match std::str::from_utf8(own) {
+            Ok(text) if line != FULL_LINE => {
+                let line = format!("stroke-width=\"{}\"", f32::from(line) / 100.0);
+                let text = text.replace("stroke-width=\"2\"", &line);
+                Cow::Owned(text.into_bytes())
+            }
+            _ => Cow::Borrowed(own),
+        }
+    }
+
+    /// The set's file as it is.
     pub fn svg(self) -> &'static [u8] {
         match self {
             Symbol::Power => include_bytes!("../../icons/tabler/power.svg"),
@@ -576,6 +598,25 @@ impl Symbol {
             Symbol::Archive => include_bytes!("../../icons/tabler/archive.svg"),
             Symbol::CornerDownRight => include_bytes!("../../icons/tabler/corner-down-right.svg"),
             Symbol::FileZip => include_bytes!("../../icons/tabler/file-zip.svg"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the number of the line changes, and only of glyphs that have one.
+    #[test]
+    fn every_glyph_has_the_lighter_line() {
+        for symbol in Symbol::ALL {
+            let own = std::str::from_utf8(symbol.svg()).unwrap();
+            let drawn = symbol.lined(LINE);
+            let drawn = std::str::from_utf8(&drawn).unwrap();
+            assert!(!drawn.contains("stroke-width=\"2\""), "{symbol:?}");
+            let back = drawn.replace("stroke-width=\"1.7\"", "stroke-width=\"2\"");
+            assert_eq!(back, own, "{symbol:?}");
+            assert_eq!(&*symbol.lined(FULL_LINE), symbol.svg());
         }
     }
 }

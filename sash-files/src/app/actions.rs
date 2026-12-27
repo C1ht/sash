@@ -373,7 +373,10 @@ impl FilesApp {
     pub(super) fn drop_dest(&self, x: f64, y: f64) -> Option<(PathBuf, bool)> {
         let trash = self.trash.clone();
         let is_trash = |p: &PathBuf| Some(p) == trash.as_ref();
-        let hit = self.target_at(x, y);
+        // A heading is part of the folder.
+        let hit = self
+            .target_at(x, y)
+            .filter(|t| !matches!(t, Target::Head(_) | Target::SelectGroup(_)));
         let dest = match hit {
             Some(Target::Item(i)) => {
                 let item = self.item(i)?;

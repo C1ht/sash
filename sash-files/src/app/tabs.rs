@@ -189,6 +189,7 @@ impl FilesApp {
             grid: self.remembered.grid,
             sort: self.remembered.sort,
             ascending: self.remembered.ascending,
+            groups: self.remembered.groups,
         }
     }
 

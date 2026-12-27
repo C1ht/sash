@@ -266,7 +266,10 @@ fn compress_asks_for_a_name() {
     assert!(words(&app).contains("That name cannot be used."));
     // Another kind has another name on the disk.
     app.menu_choose(MenuKind::Pack, ".tar.xz");
-    assert!(app.control("Kind of archive, .tar.xz").is_some());
+    let kind = app.control("Kind of archive").unwrap();
+    let kind = app.ui.tree().get(kind).unwrap();
+    let shown = kind.access_details().and_then(|a| a.value.clone());
+    assert!(matches!(shown, Some(sash_ui::Text::Own(v)) if v == ".tar.xz"));
     assert!(dimmed(&app, "Lock with a password"));
     send(&mut app, Input::Shortcut('a'), T);
     send(&mut app, Input::Text("Taken".into()), T);

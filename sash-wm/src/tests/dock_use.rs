@@ -45,7 +45,7 @@ const T: u32 = 20;
 const MENU: u32 = 127;
 const OUTPUT: (i32, i32) = (800, 600);
 
-fn ask<R: Send + 'static>(
+pub(super) fn ask<R: Send + 'static>(
     server: &Remote,
     f: impl FnOnce(&mut Harness) -> R + Send + 'static,
 ) -> R {
@@ -72,7 +72,7 @@ fn layer_with_keys(h: &mut Harness) -> Option<String> {
     Some(state.layers.entries[i].namespace.clone())
 }
 
-fn apps(exec: &str) -> Apps {
+pub(super) fn apps(exec: &str) -> Apps {
     let entry = |id: &str, name: &str, exec: &str| {
         let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n");
         desktop::parse(text.as_bytes(), id, "", None).expect("entry")
@@ -83,19 +83,19 @@ fn apps(exec: &str) -> Apps {
     ])
 }
 
-fn idle(rt: &mut Runtime<Shell>, time: Duration) {
+pub(super) fn idle(rt: &mut Runtime<Shell>, time: Duration) {
     let until = Instant::now() + time;
     while Instant::now() < until {
         rt.dispatch(Some(Duration::from_millis(5))).expect("shell");
     }
 }
 
-fn settle(rt: &mut Runtime<Shell>) {
+pub(super) fn settle(rt: &mut Runtime<Shell>) {
     idle(rt, Duration::from_millis(60));
 }
 
 /// The shell and `n` terminal windows, the last one focused.
-fn start(
+pub(super) fn start(
     stream: std::os::unix::net::UnixStream,
     socket: &std::path::Path,
     apps: Apps,
@@ -123,7 +123,7 @@ fn foot(rt: &Runtime<Shell>) -> Item {
     Item::App(rt.app().apps.pinned[0])
 }
 
-fn click(server: &Remote, (x, y): (f64, f64), button: u32) {
+pub(super) fn click(server: &Remote, (x, y): (f64, f64), button: u32) {
     server.on_server(move |h| {
         h.pointer_to(x, y);
         h.button(button, ButtonState::Pressed);
@@ -132,7 +132,7 @@ fn click(server: &Remote, (x, y): (f64, f64), button: u32) {
 }
 
 /// Waits (dispatching the shell) until the server's answer passes.
-fn until<R: std::fmt::Debug + Send + 'static>(
+pub(super) fn until<R: std::fmt::Debug + Send + 'static>(
     rt: &mut Runtime<Shell>,
     server: &Remote,
     what: &str,
@@ -615,8 +615,16 @@ fn workspaces_on(rt: &Runtime<Shell>) -> bool {
     control(rt, "Show workspaces").1
 }
 
+/// Whether the keyboard is not on the dock's sides yet.
+fn up_to_the_sides(rt: &Runtime<Shell>) -> bool {
+    let on = rt.app().menu.as_ref().and_then(|m| m.ui.focused());
+    !["Left", "Bottom", "Right"]
+        .iter()
+        .any(|side| on == Some(control(rt, side).0))
+}
+
 /// The arrows to it, then Enter.
-fn press_control(rt: &mut Runtime<Shell>, server: &Remote, name: &str) {
+pub(super) fn press_control(rt: &mut Runtime<Shell>, server: &Remote, name: &str) {
     let (node, _) = control(rt, name);
     let on = |rt: &Runtime<Shell>| rt.app().menu.as_ref().and_then(|m| m.ui.focused());
     for _ in 0..13 {
@@ -624,7 +632,11 @@ fn press_control(rt: &mut Runtime<Shell>, server: &Remote, name: &str) {
             tap(server, ENTER);
             return;
         }
-        let key = if name == "Left" { UP } else { DOWN };
+        let key = match name {
+            "Left" | "Right" | "Bottom" if on(rt).is_some() && !up_to_the_sides(rt) => RIGHT,
+            "Left" | "Right" | "Bottom" => UP,
+            _ => DOWN,
+        };
         tap(server, key);
         settle(rt);
     }
@@ -764,7 +776,7 @@ fn only(rt: &mut Runtime<Shell>, server: &Remote, want: &'static str) -> (Rect, 
     (dock, open[0].1)
 }
 
-fn at_spot(rt: &Runtime<Shell>, server: &Remote, spot: &dock::Spot) -> (f64, f64) {
+pub(super) fn at_spot(rt: &Runtime<Shell>, server: &Remote, spot: &dock::Spot) -> (f64, f64) {
     let (dock, _) = ask(server, places);
     let r = rt.app().dock().spot_rect(spot).expect("on the dock");
     (

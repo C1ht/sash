@@ -147,11 +147,44 @@ pub fn when_of(t: &clock::Local, now: &clock::Local) -> String {
 }
 
 /// Days counted from one point, to tell how far apart two dates are.
-fn day_number(t: &clock::Local) -> i64 {
+pub(crate) fn day_number(t: &clock::Local) -> i64 {
     let before = i64::from(t.year) - 1;
     before * 365 + before.div_euclid(4) - before.div_euclid(100)
         + before.div_euclid(400)
         + i64::from(clock::ordinal(t.year, t.month, t.day))
+}
+
+/// The Trash's "2026-11-05T14:20:00" (local time) as seconds since the epoch.
+pub fn deleted(text: &str) -> Option<i64> {
+    let (day, time) = text.split_once('T')?;
+    let mut day = day.split('-').map(|n| n.parse::<u32>().ok());
+    let (year, month, date) = (day.next()??, day.next()??, day.next()??);
+    let mut time = time.split(':').map(|n| n.parse::<u32>().ok());
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
+    let real = (1970..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&date)
+        && hour < 24
+        && minute < 60
+        && second <= 60;
+    if !real {
+        return None;
+    }
+    let at = |year: u32, month: u32, day: u32| {
+        day_number(&clock::Local {
+            hour: 0,
+            minute: 0,
+            second: 0,
+            weekday: 0,
+            day,
+            month,
+            year: year as i32,
+        })
+    };
+    let days = at(year, month - 1, date) - at(1970, 0, 1);
+    let utc = days * 86_400 + i64::from(hour * 3600 + minute * 60 + second);
+    let near = utc - i64::from(clock::local_offset(utc)?);
+    Some(utc - i64::from(clock::local_offset(near)?))
 }
 
 /// Who can change a file, in words (docs/design.md, "FILES").
@@ -200,6 +233,22 @@ pub fn owner(uid: u32, me: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_dates() {
+        let t = clock::local(deleted("2026-11-05T14:20:09").unwrap()).unwrap();
+        assert_eq!((t.year, t.month, t.day), (2026, 10, 5));
+        assert_eq!((t.hour, t.minute, t.second), (14, 20, 9));
+        for bad in [
+            "",
+            "2026-11-05",
+            "2026-13-05T14:20:09",
+            "x-1-1T1:1:1",
+            "9-9-9T9:9:9",
+        ] {
+            assert_eq!(deleted(bad), None);
+        }
+    }
 
     #[test]
     fn sizes_as_the_mockup() {

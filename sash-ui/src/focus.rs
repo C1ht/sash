@@ -83,6 +83,39 @@ pub(crate) fn tab(
     Some(stops[next].1)
 }
 
+/// The next tab stop after everything in `area` (before it with `back`), around the
+/// surface.
+pub(crate) fn past(
+    tree: &Tree,
+    area: NodeId,
+    back: bool,
+    roving: &HashMap<NodeId, NodeId>,
+) -> Option<NodeId> {
+    let order = tree.order();
+    let place = |id: NodeId| order.iter().position(|&o| o == id);
+    let from = place(area)?;
+    let within = |mut id: NodeId| loop {
+        if id == area {
+            return true;
+        }
+        match tree.get(id).and_then(|n| n.parent()) {
+            Some(p) => id = p,
+            None => return false,
+        }
+    };
+    let out: Vec<NodeId> = stops(tree, roving)
+        .into_iter()
+        .map(|(_, target)| target)
+        .filter(|&t| !within(t))
+        .collect();
+    let split = out.iter().filter(|&&t| place(t) < Some(from)).count();
+    if back {
+        out[..split].last().or(out.last()).copied()
+    } else {
+        out.get(split).or(out.first()).copied()
+    }
+}
+
 /// Where an arrow, Home or End moves focus inside `current`'s group; None if the key
 /// does nothing there.
 pub(crate) fn arrow(tree: &Tree, current: NodeId, key: Key) -> Option<NodeId> {

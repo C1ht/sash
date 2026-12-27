@@ -17,6 +17,7 @@
 use sash_text::ClientText;
 use sash_ui::{
     Align, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui, UiEvent,
+    controls::{self, Push, Tone},
     theme::{Surface, TextLevel, Theme},
 };
 
@@ -142,11 +143,11 @@ impl CastPicker {
         let mut choices = Vec::new();
         for (choice, label) in &offered {
             let on = Some(*choice) == chosen;
-            let mut button = Node::button(label.clone()).width(Size::Flex(1)).checked(on);
-            if on {
-                button = button.accent();
-            }
-            let id = ui.add(list, button);
+            let button = Push::new(label.clone(), Tone::Bare)
+                .width(Size::Flex(1))
+                .leading()
+                .chosen(on);
+            let id = controls::add_push(&mut ui, list, button);
             choices.push((id, *choice));
         }
         if offered.is_empty() {
@@ -167,10 +168,11 @@ impl CastPicker {
                 .named("Answer"),
         );
         ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
-        let cancel = ui.add(buttons, Node::button("Cancel"));
-        let share = ui.add(
+        let cancel = controls::add_button(&mut ui, buttons, "Cancel", Tone::Plain, None);
+        let share = controls::add_push(
+            &mut ui,
             buttons,
-            Node::button("Share").accent().disabled(chosen.is_none()),
+            Push::new("Share", Tone::Accent).disabled(chosen.is_none()),
         );
         ui.set_focus(Some(cancel));
         Self {

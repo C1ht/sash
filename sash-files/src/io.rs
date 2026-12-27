@@ -57,6 +57,15 @@ pub struct Item {
     pub mime: String,
     /// A folder's entry count (None: not counted or not readable), capped.
     pub count: Option<usize>,
+    /// In the Trash: when it was deleted (seconds since the epoch).
+    pub deleted: Option<i64>,
+}
+
+impl Item {
+    /// The date it is sorted, grouped and shown by.
+    pub fn date(&self) -> i64 {
+        self.deleted.unwrap_or(self.entry.modified)
+    }
 }
 
 impl std::fmt::Debug for Item {
@@ -765,11 +774,18 @@ pub fn list_folder(mime: &Mime, generation: u64, dir: &Path, hidden: bool) -> Re
         failed,
     } = listing::read_with(dir, listing::MAX_ENTRIES, hidden);
     let mut counted = 0;
+    // `files` in a Trash (the Trash spec): each has its date beside it.
+    let trash = dir
+        .parent()
+        .filter(|t| t.file_name().is_some_and(|n| n == "Trash") && dir.ends_with("files"));
     let items = entries
         .into_iter()
         .map(|entry| {
             let path = listing::child(dir, &entry.name);
-            item(mime, entry, path, &mut counted)
+            let info = trash.and_then(|t| ops::read_info(t, &entry.name).ok());
+            let mut item = item(mime, entry, path, &mut counted);
+            item.deleted = info.and_then(|i| crate::format::deleted(&i.deleted));
+            item
         })
         .collect();
     Reply::Listed {
@@ -821,6 +837,7 @@ pub(crate) fn item(mime: &Mime, entry: Entry, path: PathBuf, counted: &mut usize
         path,
         mime: kind,
         count,
+        deleted: None,
     }
 }
 

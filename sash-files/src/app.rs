@@ -24,6 +24,7 @@ use sash_ui::{
     Canvas, IconName, IconRaster, IconSource, Input, Key, Modifiers, Pointer, Rect, Symbol, Ui,
     UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
+    group_heading,
     icon::{IconLoader, loader::SymbolIcon},
     scroll::Go,
     sidebar::{Sidebar, SidebarMode},
@@ -39,6 +40,7 @@ mod choose;
 mod devices;
 mod favourites;
 mod find;
+mod grouping;
 mod menus;
 pub mod path_bar;
 mod pill;
@@ -58,8 +60,9 @@ use props::Props;
 type Picture = (Rc<Vec<u8>>, (u32, u32));
 
 use crate::{
+    groups::{Group, Key as GroupKey},
     io::{self, Io, Item, Reply, Request, ThumbKey},
-    listing::{self, Kind, SortBy},
+    listing::{Kind, SortBy},
     mime,
     notices::{self, Board, Say},
     places::{self, Usage},
@@ -124,6 +127,9 @@ enum Target {
     Menu,
     Go(Place),
     Item(usize),
+    /// A group's heading, which folds it, and its "Select all".
+    Head(GroupKey),
+    SelectGroup(GroupKey),
     Sort(SortBy),
     /// The item being renamed's text field.
     RenameField,
@@ -151,13 +157,20 @@ enum Target {
     Favourite(usize),
 }
 
-/// A line of the content: a row of icons, a list row, or the gap between the folders
-/// and the files.
+/// A line of the content: a row of icons, a list row, the gap between the folders and
+/// the files, or the heading of a group (its place in them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     Gap,
+    Head(usize),
     Cells { start: usize, end: usize },
     Row(usize),
+}
+
+impl Line {
+    fn has_items(self) -> bool {
+        matches!(self, Line::Cells { .. } | Line::Row(_))
+    }
 }
 
 /// The first of a file type's icon names the theme has, else the theme's fallback.
@@ -251,6 +264,16 @@ pub struct FilesApp {
     /// Every entry of the place, and the ones shown (sorted, filtered), as indexes.
     all: Vec<Item>,
     pub shown: Vec<usize>,
+    /// The groups they stand in, the day that was worked out on, and the ones folded
+    /// (grouping.rs).
+    groups: Vec<Group>,
+    grouped_on: i64,
+    folded: HashSet<GroupKey>,
+    /// The offset the list goes to when it is built next (`top` alone does not say it
+    /// where a heading stays over the first line).
+    aim: Option<i32>,
+    /// Where things were before a file came to the folder.
+    moves: Option<grouping::Moves>,
     pub loading: bool,
     pub failed: bool,
     /// The folder is not there any more (else it could not be read).
@@ -277,6 +300,8 @@ pub struct FilesApp {
     /// Each folder's own view (views.rs), and what a folder without one shows.
     views: Views,
     standard_view: FolderView,
+    /// The user's download folder (user-dirs.dirs): it starts as the newest first.
+    downloads: Option<PathBuf>,
     pub search_open: bool,
     search: String,
     search_field: Option<NodeId>,
@@ -332,6 +357,8 @@ pub struct FilesApp {
     pub opened_with: Vec<Option<String>>,
     /// Tests: when everything was made.
     pub created_for_tests: Option<i64>,
+    /// Tests: what time it is.
+    pub time_for_tests: Option<i64>,
     /// Opening goes through the app (false in tests: recorded only).
     pub launch: bool,
     /// Tests without the disk thread: folders are read at once, on this thread.
@@ -400,6 +427,16 @@ pub struct FilesApp {
     devices: devices::DeviceState,
     // The Favourites (favourites.rs).
     favs: favourites::FavState,
+}
+
+/// Items `start` to `end` in rows of icons.
+fn push_cells(out: &mut Vec<Line>, start: usize, end: usize, cols: usize) {
+    for at in (start..end).step_by(cols.max(1)) {
+        out.push(Line::Cells {
+            start: at,
+            end: (at + cols).min(end),
+        });
+    }
 }
 
 /// What an activation token was asked for.
@@ -505,14 +542,19 @@ impl FilesApp {
             grid: remembered.grid,
             sort: remembered.sort,
             ascending: remembered.ascending,
+            groups: true,
         };
         let mut favs = favourites::FavState::default();
         let mut trash = None;
+        let mut downloads = None;
         if let Some(home) = &home {
             let text = places::user_dirs_text(home);
             let symbols = [Symbol::FileText, Symbol::Download, Symbol::Photo];
             for ((key, default), symbol) in places::FAVOURITES.iter().zip(symbols) {
                 if let Some(path) = places::user_dir(text.as_deref(), home, key, default) {
+                    if *key == places::DOWNLOADS {
+                        downloads = Some(path.clone());
+                    }
                     favs.defaults.push(path.clone());
                     favs.standard.push((path, symbol, *default));
                 }
@@ -545,6 +587,11 @@ impl FilesApp {
             forward: Vec::new(),
             all: Vec::new(),
             shown: Vec::new(),
+            groups: Vec::new(),
+            grouped_on: 0,
+            folded: HashSet::new(),
+            aim: None,
+            moves: None,
             loading: true,
             failed: false,
             gone: false,
@@ -563,6 +610,7 @@ impl FilesApp {
             state_path,
             views,
             standard_view,
+            downloads,
             search_open: false,
             search: String::new(),
             search_field: None,
@@ -603,6 +651,7 @@ impl FilesApp {
             opened: Vec::new(),
             opened_with: Vec::new(),
             created_for_tests: None,
+            time_for_tests: None,
             launch: true,
             inline: false,
             undo: Vec::new(),
@@ -806,6 +855,7 @@ impl FilesApp {
             .renaming
             .and_then(|i| self.item(i))
             .map(|it| it.path.clone());
+        let before = self.before_change();
         self.all = items;
         self.reshow();
         self.selected = self
@@ -827,16 +877,13 @@ impl FilesApp {
             self.anchor = self.cursor;
             self.reveal();
         }
+        self.after_change(before, !pending.is_empty());
         self.rebuild();
     }
 
     /// Sorts `all` into `shown` (the selection is cleared).
     fn reshow(&mut self) {
-        let (by, ascending) = (self.remembered.sort, self.remembered.ascending);
-        let all = &self.all;
-        let mut shown: Vec<usize> = (0..all.len()).collect();
-        shown.sort_by(|&a, &b| listing::compare(&all[a].entry, &all[b].entry, by, ascending));
-        self.shown = shown;
+        self.sort_and_group();
         self.selected.clear();
         self.cursor = None;
         self.anchor = None;
@@ -854,16 +901,31 @@ impl FilesApp {
         }
     }
 
+    /// How a folder nobody changed shows: Downloads as a list, the newest first (owner,
+    /// 2026-12-26).
+    fn first_view(&self) -> FolderView {
+        match (&self.place, &self.downloads) {
+            (Place::Folder(dir), Some(downloads)) if dir == downloads => FolderView {
+                grid: false,
+                sort: SortBy::Modified,
+                ascending: false,
+                groups: true,
+            },
+            _ => self.standard_view,
+        }
+    }
+
     /// The view and the sorting of the folder being entered.
     fn folder_view(&mut self) {
         let v = self
             .views
             .get(self.view_key())
-            .unwrap_or(self.standard_view);
+            .unwrap_or_else(|| self.first_view());
         let v = self.pending_view.take().unwrap_or(v);
         self.remembered.grid = v.grid;
         self.remembered.sort = v.sort;
         self.remembered.ascending = v.ascending;
+        self.remembered.groups = v.groups;
     }
 
     /// The view or the sorting was changed: this folder's from now on.
@@ -872,6 +934,7 @@ impl FilesApp {
             grid: self.remembered.grid,
             sort: self.remembered.sort,
             ascending: self.remembered.ascending,
+            groups: self.remembered.groups,
         };
         let key = self.view_key().to_path_buf();
         if let Err(err) = self.views.set(&key, view) {
@@ -998,6 +1061,10 @@ impl FilesApp {
         self.close_path_field();
         self.all.clear();
         self.shown.clear();
+        self.groups.clear();
+        self.folded.clear();
+        self.moves = None;
+        self.aim = None;
         self.selected.clear();
         self.cursor = None;
         self.anchor = None;
@@ -1119,15 +1186,32 @@ impl FilesApp {
     /// Every line of the content, in order.
     pub fn lines(&self) -> Vec<Line> {
         let n = self.shown.len();
+        let (cols, _) = self.columns();
+        if self.headed() {
+            let mut out = Vec::with_capacity(n + self.groups.len());
+            for (g, group) in self.groups.iter().enumerate() {
+                out.push(Line::Head(g));
+                if self.folded.contains(&group.key) {
+                    continue;
+                }
+                if self.grid() {
+                    push_cells(&mut out, group.start, group.end, cols);
+                } else {
+                    out.extend((group.start..group.end).map(Line::Row));
+                }
+            }
+            return out;
+        }
         if !self.grid() {
             return (0..n).map(Line::Row).collect();
         }
+        // The folders' own lines, with a gap after them, only where they come first.
+        let first = self.remembered.sort.folders_first();
         let folders = self
             .shown
             .iter()
-            .take_while(|&&a| self.all[a].entry.kind == Kind::Folder)
+            .take_while(|&&a| first && self.all[a].entry.kind == Kind::Folder)
             .count();
-        let (cols, _) = self.columns();
         let mut out = Vec::new();
         for (start, end) in [(0, folders), (folders, n)] {
             if start == end {
@@ -1136,15 +1220,7 @@ impl FilesApp {
             if !out.is_empty() {
                 out.push(Line::Gap);
             }
-            let mut at = start;
-            while at < end {
-                let stop = (at + cols).min(end);
-                out.push(Line::Cells {
-                    start: at,
-                    end: stop,
-                });
-                at = stop;
-            }
+            push_cells(&mut out, start, end, cols);
         }
         out
     }
@@ -1152,6 +1228,10 @@ impl FilesApp {
     fn line_height(&self, line: Line) -> i32 {
         match line {
             Line::Gap => GAP,
+            Line::Head(g) => {
+                let (above, below) = self.around_heading(g);
+                above + group_heading::HEIGHT + below
+            }
             Line::Cells { .. } => view::CELL.1 + view::CELL_GAP,
             Line::Row(_) => ROW,
         }
@@ -1159,7 +1239,11 @@ impl FilesApp {
 
     /// The room over the first line that scrolls away with it (the list has its header).
     fn room_above(&self) -> i32 {
-        if self.grid() { view::GRID_TOP } else { 0 }
+        match (self.grid(), self.headed()) {
+            (false, _) => 0,
+            (true, false) => view::GRID_TOP - view::EDGE,
+            (true, true) => view::GROUPS_TOP - view::EDGE,
+        }
     }
 
     /// Line `i`'s height, the first one's with the room above it.
@@ -1170,7 +1254,7 @@ impl FilesApp {
     /// The height the lines are drawn in, and how much of it is clear of the pill.
     fn drawn_height(&self) -> i32 {
         let top = if self.grid() {
-            0
+            view::EDGE
         } else {
             view::LIST_TOP + view::LIST_HEADER
         };
@@ -1194,8 +1278,9 @@ impl FilesApp {
             used += h;
             n += 1;
         }
-        // The gap alone shows nothing: the line after it comes too (cut if need be).
-        let gap_first = matches!(lines.get(top), Some(Line::Gap));
+        // The gap or a heading alone shows nothing: the line after it comes too (cut if
+        // need be).
+        let gap_first = matches!(lines.get(top), Some(Line::Gap | Line::Head(_)));
         let least = if gap_first { 2 } else { 1 };
         n.max(least).min(lines.len().saturating_sub(top).max(1))
     }
@@ -1204,7 +1289,7 @@ impl FilesApp {
         lines.iter().position(|l| match *l {
             Line::Cells { start, end } => (start..end).contains(&index),
             Line::Row(i) => i == index,
-            Line::Gap => false,
+            Line::Gap | Line::Head(_) => false,
         })
     }
 
@@ -1233,10 +1318,15 @@ impl FilesApp {
         let Some(cursor) = self.cursor else {
             return;
         };
+        self.unfold_for(cursor);
         let lines = self.lines();
         let Some(line) = self.line_of(&lines, cursor) else {
             return;
         };
+        if self.headed() {
+            self.aim = Some(self.reveal_under_heading(&lines, line));
+            return;
+        }
         if line < self.top {
             self.top = line;
         }
@@ -1289,7 +1379,8 @@ impl FilesApp {
             if !self.modifiers.ctrl {
                 self.selected.clear();
             }
-            self.selected.extend(a..=b);
+            let range = self.unfolded(a, b);
+            self.selected.extend(range);
             self.anchor = Some(anchor);
         } else if self.modifiers.ctrl {
             if !self.selected.remove(&index) {
@@ -1318,7 +1409,10 @@ impl FilesApp {
         self.told();
         if self.modifiers.shift {
             let anchor = self.anchor.or(self.cursor).unwrap_or(to);
-            self.selected = (anchor.min(to)..=anchor.max(to)).collect();
+            self.selected = self
+                .unfolded(anchor.min(to), anchor.max(to))
+                .into_iter()
+                .collect();
             self.anchor = Some(anchor);
         } else if !self.modifiers.ctrl {
             self.selected = BTreeSet::from([to]);
@@ -1338,7 +1432,7 @@ impl FilesApp {
             return None;
         }
         let Some(at) = self.cursor else {
-            return Some(0);
+            return self.beside(None, true);
         };
         let lines = self.lines();
         let page = |forward: bool| -> usize {
@@ -1352,12 +1446,12 @@ impl FilesApp {
             self.same_column(&lines, at, target, forward)
         };
         Some(match key {
-            Key::Home => 0,
-            Key::End => n - 1,
+            Key::Home => self.beside(None, true)?,
+            Key::End => self.beside(None, false)?,
             Key::PageDown => page(true),
             Key::PageUp => page(false),
-            Key::Left if self.grid() => at.saturating_sub(1),
-            Key::Right if self.grid() => (at + 1).min(n - 1),
+            Key::Left if self.grid() => self.beside(Some(at), false).unwrap_or(at),
+            Key::Right if self.grid() => self.beside(Some(at), true).unwrap_or(at),
             Key::Up | Key::Down => {
                 let line = self.line_of(&lines, at)?;
                 let forward = key == Key::Down;
@@ -1374,7 +1468,7 @@ impl FilesApp {
                         }
                         next - 1
                     };
-                    if lines[next] != Line::Gap {
+                    if lines[next].has_items() {
                         break;
                     }
                 }
@@ -1395,7 +1489,7 @@ impl FilesApp {
             match lines.get(t) {
                 Some(Line::Cells { start, end }) => return (start + column).min(end - 1),
                 Some(Line::Row(i)) => return *i,
-                Some(Line::Gap) => {
+                Some(Line::Gap | Line::Head(_)) => {
                     if forward {
                         t += 1;
                     } else if t == 0 {
@@ -1761,11 +1855,13 @@ impl FilesApp {
 
     /// The whole window from the state; the keyboard stays on the same control.
     pub fn rebuild(&mut self) {
+        self.keep_to_the_day();
         // One layout for the whole page (sash-ui's batch), not one per widget.
         self.ui.begin_batch();
         self.rebuild_now();
         self.ui.end_batch();
         self.slide_row();
+        self.slide_moved();
         // What lies over the page takes the whole row: a press there closes it.
         let covered = self.sidebar.mode() == SidebarMode::Over;
         if let Some(built) = self.built_bar.take() {
@@ -1987,14 +2083,18 @@ impl FilesApp {
                     self.open_menu(ctl);
                 }
             }
+            Target::Head(key) => self.fold(key),
+            Target::SelectGroup(key) => self.select_group(key),
             Target::Sort(by) => {
-                if self.remembered.sort == by {
-                    self.remembered.ascending = !self.remembered.ascending;
-                } else {
-                    self.remembered.sort = by;
-                    self.remembered.ascending = true;
-                }
-                self.save_folder_view();
+                let turned = self.remembered.sort == by;
+                self.sort_by(
+                    by,
+                    if turned {
+                        !self.remembered.ascending
+                    } else {
+                        by.starts_ascending()
+                    },
+                );
                 self.focus_after = Some(Target::Sort(by));
                 self.resort();
             }
@@ -2059,7 +2159,7 @@ impl FilesApp {
             if cursor.is_some() {
                 self.cursor = cursor;
             }
-            if self.top != before {
+            if self.top != before || self.has_aim() {
                 self.go = Go::Glide;
                 self.focus_after = Some(Target::Item(i));
                 self.rebuild();
@@ -2088,6 +2188,9 @@ impl FilesApp {
         let in_path = focused.is_some() && focused == self.path_field;
         let in_search = focused.is_some() && focused == self.search_field;
         self.now = now;
+        if self.keep_to_the_day() {
+            self.rebuild();
+        }
         match input {
             Input::Pointer(
                 Pointer::Motion { x, y } | Pointer::Press { x, y } | Pointer::Release { x, y },
@@ -2372,9 +2475,12 @@ impl FilesApp {
                 false
             }
             Input::Key(Key::Down) if in_search || in_rename => {
-                self.move_cursor(self.cursor.unwrap_or(0));
+                if let Some(to) = self.cursor.or_else(|| self.beside(None, true)) {
+                    self.move_cursor(to);
+                }
                 false
             }
+            Input::Key(key) if self.heading_key(*key) => false,
             Input::Key(key) => {
                 let in_content = self.focused_item().is_some() || self.ui.focused().is_none();
                 if !in_content {
@@ -2500,6 +2606,8 @@ impl FilesApp {
         let item = match at {
             Some((x, y)) => match self.target_at(x, y) {
                 Some(Target::Item(i)) => Some(i),
+                // The folder's own menu, as beside them.
+                Some(Target::Head(_) | Target::SelectGroup(_)) => None,
                 Some(target) => {
                     if let Some(kind) = self.menu_of(&target) {
                         let at = Rect::new(x as i32, y as i32, 1, 1);
@@ -2674,7 +2782,7 @@ impl FilesApp {
             .find_map(|l| match *l {
                 Line::Cells { start, .. } => Some(start),
                 Line::Row(i) => Some(i),
-                Line::Gap => None,
+                Line::Gap | Line::Head(_) => None,
             })
             .unwrap_or(0)
     }
@@ -2876,6 +2984,7 @@ impl App for FilesApp {
                 self.flush(ctl);
             }
             Event::Woken { .. } => {
+                self.now = self.now.max(ctl.now());
                 self.drain_io();
                 self.drain_drives();
                 self.drain_favourites();
@@ -2915,6 +3024,7 @@ impl App for FilesApp {
     }
 
     fn frame(&mut self, surface: SurfaceId, now: Duration, ctl: &mut Ctl) {
+        self.now = self.now.max(now);
         for rect in View::frame(self.ui_of(surface), now).rects() {
             ctl.damage(surface, *rect);
         }

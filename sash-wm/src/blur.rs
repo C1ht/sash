@@ -40,7 +40,10 @@ use smithay::{
                 GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
                 UniformName, UniformType,
             },
-            utils::{CommitCounter, DamageSet, OpaqueRegions, draw_render_elements},
+            utils::{
+                CommitCounter, DamageSet, OpaqueRegions, draw_render_elements,
+                with_renderer_surface_state,
+            },
         },
     },
     reexports::wayland_server::{
@@ -193,15 +196,20 @@ pub struct Slot {
     at: Rectangle<i32, Physical>,
 }
 
+/// Whether `surface` has a picture: glass is only ever drawn under one.
+fn has_picture(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false)
+}
+
 /// The shape of `surface`'s region in output pixels, drawn with its buffer at `origin`
-/// (global logical) at `scale`; None if it set none or glass is off.
+/// (global logical) at `scale`; None if it set none, has no picture or glass is off.
 pub fn shape_of(
     state: &Sash,
     surface: &WlSurface,
     origin: Point<f64, Logical>,
     scale: Scale<f64>,
 ) -> Option<Shape> {
-    let region = region_of(surface).filter(|_| state.glass_enabled())?;
+    let region = region_of(surface).filter(|_| state.glass_enabled() && has_picture(surface))?;
     let radii = [region.radius * scale.x as f32; 4];
     Some(if origin.x.fract() == 0.0 && origin.y.fract() == 0.0 {
         // At rest: the edges go through the output's pinned map, like the
@@ -250,7 +258,7 @@ impl Slot {
     /// decorated window: the window's whole shape, its bar included).
     pub fn with_shape(state: &Sash, surface: &WlSurface, shape: Shape, alpha: f32) -> Option<Self> {
         region_of(surface)?;
-        if !state.glass_enabled() || shape.w < 1.0 || shape.h < 1.0 {
+        if !state.glass_enabled() || !has_picture(surface) || shape.w < 1.0 || shape.h < 1.0 {
             return None;
         }
         Some(Self {

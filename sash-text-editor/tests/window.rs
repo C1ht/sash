@@ -204,6 +204,12 @@ fn toml_with_find_and_unsaved_goldens() {
         let (w, h, px) = app.render_for_tests(1);
         golden(&format!("editor-toml-find-dark-{tag}"), &px, w, h);
     }
+    // The smallest window: every button of the find bar in view.
+    let mut app = window(&scratch, "dock.toml", TOML, 1.0, false);
+    app.resize_for_tests(1, (MIN_WINDOW.0 as i32, MIN_WINDOW.1 as i32));
+    app.find_for_tests(1, "o", Some("panel"));
+    let (w, h, px) = app.render_for_tests(1);
+    golden("editor-find-420x300-dark-x1", &px, w, h);
 }
 
 #[test]

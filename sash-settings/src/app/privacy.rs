@@ -28,6 +28,7 @@ use super::system::*;
 use super::*;
 #[allow(unused_imports)]
 use sash_shell::emoji::store::{Cleared, Store};
+use sash_ui::controls::{self, Push, Tone};
 
 use super::jobs::Ask;
 use crate::probe::{Encryption, Firewall, Grant, Resource};
@@ -248,9 +249,10 @@ impl SettingsApp {
                 "Recent files",
                 Some("Cleared. Undo brings the list back while this page is open."),
             );
-            let undo = self.ui.add(
+            let undo = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Undo").named("Undo clearing recent files"),
+                Push::new("Undo", Tone::Plain).named("Undo clearing recent files"),
             );
             let target = if self.own.privacy.turned_off {
                 Target::Act(PageAction::Privacy(Action::Undo))
@@ -264,9 +266,10 @@ impl SettingsApp {
                 "Recent files",
                 Some("The list apps keep of the files you opened"),
             );
-            let clear = self.ui.add(
+            let clear = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Clear")
+                Push::new("Clear", Tone::Plain)
                     .disabled(self.recent_list.is_none())
                     .named("Clear recent files"),
             );
@@ -319,8 +322,8 @@ impl SettingsApp {
                 .emoji_list
                 .as_ref()
                 .is_some_and(|p| Store::load(p).has_picks());
-        let button = Node::button(button).disabled(!any).named(name);
-        let button = self.ui.add(row, button);
+        let button = Push::new(button, Tone::Plain).disabled(!any).named(name);
+        let button = controls::add_push(&mut self.ui, row, button);
         self.targets
             .push((button, Target::Act(PageAction::Privacy(action))));
     }
@@ -394,7 +397,13 @@ impl SettingsApp {
                             .into(),
                         ),
                     );
-                    let open = self.ui.add(row, Node::button("Open in Software"));
+                    let open = controls::add_button(
+                        &mut self.ui,
+                        row,
+                        "Open in Software",
+                        Tone::Plain,
+                        None,
+                    );
                     self.targets
                         .push((open, Target::Act(PageAction::Privacy(Action::OpenApp(i)))));
                     self.own.privacy.listed.push(grant.app.clone());

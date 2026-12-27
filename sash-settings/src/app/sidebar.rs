@@ -101,9 +101,7 @@ impl Places {
     }
 }
 
-/// The toggle (34 x 34, the System monitor's details-pane button): the sidebar glyph,
-/// the 12% overlay while the sidebar shows, else 8%; named for what it does, pressed
-/// while shown.
+/// The toggle, a shared icon button: chosen while the sidebar shows; named for what it does.
 fn add_toggle(
     ui: &mut Ui,
     parent: NodeId,
@@ -111,29 +109,12 @@ fn add_toggle(
     name: &'static str,
     shown: bool,
 ) -> NodeId {
-    let toggle = ui.add(
-        parent,
-        Node::stack()
-            .at(TOGGLE_AT.0, TOGGLE_AT.1)
-            .width(Size::Fixed(ROW))
-            .height(Size::Fixed(ROW))
-            .align(Align::Center)
-            .radius(ROW_RADIUS)
-            .fill(Paint::Overlay(if shown {
-                Overlay::Strong
-            } else {
-                Overlay::Pressed
-            }))
-            .pressable(name)
-            .checked(shown),
-    );
     ui.add(
-        toggle,
-        Node::icon(SymbolIcon::new(loader.clone(), Symbol::Sidebar))
-            .icon_size(GLYPH)
-            .level(TextLevel::Primary),
-    );
-    toggle
+        parent,
+        Node::icon_button(SymbolIcon::new(loader.clone(), Symbol::Sidebar), name)
+            .at(TOGGLE_AT.0, TOGGLE_AT.1)
+            .checked(shown),
+    )
 }
 
 /// Where the toggle sits: 13 from the corner under the window's bar, as the sidebar's

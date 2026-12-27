@@ -1243,7 +1243,9 @@ mod tests {
         let on = |menu: &Menu, name| menu.ui.is_on(find(menu, name).unwrap());
         assert_eq!(on(&menu, "Hide by itself"), Some(true));
         assert_eq!(on(&menu, "Show workspaces"), Some(false));
+        crate::sliding::frame(&mut menu.ui, 1000);
         menu.follow_settings(false, true);
+        assert!(crate::sliding::slides(&mut menu.ui, "Hide by itself", 9000));
         assert_eq!(on(&menu, "Hide by itself"), Some(false));
         assert_eq!(on(&menu, "Show workspaces"), Some(true));
         assert_eq!(

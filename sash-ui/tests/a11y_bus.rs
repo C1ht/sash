@@ -20,6 +20,7 @@ use atspi_common::{Role, State};
 use sash_ui::{
     AccessRole, Key, Node, NodeId, Surface, Theme, Ui, UiEvent,
     a11y::{self, Bridge, Message, Part},
+    controls::{self, Tone},
 };
 
 const SECRET: &str = "hunter2";
@@ -76,7 +77,7 @@ impl Page {
             .ui
             .add(root, Node::text_field("Wi-Fi password", None).masked());
         self.ui.set_field_text(field, SECRET);
-        self.ui.add(root, Node::button("Connect"));
+        controls::add_button(&mut self.ui, root, "Connect", Tone::Plain, None);
         self.ui.end_batch();
         self.ui.resize(400, 400);
     }

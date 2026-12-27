@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use sash_text::ClientText;
 use sash_ui::{
-    Symbol, Text, rows,
+    Symbol, Text,
+    controls::{self, Push, Tone},
+    rows,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
 };
@@ -983,8 +985,8 @@ impl MonitorApp {
         let row = self.ui.add(page, row);
         self.ui.add(row, Node::label(text));
         if undo {
-            let button = Node::button("Undo").named("Undo adding the app");
-            let button = self.ui.add(row, button);
+            let button = Push::new("Undo", Tone::Plain).named("Undo adding the app");
+            let button = controls::add_push(&mut self.ui, row, button);
             self.targets.push((button, Control::UndoAdd));
         }
         self.ui.add(page, space(13));

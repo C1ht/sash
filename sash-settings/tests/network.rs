@@ -722,6 +722,9 @@ fn the_hotspot() {
         &app,
         &ClientText::from("Join Sash hotspot with the password made-up-pass")
     ));
+    // The switch has come to rest.
+    sliding::frame(&mut app.ui, 1000);
+    sliding::frame(&mut app.ui, 2000);
     goldens(&mut app, "settings-network-hotspot");
     assert_eq!(
         press_named(&mut app, "Hotspot").audio,
@@ -1077,4 +1080,27 @@ fn a_page_asked_for_keeps_the_password_being_typed_on_it() {
     let _ = draw(&mut app);
     assert_eq!(app.page, Page::Bluetooth);
     assert_eq!(named(&app, "Password"), None);
+}
+
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
+/// The VPN's and the hotspot's switches turn when NetworkManager has done it, however long
+/// that takes, and slide then (docs/design.md, "SWITCH").
+#[test]
+fn the_vpn_and_the_hotspot_slide_when_they_answer() {
+    let mut app = network_app();
+    sliding::frame(&mut app.ui, 1000);
+    for (name, t) in [("Work Tunnel", 10_000), ("Hotspot", 20_000)] {
+        let _ = press_named(&mut app, name);
+        sliding::frame(&mut app.ui, t);
+        let mut state = app.wifi.clone().flatten().expect("the state");
+        match name {
+            "Hotspot" => state.hotspot.link = Link::Connected,
+            _ => state.vpns[0].link = Link::Disconnected,
+        }
+        app.set_wifi(Some(state));
+        let name = Text::Client(ClientText::from(name));
+        assert!(sliding::slides(&mut app.ui, name, t + 3000), "{t}");
+    }
 }

@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, mpsc::Receiver};
 
-use sash_ui::controls::{self, MenuItem};
+use sash_ui::controls::{self, MenuItem, Push, Tone};
 
 use crate::pick::{MAX_PICKS, Picked, Picks, Unavailable};
 
@@ -214,9 +214,11 @@ impl SettingsApp {
             let group = rows::add_rows(&mut self.ui, column);
             let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Picture removed from the row", None);
-            let undo = self
-                .ui
-                .add(row, Node::button("Undo").named("Undo removing the picture"));
+            let undo = controls::add_push(
+                &mut self.ui,
+                row,
+                Push::new("Undo", Tone::Plain).named("Undo removing the picture"),
+            );
             self.targets
                 .push((undo, Target::Act(PageAction::Appearance(Action::Undo))));
             self.ui.add(column, space(13));
@@ -415,14 +417,18 @@ impl SettingsApp {
                     .align(Align::Center)
                     .width(Size::Flex(1)),
             );
-            let previous = self
-                .ui
-                .add(nav, Node::button("Previous").disabled(page == 0));
+            let previous = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Previous", Tone::Plain).disabled(page == 0),
+            );
             self.targets
                 .push((previous, page_target(Some(page.saturating_sub(1)))));
-            let next = self
-                .ui
-                .add(nav, Node::button("Next").disabled(page + 1 == pages));
+            let next = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Next", Tone::Plain).disabled(page + 1 == pages),
+            );
             self.gallery_nav = Some((previous, next));
             self.targets
                 .push((next, page_target(Some((page + 1).min(pages - 1)))));

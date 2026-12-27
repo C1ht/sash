@@ -11,7 +11,7 @@ use sash_ui::{
 };
 
 use super::{
-    LIST, Menu, Page, SoftwareApp, Status, Target, insets,
+    LIST, Page, SoftwareApp, Status, Target, insets,
     parts::{self, Pill, SMALL, TILE, day_group, space},
 };
 use crate::catalog::{CHAT, Category, Listing};
@@ -380,8 +380,7 @@ impl SoftwareApp {
                 .access_role(AccessRole::Heading(1)),
         );
         let sort = SEARCH_SORTS.get(self.seen.sort).copied().unwrap_or("");
-        let menu = Target::Menu(Menu::Sort);
-        self.button(head, sort, Some(Symbol::ChevronDown), menu);
+        self.sort_button(head, sort);
         // The first one large, when it is the best match and has its own colour.
         if self.seen.sort == 0
             && let Some(first) = ids.first().cloned()

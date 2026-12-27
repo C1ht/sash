@@ -877,7 +877,7 @@ fn every_tabler_glyph_renders_on_its_grid() {
             svg.contains(r#"viewBox="0 0 24 24""#),
             "{symbol:?}: the 24 px grid"
         );
-        // The outline set has the 2 px stroke; the media controls are Tabler's filled
+        // The outline set has a line of 2 (drawn as 1.7, `every_glyph_has_the_lighter_line`); the media controls are Tabler's filled
         // variant (the mockup 18 draws them filled), filled with the tint.
         if symbol.file().ends_with("-filled") {
             assert!(svg.contains(r#"fill="currentColor""#), "{symbol:?}: filled");
@@ -892,7 +892,7 @@ fn every_tabler_glyph_renders_on_its_grid() {
             let IconRaster::Mask(alpha) = &*raster else {
                 panic!("{symbol:?} is not a mask")
             };
-            assert!(alpha.iter().any(|&a| a > 200), "{symbol:?} at {px}");
+            assert!(alpha.iter().any(|&a| a > 150), "{symbol:?} at {px}");
         }
     }
     assert_eq!(l.stats().failed, 0);

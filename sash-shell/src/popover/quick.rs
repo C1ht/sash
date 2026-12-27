@@ -9,6 +9,7 @@ use std::{cell::RefCell, rc::Rc};
 use sash_text::ClientText;
 use sash_ui::{
     Align, IconSource, Insets, Node, NodeId, Paint, Size, Text, TextStyle,
+    controls::{self, Push, Tone},
     icon::Symbol,
     theme::{Overlay, TextLevel},
     tree::LineLook,
@@ -434,26 +435,11 @@ impl Popover {
 
     /// The arrow at a slider row's end: down over 12% while what it opens shows.
     fn opener(&mut self, row: NodeId, name: &'static str, open: bool, target: Target) {
-        let mut node = Node::stack()
-            .width(Size::Fixed(SMALL_BUTTON))
-            .height(Size::Fixed(SMALL_BUTTON))
-            .align(Align::Center)
-            .radius(SMALL_RADIUS)
-            .pressable(name)
-            .checked(open);
-        if open {
-            node = node.fill(Paint::Overlay(Overlay::Strong));
-        }
-        let button = self.ui.add(row, node);
         let glyph = self.glyph(if open { Shape::Down } else { Shape::Right }, 2.0);
-        self.ui.add(
-            button,
-            Node::icon(glyph).icon_size(CHEVRON).level(if open {
-                TextLevel::Primary
-            } else {
-                TextLevel::Tertiary
-            }),
-        );
+        let button = Node::icon_button(glyph, name)
+            .icon_size(CHEVRON)
+            .checked(open);
+        let button = self.ui.add(row, button);
         self.targets.push((button, target));
     }
 
@@ -937,31 +923,10 @@ impl Popover {
         label: &'static str,
         target: Option<Target>,
     ) {
-        let node = Node::row()
-            .height(Size::Fixed(SMALL_BUTTON))
-            .padding(Insets {
-                top: 0,
-                right: 13,
-                bottom: 0,
-                left: 10,
-            })
-            .spacing(8)
-            .align(Align::Center)
-            .radius(SMALL_RADIUS);
-        let node = match target {
-            Some(_) => node.pressable(label),
-            None => node.disabled(true).named(label),
-        };
-        let button = self.ui.add(row, node);
-        let glyph = self.glyph(shape, 1.8);
-        self.ui.add(
-            button,
-            Node::icon(glyph)
-                .icon_size(FOOTER_GLYPH)
-                .level(TextLevel::Secondary),
-        );
-        self.ui
-            .add(button, Node::label(label).text_style(TextStyle::LABEL));
+        let push = Push::new(label, Tone::Bare)
+            .glyph(self.glyph(shape, 1.8))
+            .disabled(target.is_none());
+        let button = controls::add_push(&mut self.ui, row, push);
         if let Some(t) = target {
             self.targets.push((button, t));
         }

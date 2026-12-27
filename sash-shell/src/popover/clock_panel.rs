@@ -17,6 +17,7 @@ use sash_calendar::date::Date;
 use sash_text::ClientText;
 use sash_ui::{
     Align, IconSource, Input, Insets, Key, Node, NodeId, Paint, Pointer, Size, Text, TextStyle,
+    controls::{self, Tone},
     icon::Symbol,
     theme::{Overlay, TextLevel},
 };
@@ -25,7 +26,7 @@ use super::{
     ListItem, PADDING, Popover, Request, SMALL_BUTTON, SMALL_RADIUS, TILE_RADIUS, Target, WIDTH,
     glyphs::Shape,
     quick::{CIRCLE_GAP, FOOTER_GLYPH, HEADING, SMALL},
-    space, symmetric,
+    space,
 };
 use crate::notifications::banner::{note_icon, notice_glyph};
 
@@ -327,7 +328,7 @@ impl Popover {
         );
         self.targets.push((button, Target::DoNotDisturb));
         if !none {
-            self.quiet_button(head, "Clear", SMALL_BUTTON, SMALL_RADIUS, Target::ClearAll);
+            self.quiet_button(head, "Clear", SMALL_BUTTON, Target::ClearAll);
         }
     }
 
@@ -337,24 +338,10 @@ impl Popover {
         parent: NodeId,
         label: &'static str,
         height: i32,
-        radius: f32,
         target: Target,
     ) -> NodeId {
-        let button = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(height))
-                .padding(symmetric(0, NOTE_RIGHT))
-                .align(Align::Center)
-                .radius(radius)
-                .pressable(label),
-        );
-        self.ui.add(
-            button,
-            Node::label(label)
-                .text_style(TextStyle::LABEL)
-                .level(TextLevel::Secondary),
-        );
+        let button = controls::add_button(&mut self.ui, parent, label, Tone::Bare, None);
+        self.ui.set_height(button, Size::Fixed(height));
         self.targets.push((button, target));
         button
     }
@@ -429,7 +416,7 @@ impl Popover {
                 .text_style(TextStyle::HEADER)
                 .width(Size::Flex(1)),
         );
-        self.quiet_button(line, "Show less", SMALL, SMALL_RADIUS, Target::ShutGroup);
+        self.quiet_button(line, "Show less", SMALL, Target::ShutGroup);
     }
 
     fn icon_of(&self, note: &ListItem) -> Option<Rc<dyn IconSource>> {

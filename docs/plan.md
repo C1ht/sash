@@ -8565,3 +8565,104 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   boards' measures; one keyboard stop a row; Settings at 480 x 334 and at 5120 x 1440 (at most 620
   wide, Tab from the top down, nothing drawn at rest); the parts window as a real process, sealed,
   drawing nothing at rest.
+
+## Shared components, step 2: buttons and choices in every state (owner, 2026-12-27), as built
+
+- The values are in docs/design.md ("BUTTONS AND CHOICES"); the boards decided every clash (the
+  answers in docs/components-investigation.md, section 3).
+- sash-ui `controls`: `Push` with a `Tone` (plain, accent, danger, bare) for every button, with a
+  glyph, a menu, chosen, working or disabled; `add_split_button`, `add_checkbox` and
+  `add_tick_box` with `Tick::Some`, `add_coloured_dropdown`; in the tree `Node::icon_button`,
+  `Node::when_off`, `Reacts` (what pointing at a thing does to it) and a slider with a middle, a
+  video's seek bar and level bars. `Node::button` and the apps' own versions are gone.
+- Movement is sash-ui's: hover, press and the switch's knob take 144 ms and follow
+  effects.animations. The knob starts from where it is drawn; a page built again in the middle goes
+  on with it. The shell's prompts now ask for frames until theirs has come to rest.
+- Every switch slides (owner, 2026-12-27: the glass effect's jumped, Wi-Fi's slid). A setting's
+  page is built again twice before it is drawn, for the press and for sash-wm's answer, and the
+  second build lost the knob; Wi-Fi's is built once. Now a switch built again counts as seen when
+  the one it replaces was. A knob sets out with the first frame that shows it: the clock in sash-ui
+  stands still at rest, so a change from elsewhere, or an answer that took longer than 144 ms, was
+  over before it was seen. A page built in a new `Ui` (Files' Properties) goes on with
+  `Ui::go_on_from`. The Animations switch itself jumps, by its own rule. Tests:
+  sash-ui/tests/support/sliding.rs, used in choices.rs and in the tests of Settings (every switch
+  of every page), Files, Software, System monitor and the shell.
+- Nothing shrinks while pressed. The glyphs' line is 1.7 (drawn so; the files are unchanged); the
+  window's three buttons, the lock and the login screen keep 2.
+- Where a shared part did not fit: Settings' city chooser has three regions and two cities a line
+  under 560 (PROPOSAL); the Text Editor's find bar needs 331 beside its field (300 before);
+  Gallery's five crop ratios are a dropdown, "Crop to".
+- Kept by their own look, with the reasons: docs/design.md, at the end of the section.
+- For a screen reader: a checkbox can be mixed, a button says that it opens a menu, that it is
+  chosen, or that it is busy.
+- The lock and the login screen look as before at rest. Their words' buttons no longer shrink when
+  pressed.
+- Tests: sash-ui/tests/choices.rs (the knob slides, turns back, draws only its switch again and
+  rests at 0 frames; Animations off; a working button; a split button's halves), contrast of every
+  pair, the parts window's picture at 1, 1.5 and 2, a small-size picture of the find bar,
+  Calendar's repeat card and the city chooser.
+- Contrast under 4.5 while pointed at or pressed (at rest everything passes; no token changed): the
+  danger button's words 4.33 and 3.96 on the dark page, 4.02 and 3.68 on the dark raised surface,
+  4.50 and 4.27 on the light page, 4.14 and 3.93 on the light raised one; a segment that is not
+  chosen on the light raised surface 4.37 and 4.16.
+- Measured (release, this computer; step 2 against 9a142e6, three runs of each in turn, medians),
+  scrolling as in "Smooth scrolling". Files is the same: the window's work for a picture p50/p95 in
+  ms at 5120x1440, the grid 3.27/4.22 (3.11/4.12 before), the list 2.11/3.24 (2.17/3.14 before).
+  Settings takes 0.1 to 0.2 ms longer, on pages with many controls: 1100x700 Keyboard 0.96/1.08
+  (0.87/0.95), Appearance 1.38/1.52 (1.36/1.51), Desktop 1.11/1.50 (0.90/1.31); through sash-wm at
+  900x600 a roll 1.06/1.23 (0.92/1.08), at 1400x900 1.36/1.48 (1.19/1.39). At 2560x1440 and above
+  nothing in Settings scrolls. This compares with step 1 as built; step 1 itself was not measured
+  against what was before it.
+
+## Files: groups that follow the sorting (owner, 2026-12-27), as built
+
+- The board is docs/components/94-files-groups.html (88 beside it has the menu); the values are in
+  docs/design.md ("GROUP HEADING", and "Groups" under "FILES").
+- sash-ui `group_heading::GroupHeading` is the shared part, in the parts window with every state. It
+  rests on a new kind of placed child, `Node::sticks(y, until)`: at its place in a scroll container,
+  held at the top while its part is scrolled past, pushed out by the part's end. The tree is not
+  built or laid out again for it; the drawing follows `sash_ui::scroll`'s glide by whole physical
+  pixels, and a press meets what is seen. `Node::on_point` and `Node::points` show a thing while
+  something around it is pointed at or has the keyboard, by drawing only.
+- sash-files `groups.rs` works out the order and the groups from the sorted items alone (no names,
+  no window); `app/grouping.rs` has folding, "Select all", the keyboard and what stays in place.
+- `files-views` lines have an optional fourth field, `flat`, for a folder with groups turned off,
+  and `kind` as a sorting. Lines written before mean groups on. A line that cannot be read is
+  skipped alone. A folder is in that file only if its view or sorting was changed in it, so that is
+  what "already set" means; nothing in it is rewritten by itself.
+- In the Trash the date is the one in the .trashinfo; an item with none uses its own.
+- Known limits: a build from before this that meets `kind` in `files-views` starts that file
+  afresh; folding is not animated; only a new file slides, not one that goes away.
+- The list's columns are the board's (144 and 72). The date goes under a name of 199 now (PROPOSAL):
+  the 144 from before would have kept it in the smallest window, where the board leaves it out.
+- The icons begin 1 px under the page's upper line, so a heading that stays never covers it.
+- Tests: sash-ui/tests/group_heading.rs (held, pushed, in a glide at 1, 1.5 and 2, what it covers, 0
+  frames at rest, Tab, the screen reader), sash-files/tests/groups.rs (each sorting, off, one group,
+  folding, "Select all", the keyboard, search, Trash, midnight, a new file, nothing built again on
+  scrolling), the parts window at three scales. `SASH_GROUPS_PICTURES=<folder> cargo test -p
+  sash-files --test groups -- --ignored pictures` draws every state with made-up files.
+- Measured (release, this computer, 10,000 files; before the groups, then with them; p50/p95 in ms):
+  opening newest first 0.87/0.98, 1.52/1.69; sorting by name 3.25/3.52, 3.35/3.57, by date 0.54/0.74,
+  1.06/1.21, by size 0.64/0.65, 0.74/0.75; the folder in memory 7.7 and 8.5 MiB. The work for a
+  picture while it glides: the list at 1100x700 0.48/0.65, 0.50/0.67, at 2560x1440 1.25/1.62,
+  1.29/1.70, at 5120x1440 3.18/4.31, 3.45/4.98; the icons 0.37/0.42, 0.38/0.44, then 1.27/1.41,
+  1.33/1.79, then 4.27/5.16, 4.24/5.17. One run of each.
+
+## Two docks after another side was chosen (owner, 2026-12-27), fixed
+
+- Seen: beside the dock, now at the bottom, a second one stood at the right, only glass and an
+  outline. sash-wm's settings reach the shell before `Shell::start`. With a saved side other than
+  the bottom, `sync_dock_sides` made the dock's surface there and `start` made another over it: the
+  first was forgotten, so never drawn, never destroyed, and it reserved its own 94 px beside the
+  real one's from the login on. Moving the dock took only the real one away. It had been so since
+  the dock could be at a side.
+- Now the docks' surfaces are made by `start` and after it only, and `make_dock_surface` lets go of
+  a surface the dock still had. The shell's other panels are made after the start and close the one
+  they replace first.
+- sash-wm drew the forgotten surface rightly: it had a (clear) picture. But a popup that has none
+  yet could get its glass a frame early: glass and its edge are now drawn under a picture only
+  (blur.rs, `has_picture`).
+- Tests: sash-wm/src/tests/dock_moves.rs (each saved side, with one and two monitors, auto-hide on
+  and off; every side to every other from the dock's menu and from Settings, with the menu, the
+  launcher or the clock panel open; with a GPU, frames drawn as a display draws them, only what
+  changed over older buffers, against the whole picture).

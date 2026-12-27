@@ -24,7 +24,7 @@ use sash_shell::system::{
 use sash_text::ClientText;
 use sash_ui::{
     Node, NodeId, Size, Text, TextLevel,
-    controls::{self, MenuItem, Tone},
+    controls::{self, MenuItem, Push, Tone},
     icon::Symbol,
 };
 
@@ -210,9 +210,7 @@ impl SettingsApp {
     ) {
         let button = self.ui.add(
             row,
-            Node::icon_button(self.symbol(Symbol::More), name.clone())
-                .icon_size(GLYPH)
-                .checked(open.is_some()),
+            Node::icon_button(self.symbol(Symbol::More), name.clone()).checked(open.is_some()),
         );
         self.targets.push((button, opens));
         if let Some((key, items)) = open {
@@ -790,9 +788,10 @@ impl SettingsApp {
         self.pair(row, "Hotspot", Some(detail));
         if running && spot.password.is_some() {
             let shown = self.own.network.show_hotspot_password;
-            let reveal = self.ui.add(
+            let reveal = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button(if shown { "Hide" } else { "Show" }).named(if shown {
+                Push::new(if shown { "Hide" } else { "Show" }, Tone::Plain).named(if shown {
                     "Hide the hotspot password"
                 } else {
                     "Show the hotspot password"

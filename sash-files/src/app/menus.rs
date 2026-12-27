@@ -73,6 +73,7 @@ pub(super) enum MenuAction {
     Bar(Target),
     Sort(SortBy),
     Reverse,
+    Groups,
     Hidden,
     Places,
     Terminal,
@@ -671,6 +672,13 @@ impl FilesApp {
         let sort = |name: &'static str, by: SortBy| {
             Piece::Row(Row::new(name, A::Sort(by)).checked(r.sort == by))
         };
+        // Turned round from how a sorting starts; by date it says which end is first.
+        let turned = r.ascending != r.sort.starts_ascending();
+        let (order, on) = if r.sort == SortBy::Modified {
+            ("Newest first", !turned)
+        } else {
+            ("Reverse order", turned)
+        };
         let hidden = Row::new("Show hidden files", A::Hidden).keys("Ctrl+H");
         out.extend([
             Piece::Line,
@@ -678,8 +686,10 @@ impl FilesApp {
             sort("Name", SortBy::Name),
             sort("Date", SortBy::Modified),
             sort("Size", SortBy::Size),
-            Piece::Row(Row::new("Reverse order", A::Reverse).checked(!r.ascending)),
+            sort("Kind", SortBy::Kind),
             Piece::Line,
+            Piece::Row(Row::new(order, A::Reverse).checked(on)),
+            Piece::Row(Row::new("Show in groups", A::Groups).checked(r.groups)),
             Piece::Row(hidden.checked(r.hidden)),
         ]);
         let places = if self.sidebar.shown() {
@@ -976,12 +986,18 @@ impl FilesApp {
         match action {
             A::Bar(target) => self.act(target, ctl),
             A::Sort(by) => {
-                self.remembered.sort = by;
-                self.save_folder_view();
+                if by != self.remembered.sort {
+                    self.sort_by(by, by.starts_ascending());
+                }
                 self.resort();
             }
             A::Reverse => {
-                self.remembered.ascending = !self.remembered.ascending;
+                self.sort_by(self.remembered.sort, !self.remembered.ascending);
+                self.resort();
+            }
+            A::Groups => {
+                self.remembered.groups = !self.remembered.groups;
+                self.folded.clear();
                 self.save_folder_view();
                 self.resort();
             }

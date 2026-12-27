@@ -49,6 +49,18 @@ impl Color {
         }
     }
 
+    /// This colour, `k` (0 to 1) of the way to `other`.
+    pub fn mix(self, other: Color, k: f32) -> Self {
+        let k = k.clamp(0.0, 1.0);
+        let one = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k).round() as u8;
+        Self {
+            r: one(self.r, other.r),
+            g: one(self.g, other.g),
+            b: one(self.b, other.b),
+            a: one(self.a, other.a),
+        }
+    }
+
     pub fn rgba(self) -> [u8; 4] {
         [self.r, self.g, self.b, self.a]
     }

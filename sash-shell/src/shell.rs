@@ -518,6 +518,8 @@ pub struct Shell {
     /// built here before connecting, it ran ahead, and the indicator's first frames drew
     /// nothing and stopped: only the glass showed).
     epoch: Instant,
+    /// `start` ran: the docks have their surfaces (the settings come before it).
+    started: bool,
     /// The blur regions last asked for, by surface (sent again only on a change).
     blurred: HashMap<SurfaceId, Option<(Rect, u32)>>,
     /// The volume backend main.rs gave (`with_audio`), until `start` starts the
@@ -849,6 +851,7 @@ impl Shell {
             notify_armed: None,
             listed: None,
             epoch: Instant::now(),
+            started: false,
             blurred: HashMap::new(),
             audio_backend: None,
             brightness_backend: None,
@@ -1156,6 +1159,7 @@ impl Shell {
         if self.outputs.len() >= 2 {
             self.docks[0].output = self.primary_output();
         }
+        self.started = true;
         for k in 0..self.docks.len() {
             self.make_dock_surface(k, ctl);
         }
@@ -1228,7 +1232,7 @@ impl Shell {
     }
 
     /// Makes dock `k`'s surface (shown) on its output and, while it hides by itself,
-    /// its edge strip.
+    /// its edge strip. One it already had goes: a dock never has two.
     fn make_dock_surface(&mut self, k: usize, ctl: &mut Ctl) {
         let autohide = self.dock_autohide;
         let Some(slot) = self.docks.get_mut(k) else {
@@ -1241,7 +1245,10 @@ impl Shell {
         let side = slot.dock.side;
         let mut spec = dock_spec(side, slot.size, reserve, on_edge(side, dock::MARGIN));
         spec.output = slot.output;
-        slot.surface = Some(ctl.create_layer(spec));
+        if let Some(old) = slot.surface.replace(ctl.create_layer(spec)) {
+            self.blurred.remove(&old);
+            ctl.destroy(old);
+        }
         if let Some(strip) = slot.edge.take() {
             ctl.destroy(strip);
         }
@@ -3584,6 +3591,7 @@ impl App for Shell {
                 .surface
                 .as_ref()
                 .is_some_and(|(s, d)| *s == surface && d.ui.animating())
+            || self.asking_ui(surface).is_some_and(|ui| ui.animating())
             || self
                 .emoji
                 .as_ref()
@@ -3632,6 +3640,12 @@ impl App for Shell {
             return;
         }
         if let Some(ui) = self.keyring_ui(surface) {
+            for rect in View::frame(ui, now).rects() {
+                ctl.damage(surface, *rect);
+            }
+            return;
+        }
+        if let Some(ui) = self.asking_ui_mut(surface) {
             for rect in View::frame(ui, now).rects() {
                 ctl.damage(surface, *rect);
             }

@@ -23,10 +23,10 @@ pub mod svg;
 pub mod symbols;
 
 pub use app_icons::AppIcon;
-pub use loader::{IconLoader, Owner, SymbolIcon, ThemedIcon};
+pub use loader::{IconLoader, Owner, SymbolIcon, ThemedIcon, WorkingRing};
 pub use name::{IconName, IconPath};
 pub use resolve::{app_icon, entry_icon, named_icon, stream_icon, window_icon};
-pub use symbols::Symbol;
+pub use symbols::{FULL_LINE, Symbol};
 
 /// A square raster, `px` x `px` for the size it was asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]

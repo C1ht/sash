@@ -81,6 +81,11 @@ pub fn smooth() -> bool {
     feel.smooth && feel.animations
 }
 
+/// Whether things move at all: the setting Animations.
+pub fn animations() -> bool {
+    FEEL.with(Cell::get).animations
+}
+
 /// Says whether the scroll event handled next is a small step to follow directly (a
 /// touchpad's, a fine wheel's) and not a wheel's whole notch.
 pub fn set_fine(fine: bool) {
@@ -264,6 +269,9 @@ pub enum Go {
     Glide,
     /// Another list (a folder opened): at once.
     Jump,
+    /// To this offset, not to a row: a key, and at once.
+    GlideTo(i32),
+    JumpTo(i32),
 }
 
 /// The rows of a list that builds only the ones that show (`Ui::place_rows`).

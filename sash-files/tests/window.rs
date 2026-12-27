@@ -18,7 +18,7 @@ use std::{
 use sash_files::{
     app::{FilesApp, MIN_WINDOW, MenuKind, Place},
     io::{self, Item, Reply, Request, ThumbKey},
-    listing::{Entry, Kind},
+    listing::{Entry, Kind, SortBy},
     mime::Mime,
     places::Usage,
     remember::Remembered,
@@ -712,6 +712,124 @@ fn the_view_is_remembered_in_a_private_file() {
     assert!(!text.contains("Documents") && !text.contains("alex"));
 }
 
+/// Files in `dir`, at the state file, as a window of its own.
+fn kept(root: &Path, home: &Path, dir: &Path) -> FilesApp {
+    let (loader, mime) = fixtures(root);
+    let state = root.join("state/sash/files");
+    let mut app = FilesApp::new(
+        Some(home.to_path_buf()),
+        Place::Folder(dir.to_path_buf()),
+        Some(state),
+    )
+    .with_mime(mime)
+    .with_loader(loader);
+    app.launch = false;
+    app.set_size(SIZE);
+    app
+}
+
+fn sorting(app: &FilesApp) -> (bool, SortBy, bool) {
+    let r = &app.remembered;
+    (r.grid, r.sort, r.ascending)
+}
+
+const NEWEST: (bool, SortBy, bool) = (false, SortBy::Modified, false);
+const USUAL: (bool, SortBy, bool) = (true, SortBy::Name, true);
+
+/// The download folder, whatever it is called, starts as a list with the newest first;
+/// what the user chose there stays, and no other folder changes.
+#[test]
+fn downloads_starts_with_the_newest() {
+    let s = Scratch::new("downloads");
+    let home = home(&s.0);
+    let named = home.join("Downloads");
+    // By the user's own user-dirs.dirs, not by the name.
+    let own = home.join("Hentet");
+    std::fs::create_dir_all(own.join("Downloads")).unwrap();
+    std::fs::create_dir_all(home.join(".config")).unwrap();
+    let dirs = home.join(".config/user-dirs.dirs");
+    std::fs::write(&dirs, "XDG_DOWNLOAD_DIR=\"$HOME/Hentet\"\n").unwrap();
+    let mut app = kept(&s.0, &home, &own);
+    assert_eq!(sorting(&app), NEWEST);
+    for other in [&named, &home, &own.join("Downloads")] {
+        app.go(Place::Folder(other.clone()));
+        assert_eq!(sorting(&app), USUAL);
+    }
+    app.go(Place::Recent);
+    assert_eq!(sorting(&app), USUAL);
+    app.go(Place::Folder(own.clone()));
+    assert_eq!(sorting(&app), NEWEST);
+    // Only looking at it is no choice of the user's, and Details elsewhere keeps the rest.
+    assert!(!s.0.join("state/sash/files-views").exists());
+    let details = app.control("Details").unwrap();
+    click(&mut app, details, Duration::ZERO);
+    let r = Remembered::load(&s.0.join("state/sash/files"));
+    assert_eq!((r.grid, r.sort, r.ascending), USUAL);
+    // A choice there stays, in another window too: also the usual view, chosen by hand.
+    let grid = app.control("Show as icons").unwrap();
+    click(&mut app, grid, Duration::ZERO);
+    let chosen = (true, SortBy::Modified, false);
+    assert_eq!(sorting(&app), chosen);
+    assert_eq!(sorting(&kept(&s.0, &home, &own)), chosen);
+    // No download folder ($HOME itself): the home folder is as any other.
+    std::fs::write(&dirs, "XDG_DOWNLOAD_DIR=\"$HOME/\"\n").unwrap();
+    assert_eq!(sorting(&kept(&s.0, &home, &home)), USUAL);
+}
+
+/// By date a folder stands where its own date says, in the list and among the icons,
+/// where the gap after the folders goes; by name and size folders are first.
+#[test]
+fn folders_stand_among_the_files_by_date() {
+    let s = Scratch::new("by-date");
+    let home = home(&s.0);
+    let dir = home.join("Downloads");
+    for (i, name) in ["old.txt", "Trip", "middle.txt", "Work", "new.txt"]
+        .iter()
+        .enumerate()
+    {
+        let path = dir.join(name);
+        if name.contains('.') {
+            write(&path, b"x");
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN + i as u64 * 60);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+    let mut app = kept(&s.0, &home, &dir);
+    let (_, mime) = fixtures(&s.0);
+    app.listed(io::list_folder(&mime, 0, &dir, false));
+    let names = |app: &FilesApp| -> Vec<String> {
+        (0..app.shown.len())
+            .map(|i| app.item_name(i).unwrap())
+            .collect()
+    };
+    let by_date = ["new.txt", "Work", "middle.txt", "Trip", "old.txt"];
+    assert_eq!(names(&app), by_date);
+    let size = app.control("Sort by size").unwrap();
+    click(&mut app, size, Duration::ZERO);
+    assert_eq!(names(&app)[..2], ["Trip", "Work"]);
+    let date = app.control("Sort by date").unwrap();
+    click(&mut app, date, Duration::from_secs(1));
+    assert_eq!(names(&app), by_date, "chosen anew, the newest first");
+    let date = app.control("Sort by date").unwrap();
+    click(&mut app, date, Duration::from_secs(1));
+    let mut oldest = by_date;
+    oldest.reverse();
+    assert_eq!(names(&app), oldest);
+    // As icons the five are one line; by name the folders have their own.
+    let icons = app.control("Show as icons").unwrap();
+    click(&mut app, icons, Duration::from_secs(2));
+    assert_eq!(app.lines().len(), 1);
+    std::fs::remove_file(dir.join("old.txt")).unwrap();
+    app.listed(io::list_folder(&mime, 0, &dir, false));
+    assert_eq!(names(&app)[0], "Trip");
+    assert_eq!(app.lines().len(), 1, "a folder that happens to be first");
+}
+
 #[test]
 fn hostile_names_draw_and_never_reach_debug_output() {
     let s = Scratch::new("hostile");
@@ -787,6 +905,7 @@ fn a_huge_folder_builds_only_what_shows() {
             path: home.join(format!("file {i}.txt")),
             mime: "text/plain".into(),
             count: None,
+            deleted: None,
         })
         .collect();
     let started = std::time::Instant::now();
@@ -1076,6 +1195,7 @@ fn goldens_of_the_states() {
         a.work_for_tests("Copying 38 items", (16, 38), (0, 0));
         shot(&mut a, "work");
         let mut a = start();
+        a.scroll(300);
         click_item(&mut a, "Notes.txt", Duration::from_secs(1));
         send(&mut a, Input::Key(Key::F2), Duration::from_secs(1));
         shot(&mut a, "rename");
@@ -1188,6 +1308,7 @@ fn speed_of_a_scroll_a_click_and_a_redraw() {
             path: home.join(format!("Made up file {i}.txt")),
             mime: "text/plain".into(),
             count: None,
+            deleted: None,
         })
         .collect();
     app.listed(Reply::Listed {
@@ -2475,7 +2596,9 @@ fn the_menus() {
             "Name",
             "Date",
             "Size",
+            "Kind",
             "Reverse order",
+            "Show in groups",
             "Show hidden files",
             "Hide places",
             "Open in Terminal",
@@ -2775,6 +2898,36 @@ fn properties_fits_any_height() {
 
 #[path = "../../sash-ui/tests/support/gliding.rs"]
 mod gliding;
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
+/// The switches of Properties (its page is a `Ui` of its own each time) and of Compress
+/// slide (docs/design.md, "SWITCH").
+#[test]
+fn the_switches_slide() {
+    let s = Scratch::new("sliding");
+    let home = home(&s.0);
+    let mut app = app_with_apps(&s, &home);
+    choose(&mut app, &["Notes.txt"]);
+    app.menu_choose(MenuKind::Items, "Properties");
+    app.properties_press("Permissions");
+    let ui = app.properties().pop().unwrap();
+    ui.resize(377, 600);
+    sliding::frame(ui, 1000);
+    const RUN: &str = "Can run as a program";
+    let was = sliding::switch(ui, &RUN.into()).expect("the switch").1;
+    app.properties_press(RUN);
+    let ui = app.properties().pop().unwrap();
+    assert_eq!(sliding::switch(ui, &RUN.into()).unwrap().1, !was);
+    assert!(sliding::slides(ui, RUN, 5000));
+
+    app.menu_choose(MenuKind::Items, "Compress");
+    sliding::frame(&mut app.ui, 6000);
+    const LOCK: &str = "Lock with a password";
+    let (node, _) = sliding::switch(&app.ui, &LOCK.into()).expect("the switch");
+    click(&mut app, node, Duration::from_secs(9));
+    assert!(sliding::slides(&mut app.ui, LOCK, 9004));
+}
 
 /// A folder of `n` made-up files as a window of its own.
 fn many_files(s: &Scratch, n: usize, size: (i32, i32), scale: f32) -> gliding::Window<FilesApp> {
@@ -2811,6 +2964,7 @@ fn many_of(
             path: home.join(format!("Made up file {i}.txt")),
             mime: mime_type.into(),
             count: None,
+            deleted: None,
         })
         .collect();
     app.listed(Reply::Listed {
@@ -3029,4 +3183,143 @@ fn glide_speed() {
             gliding::measure(name, &mut w, (600.0, 400.0));
         }
     }
+}
+
+/// 10 000 real files in a scratch folder: some folders, several kinds, dates over two
+/// years, in no order.
+fn ten_thousand(dir: &Path) {
+    let ends = ["txt", "png", "ods", "mp4", "bin", "txt", "mkv"];
+    std::fs::create_dir_all(dir).unwrap();
+    for i in 0..10_000u64 {
+        let n = i * 7919 % 10_000;
+        let path = if n % 50 == 0 {
+            let path = dir.join(format!("Made up folder {n}"));
+            std::fs::create_dir(&path).unwrap();
+            path
+        } else {
+            let end = ends[(n % 7) as usize];
+            let path = dir.join(format!("Made up file {n}.{end}"));
+            // Holes: they take no room on the disk.
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(n * n % 9_999_991).unwrap();
+            path
+        };
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(WHEN + n * 104_729 % 63_072_000);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+}
+
+/// 10 000 files in Downloads: all of them, newest first, folders among them, and only
+/// what shows is built.
+#[test]
+fn ten_thousand_files() {
+    let s = Scratch::new("ten-thousand");
+    let home = home(&s.0);
+    let dir = home.join("Downloads");
+    ten_thousand(&dir);
+    let mut app = kept(&s.0, &home, &dir);
+    let (_, mime) = fixtures(&s.0);
+    let reply = io::list_folder(&mime, 0, &dir, false);
+    let Reply::Listed { items, .. } = &reply else {
+        panic!("a listing");
+    };
+    let facts: std::collections::HashMap<String, (i64, bool)> = items
+        .iter()
+        .map(|i| {
+            let name = i.entry.name.to_string_lossy().into_owned();
+            (name, (i.entry.modified, i.entry.kind == Kind::Folder))
+        })
+        .collect();
+    app.listed(reply);
+    let shown: Vec<(i64, bool)> = (0..app.shown.len())
+        .map(|i| facts[&app.item_name(i).unwrap()])
+        .collect();
+    assert_eq!(shown.len(), 10_000);
+    assert!(shown.is_sorted_by(|a, b| a.0 >= b.0), "newest first");
+    assert!(
+        shown.windows(2).any(|w| !w[0].1 && w[1].1),
+        "folders among the files"
+    );
+    let widgets = app.ui.tree().order().len();
+    assert!(widgets < 600, "{widgets} widgets");
+}
+
+/// Memory this process holds, in MiB.
+fn memory() -> f64 {
+    let text = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+    let line = text.lines().find(|l| l.starts_with("Private_Dirty:"));
+    let kib = line.and_then(|l| l.split_whitespace().nth(1));
+    kib.unwrap().parse::<f64>().unwrap() / 1024.0
+}
+
+/// Measurement only: `cargo test --release -p sash-files --test window -- --ignored
+/// --nocapture ten_thousand_speed`.
+#[test]
+#[ignore = "a measurement"]
+fn ten_thousand_speed() {
+    let s = Scratch::new("ten-thousand-speed");
+    let home = home(&s.0);
+    let dir = home.join("Downloads");
+    ten_thousand(&dir);
+    let (_, mime) = fixtures(&s.0);
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let say = |what: &str, mut took: Vec<Duration>| {
+        took.sort();
+        let at = |p: usize| ms(took[(took.len() * p / 100).min(took.len() - 1)]);
+        eprintln!("TEN {what}: p50 {:.2} p95 {:.2} ms", at(50), at(95));
+    };
+    let before = memory();
+    let mut app = kept(&s.0, &home, &dir);
+    let empty = memory();
+    let (mut read, mut open) = (Vec::new(), Vec::new());
+    for _ in 0..20 {
+        let t = std::time::Instant::now();
+        let reply = io::list_folder(&mime, 0, &dir, false);
+        read.push(t.elapsed());
+        let t = std::time::Instant::now();
+        app.listed(reply);
+        open.push(t.elapsed());
+    }
+    say("reading (off the window's thread, warm)", read);
+    say("opening, newest first (sorted and built)", open);
+    eprintln!(
+        "TEN memory: {:.1} MiB for the window, {:.1} more with the folder",
+        empty - before,
+        memory() - empty
+    );
+    for name in ["Sort by name", "Sort by date", "Sort by size"] {
+        let mut took = Vec::new();
+        for i in 0..20 {
+            let node = app.control(name).unwrap();
+            let t = std::time::Instant::now();
+            click(&mut app, node, Duration::from_secs(i));
+            took.push(t.elapsed());
+        }
+        say(name, took);
+    }
+    drop(app);
+    for size in gliding::SIZES {
+        for list in [true, false] {
+            let mut app = kept(&s.0, &home, &dir);
+            app.set_size(size);
+            app.set_surface_for_tests(gliding::SURFACE);
+            app.listed(io::list_folder(&mime, 0, &dir, false));
+            // The folder keeps what the one before it chose.
+            let other = if list {
+                "Show as a list"
+            } else {
+                "Show as icons"
+            };
+            if let Some(b) = app.control(other) {
+                click(&mut app, b, Duration::ZERO);
+            }
+            let mut w = gliding::Window::new(app, gliding::SURFACE, size);
+            let name = if list { "10 000, list" } else { "10 000, grid" };
+            gliding::measure(name, &mut w, (600.0, 400.0));
+        }
+    }
+    eprintln!("TEN memory after all of it: {:.1} MiB", memory() - before);
 }

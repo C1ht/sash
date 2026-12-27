@@ -16,6 +16,7 @@
 //! bytes are read before the reset and kept in memory until Undo or leaving the page).
 //! The launcher and the lock screen follow AccountsService themselves.
 
+use sash_ui::controls::{self, Push, Tone};
 use std::path::PathBuf;
 
 use sash_shell::system::accounts::{User, valid_real_name};
@@ -180,17 +181,19 @@ impl SettingsApp {
         // Reset picture: only while your picture shows (the initials are the default).
         let pictured = self.loaded_avatar(people.you.as_ref()).is_some();
         let can_reset = service && !busy && pictured;
-        let reset = self.ui.add(
+        let reset = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button("Reset picture")
+            Push::new("Reset picture", Tone::Plain)
                 .disabled(!can_reset)
                 .named("Reset picture to the default"),
         );
         self.targets
             .push((reset, Target::Act(PageAction::Users(Action::ResetPicture))));
-        let change = self.ui.add(
+        let change = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button("Change picture")
+            Push::new("Change picture", Tone::Plain)
                 .disabled(!service || busy)
                 .named("Change picture"),
         );
@@ -225,10 +228,10 @@ impl SettingsApp {
         self.ui.set_field_text(field, &draft);
         let current = people.you.as_ref().map(|u| u.real.trim()).unwrap_or("");
         let can_save = service && !busy && draft.trim() != current && valid_real_name(&draft);
-        let save = self.ui.add(
+        let save = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button("Save")
-                .accent()
+            Push::new("Save", Tone::Accent)
                 .disabled(!can_save)
                 .named("Save full name"),
         );
@@ -260,9 +263,10 @@ impl SettingsApp {
         if self.own.users.kept.is_some() {
             let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Your picture was reset to the default", None);
-            let undo = self.ui.add(
+            let undo = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Undo")
+                Push::new("Undo", Tone::Plain)
                     .disabled(busy)
                     .named("Undo resetting the picture"),
             );
@@ -430,18 +434,22 @@ impl SettingsApp {
                     .align(Align::Center)
                     .width(Size::Flex(1)),
             );
-            let previous = self
-                .ui
-                .add(nav, Node::button("Previous").disabled(page == 0));
+            let previous = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Previous", Tone::Plain).disabled(page == 0),
+            );
             self.targets.push((
                 previous,
                 Target::Act(PageAction::Users(Action::Choose(Some(
                     page.saturating_sub(1),
                 )))),
             ));
-            let next = self
-                .ui
-                .add(nav, Node::button("Next").disabled(page + 1 == pages));
+            let next = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Next", Tone::Plain).disabled(page + 1 == pages),
+            );
             self.targets.push((
                 next,
                 Target::Act(PageAction::Users(Action::Choose(Some(

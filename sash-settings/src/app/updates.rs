@@ -8,8 +8,9 @@
 //!
 //! App ids and names are client text: never logged or recorded.
 
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sash_ui::controls::{self, Push, Tone};
 
 use super::jobs::Ask;
 use crate::probe::{AppUpdates, SystemUpdates};
@@ -93,13 +94,17 @@ impl SettingsApp {
             self.ui
                 .add(text, Node::label(detail).level(TextLevel::Secondary));
         }
-        let again = self.ui.add(row, Node::button("Check again").disabled(busy));
+        let again = controls::add_push(
+            &mut self.ui,
+            row,
+            Push::new("Check again", Tone::Plain).disabled(busy),
+        );
         self.targets
             .push((again, Target::Act(PageAction::Updates(Action::Check))));
-        let all = self.ui.add(
+        let all = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button("Update all")
-                .accent()
+            Push::new("Update all", Tone::Accent)
                 .disabled(apps.as_ref().is_none_or(|l| l.is_empty())),
         );
         self.targets
@@ -120,9 +125,10 @@ impl SettingsApp {
                 if !a.size.is_empty() {
                     rows::add_value(&mut self.ui, row, ClientText::from(a.size.as_str()));
                 }
-                let update = self.ui.add(
+                let update = controls::add_push(
+                    &mut self.ui,
                     row,
-                    Node::button("Update")
+                    Push::new("Update", Tone::Plain)
                         .named(ClientText::from(format!("Update {}", a.name).as_str())),
                 );
                 self.targets

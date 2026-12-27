@@ -64,7 +64,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Canvas, Input, Key, Modifiers, Pointer, Rect, Symbol, Ui, UiEvent, View,
     app::{App, Ctl, DialogSpec, Event, SurfaceId, Waker, WindowSpec},
-    controls::{self, Dropdown, Menu, MenuItem},
+    controls::{self, Dropdown, Menu, MenuItem, Push, Tone},
     icon::{IconLoader, loader::SymbolIcon},
     scroll::Go,
     sidebar::{Sidebar, SidebarMode},
@@ -1850,35 +1850,11 @@ impl ChooserApp {
         chosen: bool,
         enabled: bool,
     ) -> NodeId {
-        let mut node = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .radius(RADIUS)
-            .fill(Paint::Overlay(if chosen {
-                Overlay::Strong
-            } else {
-                Overlay::Pressed
-            }))
-            .pressable(name)
-            .disabled(!enabled);
+        let mut node = Node::icon_button(self.symbol(symbol), name).disabled(!enabled);
         if chosen {
-            node = node
-                .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-                .checked(true);
+            node = node.checked(true);
         }
         let id = self.ui.add(parent, node);
-        let level = if enabled {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
-        };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
         self.targets.push((id, target));
         id
     }
@@ -2563,18 +2539,7 @@ impl ChooserApp {
                 .add(bar, Node::label(text).level(TextLevel::Secondary));
         }
         self.ui.add(bar, Node::spacer());
-        let cancel = self.ui.add(
-            bar,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("Cancel"),
-        );
-        self.ui
-            .add(cancel, Node::label("Cancel").text_style(TextStyle::LABEL));
+        let cancel = controls::add_button(&mut self.ui, bar, "Cancel", Tone::Plain, None);
         self.targets.push((cancel, Target::Cancel));
         let label: sash_ui::Text = match &self.ask.accept_label {
             Some(l) if !l.is_empty() => ClientText::from(l.as_str()).into(),
@@ -2582,13 +2547,8 @@ impl ChooserApp {
             _ if self.ask.directory => "Select".into(),
             _ => "Open".into(),
         };
-        let accept = self.ui.add(
-            bar,
-            Node::button(label)
-                .accent()
-                .height(Size::Fixed(BUTTON))
-                .disabled(!self.can_accept()),
-        );
+        let accept = Push::new(label, Tone::Accent).disabled(!self.can_accept());
+        let accept = controls::add_push(&mut self.ui, bar, accept);
         self.targets.push((accept, Target::Accept));
     }
 

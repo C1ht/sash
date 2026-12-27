@@ -325,7 +325,7 @@ divider white 12%; text on accent fill #0B1F1E (dark, replaces #14181B)
 with its secondary at 72%; accent presets (dark) #5EC4BE (default),
 #6EA8FE, #A78BFA, #F2879B, #E8B04B, #7BD389, #F0865C, #C9CFD4 (light
 values not drawn yet). Ramp addition: 11 (week numbers only). Chrome glyph
-stroke 1.8 at 24.
+stroke 1.8 at 24 (1.7 since 2026-12-27, "ICONS").
 
 Every text field, focused (PROPOSAL, 2026-12-14): the caret, 2 wide and the middle 40% of
 the field's height, in the accent, after the text; in an empty field at the start, over the
@@ -484,8 +484,8 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   black 55% (sash-theme SCRIM, both appearances); a card 377 wide, radius 21,
   padding 21, rows 13 apart, the chrome surface; title 21/600 "Authentication
   required"; the message 13/500 in at most 3 lines; "Asked by", "Whose password" and
-  "Password for" 13/400 secondary; whose password as buttons (the chosen one accent,
-  at most 4); the password field with dots; the helper's messages 13/400; Cancel and
+  "Password for" 13/400 secondary; whose password as buttons (the chosen one 12%, the accent
+  until 2026-12-27; at most 4); the password field with dots; the helper's messages 13/400; Cancel and
   Authenticate (accent) at the end of the last row.
 - Keyring dialog (secret service K1, 2026-12-22), PROPOSAL: the authentication prompt's
   overlay and card (377 wide, padding 21, radius 21, rows 13 apart, the chrome surface).
@@ -620,6 +620,87 @@ above and in the apps' own parts wherever they differ.
 - The frame of a page (round only at the top left, against the bar and the window's edge) is
   the boards' too and comes with the sidebars, in a later step for every app at once.
 
+GROUP HEADING (board 94 in docs/components; owner, 2026-12-27): sash-ui's
+(`group_heading`), over a part of a long list or of icons. Files has it.
+- 34 high, 13 above every one but the first; no line, no box. The name 13/600, 13 in (in
+  icons 26, over the first cell's picture); the count 13/400 at 72%, 8 after it; the arrow
+  13, 8 after that: down, or right while the group is folded.
+- "Select all" at the right, 13 from the edge: 28 high, 13/500, radius 8, padding 0 8, the
+  quiet button of "BUTTONS AND CHOICES".
+- The arrow and "Select all" show while the heading is pointed at anywhere, and while the
+  keyboard is on either (PROPOSAL: no hidden controls); the arrow always while the group is
+  folded. They come and go in 144 ms; their room is always there, so nothing moves.
+- A click on the heading folds the group or opens it, at once (PROPOSAL: not animated).
+- While its group is scrolled past, the heading stays at the top of the list on the page's
+  own colour with a 1 px hairline under it; the group's end pushes it out, and the next one
+  follows 13 below. It moves by whole physical pixels with the list, also in a glide. What is
+  under it cannot be pressed through it.
+- Keyboard: Tab stops at the heading and at "Select all"; Enter and Space work them; the
+  arrows stay among the files. The ring goes round the words. Pressed: the overlay at 8%.
+  Disabled (nothing in Files is): the words at 62%, no arrow, no "Select all".
+- For a screen reader: a heading of level 2, "Today, 2 items", open or folded; the button is
+  "Select all of Today".
+
+BUTTONS AND CHOICES (boards 70 and 71 in docs/components; owner, 2026-12-26, built
+2026-12-27): every app and the shell's windows use sash-ui's (`controls`); none has its own but
+those listed at the end. It supersedes the buttons, switches, checkboxes, segmented controls,
+sliders and level bars above and below wherever they differ. What a board does not show is
+marked PROPOSAL.
+
+STATES (board 70):
+- Pointed at: the overlay at 5% over what is there; pressed: 8%. Nothing grows, shrinks or gets
+  a line. The two fade in 144 ms (at once with Animations off). The keyboard: the focus ring, 2
+  wide, 3 outside.
+- Disabled: no fill, a 1 px hairline, the words and glyph in the secondary token. What is ticked,
+  chosen or on stays filled, in grey, so it still says what it is.
+
+BUTTONS:
+- 34 high, radius 8, padding 0 16; with a glyph (17, 8 before the words) 13 at that side. 13/500;
+  the accent and the danger button 13/600. As wide as its words; in a width of its own the
+  words are in the middle.
+- Plain: the overlay at 8%. On a shell panel its glass keeps the weaker step it had. Accent: the
+  accent fill, no line. Danger: the danger at 16%, words in the danger colour, no line; also for
+  Force quit (until 2026-12-27 it was filled). Quiet: no fill until pointed at.
+- Icon button: 34 square, radius 8, glyph 17, no fill; chosen 12%; 3 apart. In a bar's search or
+  find box 28 (PROPOSAL).
+- With a menu: padding 0 13, the arrow 15, 8 after the words. Split: the button and a half of 34
+  with the arrow, between them a line 1 wide, 8 from the top and the bottom, the words' ink at
+  35%; each half shows its own state (PROPOSAL).
+- Working: a ring of 17 in the glyph's place in the accent; it stands still (the boards do not
+  say whether or how fast it turns).
+- One of several, as words side by side (PROPOSAL; whose password, what to share, a region, a
+  weekday): quiet buttons, the chosen one 12%.
+
+SWITCH: 44 x 25, on the accent, off 12%; the knob 21, white, 2 in, with a small shadow. The knob
+glides to its side in 144 ms, from where it is drawn when it is turned back on the way, and the
+track's colour goes with it; at once with Animations off. It glides for every change seen: a
+press, the system's answer to it, or a change made elsewhere. A page just opened shows it at rest.
+
+CHECKBOX: 17, radius 5. On: the accent, a tick 12 with a line of 3 (at 24) in the text on the
+accent. Some of several things: a line instead of the tick. Off: a ring of 1.5 muted. The label
+13/500, 10 beside it. In Calendar the box has the calendar's colour (PROPOSAL).
+
+SEGMENTED CONTROL: 34 high, radius 8, 8%, 3 in; segments 28 high, radius 6, padding 0 12, 2
+apart, 13/500, the chosen one 12% and primary, the others secondary. Up to three choices; more is
+a dropdown, but for Calendar's four views in its bar.
+
+SLIDER: the track 5 high over the whole width, 12%, the accent to the value; the knob 17, white, a
+line of black 12% just outside it and a shadow 0 1 3 black 35%. With a middle: the accent goes
+from the middle, marked by 1 x 9 muted. The keyboard's ring goes round the knob. Disabled: the
+level and the knob in grey. A video's seek bar keeps a knob of 13 and its own track.
+
+LEVEL BAR: 34 high, radius 13; 12%, the accent to the level, cut straight; the glyph 20, 10 from
+the left, in the text on the accent where the level covers it. Compact: 21 high, radius 8.
+
+ICONS: the glyphs' line is 1.7 at 24 everywhere (until 2026-12-27 1.8 or 2), the checkbox's tick 3,
+the arrow of a menu button 1.9. The three window buttons keep 2. The lock and the login screen keep
+2 and their own buttons.
+
+Kept with their own look, for the boards say nothing about them: buttons over a picture or a
+video, the screenshot tool and its card, toasts, close buttons of 21, the launcher's account,
+power and page buttons, the Calculator's keys and its angle chip, the Terminal's pill, the
+Undo pill in Files, the copy button in Properties.
+
 SETTINGS, mockups 40 to 47 (owner, 2026-12-16): the shared values of the redesign.
 Every page uses them; the mockups' sample text (names, networks, fonts, counts) is
 sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrope).
@@ -657,14 +738,14 @@ sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrop
   long as the part shown.
   One tab stop: the arrows move, Enter chooses (the keyboard goes back to the
   dropdown), Escape or a press outside closes it.
-- Segmented control (mockup 41): 34 high, white 8%, radius 8, padding 0 3, gap 2;
+- Segmented control (mockup 41; now "SEGMENTED CONTROL"): 34 high, white 8%, radius 8, padding 0 3, gap 2;
   segments 28 high, radius 6, padding 0 12, 13/500; the chosen one white 12% with
   the primary text, the others 62%. One tab stop, the arrows move. A setting of up to
   three values is segmented (Dock position, New windows, Blur strength, Transparency,
   Night light, Warmth, Cursor size), more a dropdown.
 - Slider with its value: 291 wide, the slider then the value 48 wide, 10 apart,
   right aligned, 13 at 62%.
-- Buttons: 34 high, radius 8, padding 0 16. Plain: white 8%, 13/500. Accent: the
+- Buttons (superseded 2026-12-27, "BUTTONS AND CHOICES"): 34 high, radius 8, padding 0 16. Plain: white 8%, 13/500. Accent: the
   accent with a 1 px accent ring, text on the accent fill 13/600. Danger: the danger
   at 16% with its ring, danger text 13/600.
 - Dialog (mockups 43, 44): the window dimmed by the dialog scrim; a card 440 wide,
@@ -673,7 +754,7 @@ sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrop
   content 13 apart; buttons 96 wide, 10 apart, at the end of the last row, 26 below
   the content: Cancel (plain) and one action (accent, or danger for one that cannot
   be undone). The window under it takes no input; Escape is Cancel.
-- Checkbox: 17, radius 5; on: the accent with a check 12 in text on the accent fill;
+- Checkbox (superseded 2026-12-27, "BUTTONS AND CHOICES"): 17, radius 5; on: the accent with a check 12 in text on the accent fill;
   off: a 1.5 px ring of the muted text; the label 13, 10 after it; the focus ring
   goes round both, radius 5.
 - Password field: the field 34 with an eye 15 at its right end ("Show password",
@@ -733,8 +814,8 @@ sample data. Text is DM Sans (owner, 2026-12-26; until then Settings kept Manrop
 - World clock cities (K2, PROPOSAL; from the widget editor): a row per city (its name
   15/500, its zone secondary; Change and Remove, Remove off for the last) and "Add a
   city" while under 3. Change and Add open "Choose a city": Back; "Region" with a chip
-  per region (34 high, radius 8, the chosen with a 2 px accent ring and a check; "Other"
-  for UTC); "City" with the region, its cities as chips 4 a line, 6 lines a page
+  per region (since 2026-12-27 a quiet button, the chosen one 12% with a check; "Other"
+  for UTC; three a line and two cities a line when the page is under 560, PROPOSAL); "City" with the region, its cities as chips 4 a line, 6 lines a page
   (Previous, More, "Page N of M"), the city being changed chosen, the clock's other
   cities off.
 - Appearance (mockup 41, 2026-12-16): the wallpaper's section title has the chosen
@@ -978,17 +1059,42 @@ light; light values of the menus' own, the pill's shadow and Properties are a PR
     it; no control may be hidden).
 - The page: solid, its top left corner 13 (0 where the places are hidden), a 1 px line
   around it.
-- Icons: padding 13 21 60. Cells at least 153 x 136, as many as fit, 5 between rows; padding
-  13 8 8, radius 13. The picture 64; 8 to the name, two lines of 17, centred. Folders first,
-  then 13, then the files; no headings, no sizes. A picture's thumbnail within 64 x 46,
-  radius 4, a shadow 0 1 3. Selected: 12%, no outline.
-- List: padding 5 13 60. The header 34, padding 0 13 0 47, gap 13: Name, Modified (170),
-  Size (90, at the right), quiet; the one sorted by in the full ink with its arrow, a click
+- Icons: padding 13 21 60 (8 at the top under a heading). Cells at least 153 x 136, as many as
+  fit, 5 between rows; padding 13 8 8, radius 13. The picture 64; 8 to the name, two lines of
+  17, centred. Folders first, then the files (by date the folders stand among the files); no
+  sizes. 5 under a heading, 13 over the next one; with no headings 13 between the folders and
+  the files. A picture's thumbnail within 64 x 46, radius 4, a shadow 0 1 3. Selected: 12%, no
+  outline.
+- List: padding 5 13 60. The header 34, padding 0 13 0 47, gap 13: Name, Modified (144),
+  Size (72, at the right), quiet; the one sorted by in the full ink with its arrow, a click
   sorts. Rows 34, radius 8, padding 0 13, gap 13, picture 21 (a thumbnail 21 x 15), the name
-  13/500, date and size 13/400 quiet with even figures. Narrow (a name under 144): the date
-  goes first.
+  13/500, date and size 13/400 quiet with even figures. Narrow (a name under 199,
+  PROPOSAL; 144 until 2026-12-27, when the columns were wider): the date goes first. In the Trash the column is "Deleted".
   - Dates: "Today, 14:20", "Yesterday, 21:07", "Monday, 10:55" (within the last week),
     "12 Oct, 09:14", "3 Apr 2025" in another year (PROPOSAL).
+- Groups (board 94; owner, 2026-12-27), with the headings of "GROUP HEADING", in icons and in
+  the list alike. They follow the sorting:
+  - Date: Today, Yesterday, Earlier this week, Last week, Earlier this month, then the months
+    of this year by name, then each year. The week starts on the day the clock panel's does.
+    A date still to come is under Today (PROPOSAL). Newest first at first.
+  - Name: Folders, Files. A to Z at first.
+  - Kind: Folders, Documents, PDF documents, Pictures, Videos, Music, Archives, Programs,
+    Other; in each the newest first (PROPOSAL).
+  - Size: Folders, Over 1 GB, 100 MB to 1 GB, 10 to 100 MB, 1 to 10 MB, Under 1 MB. Largest
+    first at first; the folders by name (PROPOSAL), their size not being known.
+  - A search: This folder, then each folder in it that has something, whatever the depth. The
+    Trash: the date's, by when it was deleted.
+  - The other way round turns the groups round too; folders stay first, but for the date.
+  - An empty group is not shown, and with one group there is no heading.
+  - After midnight they are right at the next look: any input, or the window built again.
+  - A new file slides in in 144 ms where the top is looked at and the date sorts; scrolled
+    down, what is looked at stays in its place, at once.
+  - Folding a group takes its files out of what is selected. Folded groups open again when a
+    search starts or ends and when the folder is come back to; none of it is remembered.
+  - The arrows go past headings and folded files. "Select all" takes its group, with Ctrl adds
+    it; Ctrl+A takes everything. Both take folded files too (PROPOSAL).
+- A folder starts by name with the folders first; Downloads as a list with the newest first. A
+  folder whose view or sorting was once changed keeps its own; so does "Show in groups".
 - Room under the files: 60, so the pill never covers the last row.
 - The pill, one place for all it says: 44 high, radius 22, 13 from the bottom, centred on the
   files, padding 0 17 (5 at the right with a button), gap 13, a 1 px inner line and a shadow
@@ -1034,7 +1140,9 @@ light; light values of the menus' own, the pill's shadow and Properties are a PR
 - Behaviour: a double click (400 ms) or Enter opens. A click on empty space selects
   nothing. Dragging on empty space draws a box (the accent at 12%, its edge at 60%:
   PROPOSAL, the snap preview's) and selects what it touches. Each folder remembers its view
-  and sorting (only a keyed hash of its path is kept). Undo one step at a time.
+  and sorting (only a keyed hash of its path is kept). Until changed there, the download
+  folder is a list with the newest first, every other one icons by name (owner, 2026-12-26).
+  Undo one step at a time.
   - Kept from before (all PROPOSAL): scrolling moves whole lines; at most 100 000 entries;
     thumbnails of PNG, JPEG and SVG up to 32 MiB, 256 in memory, never on the disk; Recent the
     newest 89; decimal sizes; a taken name gets the next free number; Undo keeps 34
@@ -1094,7 +1202,8 @@ FILES' MENUS AND PROPERTIES (design 88)
   - Extract to opens beside it, 178 wide: Home, Downloads, Pictures; Choose a folder (the
     file dialog).
   - Empty space and the three dots: New folder, New tab, Paste; Sort by: Name, Date, Size,
-    Reverse order; Show hidden files, Hide places; Open in Terminal; Properties.
+    Kind; a line; "Newest first" (sorted by date) or "Reverse order", Show in groups,
+    Show hidden files, Hide places; Open in Terminal; Properties.
   - In the Trash: Put back, Delete for good (in the danger colour); Properties; on empty
     space Empty Trash.
   - A place: Open in a new tab; Move up, Move down; Remove from places. A drive: Open, Eject;
@@ -1131,7 +1240,8 @@ ARCHIVES (design 88; owner, 2026-12-25)
   darkens the bar too; "Every app alike"); 377 wide, in the middle, right under the bar,
   padding 21, radius 21, the popover surface, a 1 px inner line, a shadow 0 13 55 of 50%
   black (none on the bar); higher than the window it scrolls. The title 17/600 (22), 3, a line 13/18 quiet, 16. Buttons 34 high, radius 8, padding 0 16, 8
-  apart, at the right, 21 above; one that cannot be pressed yet 45%. Escape cancels, Enter
+  apart, at the right, 21 above; one that cannot be pressed yet as in "STATES" (45% until
+  2026-12-27). Escape cancels, Enter
   is the accent button.
   - Compress: what goes in and how large ("Lease agreement.pdf, 1.2 MB"); the name, filled in
     and selected, in a field 39 high (radius 8, the 8% fill, padding 0 5 0 13, 2 px of the
@@ -1141,12 +1251,12 @@ ARCHIVES (design 88; owner, 2026-12-25)
   - A name that is there: the danger colour around the field and "There is already one with
     that name here." 8 below. PROPOSAL: the name filled in is a free one ("Notes 2"); several
     things are named after their folder; "That name cannot be used.".
-  - Lock with a password: a row 44 high with a switch (45% for .tar.xz, which has no lock);
+  - Lock with a password: a row 44 high with a switch (disabled for .tar.xz, which has no lock);
     on, a field with an eye 29 x 29 (glyph 17) that shows the password, and "If you forget
     it, nobody can open the archive.".
   - Locked: "Tax papers.7z is locked", "Nothing is written until the password is right.", the
     field; Cancel, Extract. A wrong one: the field is emptied, "That password didn’t work. Try
-    again.", Extract at 45% until something is typed.
+    again.", Extract disabled until something is typed.
   - Damaged: "This archive is damaged", "Scans 2025.zip ends too early. What was written so far
     has been removed. Downloading it again usually helps.", OK. PROPOSAL, in the same form:
     not enough space, an archive that tries to write outside its folder, one with too much in
@@ -1364,7 +1474,8 @@ config)"; logical px at 1x)
   at 62%, 5 to the query field (170 wide, 13 px, its caret 1 x 15 in the text token),
   "2 of 3" 13 px at 62% (5 before the divider), a divider 1 x 21 in the hairline
   token, previous and next (28 x 28, radius 6, chevrons 15 at a 2 stroke at 62%), and
-  "Replace" (28 high, radius 6, the overlay at 8%, padding 0 10, 13 px at 62%).
+  "Replace" (since 2026-12-27 the shared buttons, 34 high; until then 28 high, radius 6, the
+  overlay at 8%, padding 0 10, 13 px at 62%).
   Every match on amber 32% with a 1 px edge of amber 60% (radius 3); the current
   match solid amber with dark text #1A1200. Replace (PROPOSAL, not in the design):
   a second row under the first in the same bar: the replacement field, "Replace" and
@@ -2060,14 +2171,15 @@ Edit
   21, radius 1, the accent, 6 above the bottom at the angle. Half-degree steps; a drag
   or the arrow keys.
 - The side pane 300, padding 21, with the shared section headings (since 2026-12-26; before,
-  tertiary, 13 below and 26 or 10 above): "Crop"; the ratios Free,
+  tertiary, 13 below and 26 or 10 above): "Crop"; since 2026-12-27 a
+  dropdown over the pane's width with the five ratios, before that the ratios Free,
   Original, 1:1, 3:2, 16:9: chips 29 high, radius 8, padding 0 9, 5 apart, 13/500
   secondary on the overlay at 8%, the chosen one the overlay at 12% with an edge of
   white 14% in the text token. "Light": Exposure, Contrast, Highlights,
   Shadows; "Colour": Saturation, Warmth. Each: the name 13 and the value 13
   secondary ("+12", "-24", "0") on a row, 10 below it the slider, 16 after it. At the
   bottom "Saving makes a copy next to the original." 13 secondary (two lines).
-- The centred slider (sash-ui `Node::centred`; its knob as in "ROWS AND SECTIONS"): the track 3 high, radius 2, the
+- The centred slider (now "SLIDER", with a middle; before): the track 3 high, radius 2, the
   overlay at 12%; the accent from the middle to the knob; a mark 1 x 9 in the secondary
   token at the middle; the knob 13, white. -100 to +100, a step a press.
 SYSTEM MONITOR (owner, 2026-12-15, from the mockups 26 "System monitor (processes,
@@ -2123,8 +2235,8 @@ details, CPU, memory)", 27 "System monitor disks, network, graphics, startup" an
 - The details pane 340 wide, the page token, a hairline on its left, padding 21: the
   icon 55, gap 13, the name 17/600 and its state 13 (amber when not responding, else
   secondary) 2 below; a note 13, line 1.5, secondary, margin 16 0 13; Keep waiting
-  and Force quit (flex, 34 high, radius 8, gap 8, 13/600: white 8%, and the danger
-  fill) 21 above the charts; two chart cards (flex, gap 8, radius 8, white 8%,
+  and Force quit (flex; since 2026-12-27 the shared plain and danger buttons, before
+  that 13/600 on white 8% and the danger fill) 21 above the charts; two chart cards (flex, gap 8, radius 8, white 8%,
   padding 10 13 0: the name 13 secondary, the figure 13/600, a chart 55 high across
   the card) 16 above the facts; facts 34 high with a hairline on top (name 13
   secondary, value 13): Process ID, User, Started, Threads, Installed from,

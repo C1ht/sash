@@ -22,7 +22,12 @@ use std::{
 };
 
 use sash_files::ops::Trashed;
-use sash_ui::{Input, Key, Pointer, anim, controls, input::Modifiers, tree::Painter};
+use sash_ui::{
+    Input, Key, Pointer, anim,
+    controls::{self},
+    input::Modifiers,
+    tree::Painter,
+};
 
 use super::storage::{Action, PIECES};
 use super::*;
@@ -810,21 +815,8 @@ impl SettingsApp {
         let id = if running {
             controls::add_button(&mut self.ui, row, "Stop", controls::Tone::Plain, None)
         } else {
-            let id = self.ui.add(
-                row,
-                Node::stack()
-                    .width(Size::Fixed(ROW))
-                    .height(Size::Fixed(ROW))
-                    .align(Align::Center)
-                    .fill(Paint::Overlay(Overlay::Pressed))
-                    .radius(ROW_RADIUS)
-                    .pressable("Count again"),
-            );
-            self.ui.add(
-                id,
-                Node::icon(self.symbol(Symbol::Restart)).icon_size(GLYPH_17),
-            );
-            id
+            let glyph = self.symbol(Symbol::Restart);
+            self.ui.add(row, Node::icon_button(glyph, "Count again"))
         };
         self.targets
             .push((id, target(if running { Act::Stop } else { Act::Again })));

@@ -175,6 +175,8 @@ fn cross(size: Size, content: i32, align: Align, start: i32, space: i32) -> (i32
 struct Clip {
     port: Option<(NodeId, Rect)>,
     inner: Option<Rect>,
+    /// What sticks that it is in (`Node::sticks`).
+    stuck: Option<NodeId>,
 }
 
 impl Clip {
@@ -199,6 +201,8 @@ fn place(
     node.clip = clip.whole();
     node.port = clip.port.map(|(id, _)| id);
     node.port_clip = clip.inner;
+    node.stuck_in = clip.stuck;
+    node.pin = None;
     let shown = node.clip.map_or(frame, |c| cut(frame, c));
     node.rect = shown;
     let Kind::Container(c) = &node.kind else {
@@ -225,6 +229,7 @@ fn place(
                 Clip {
                     port: Some((id, shown)),
                     inner: None,
+                    stuck: None,
                 },
             )
         }
@@ -348,6 +353,24 @@ fn place(
         let Some(n) = tree.get(child) else { continue };
         let (x, y) = n.at.unwrap_or_default();
         let (cw, ch) = content[&child];
+        if let Some((until, (port, _))) = n.sticks.zip(inner_clip.port) {
+            let h = fixed_or(n.height, ch);
+            let top = tree.get(port).map_or(0, |p| p.frame.y);
+            let offset = tree.offset_of(port);
+            let start = area.y + y + offset - top;
+            let pin = (start, start + (until - h).max(0));
+            let rect = Rect::new(area.x, top + stuck_at(pin, offset as f32) as i32, area.w, h);
+            let clip = Clip {
+                inner: None,
+                stuck: Some(child),
+                ..inner_clip
+            };
+            place(tree, child, rect, clip, content);
+            if let Some(n) = tree.get_mut(child) {
+                n.pin = Some(pin);
+            }
+            continue;
+        }
         let rect = Rect::new(
             area.x + x,
             area.y + y,
@@ -357,6 +380,12 @@ fn place(
         let (frame, clip) = fit(rect, area, inner_clip, scroll.is_some());
         place(tree, child, frame, clip, content);
     }
+}
+
+/// How far below the top of its scroll container something that sticks is, at `offset`: at
+/// its place, at the top, or pushed out over it.
+pub(crate) fn stuck_at((start, end): (i32, i32), offset: f32) -> f32 {
+    (start as f32 - offset).max((end as f32 - offset).min(0.0))
 }
 
 /// A child's frame and clip from the rectangle its parent gave it in `area` (the

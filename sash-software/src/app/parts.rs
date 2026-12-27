@@ -11,18 +11,18 @@ use sash_theme::Brand;
 use sash_ui::{
     Canvas, IconRaster, IconSource, Rect, Symbol, Text,
     canvas::{ShadowMask, to_device},
+    controls::{self, Push, Tone},
     icon::{IconLoader, IconPath, loader::SymbolIcon},
     theme::{Overlay, TextLevel},
     tree::{AccessRole, Align, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
 };
 
-use super::{Fetched, Page, SIDEBAR, SoftwareApp, Target, insets};
+use super::{Fetched, Menu, Over, Page, SIDEBAR, SoftwareApp, Target, insets};
 use crate::{
     catalog::{Category, Listing},
     online,
 };
 
-const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
 const GLYPH: i32 = 17;
 const ROW: i32 = 34;
@@ -307,7 +307,7 @@ impl SoftwareApp {
         id
     }
 
-    /// A 34-high button of the page (white 8%, radius 8), a glyph after its label.
+    /// A button of the page.
     pub(super) fn button(
         &mut self,
         parent: NodeId,
@@ -315,23 +315,21 @@ impl SoftwareApp {
         glyph: Option<Symbol>,
         target: Target,
     ) -> NodeId {
-        let label = label.into();
-        let id = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, if glyph.is_some() { 10 } else { 16 }, 0, 16))
-                .spacing(8)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable(label.clone()),
-        );
-        self.say(id, label, TextStyle::LABEL, TextLevel::Primary);
+        let mut push = Push::new(label, Tone::Plain);
         if let Some(glyph) = glyph {
-            self.glyph(id, glyph, 15, TextLevel::Secondary);
+            push = push.glyph(self.symbol(glyph));
         }
+        let id = controls::add_push(&mut self.ui, parent, push);
         self.targets.push((id, target));
+        id
+    }
+
+    /// The button that opens the list of orders, `label` the one chosen.
+    pub(super) fn sort_button(&mut self, parent: NodeId, label: &'static str) -> NodeId {
+        let open = self.over == Some(Over::Menu(Menu::Sort));
+        let push = Push::new(label, Tone::Plain);
+        let id = controls::add_menu_button(&mut self.ui, parent, push, open, &self.loader);
+        self.targets.push((id, Target::Menu(Menu::Sort)));
         id
     }
 

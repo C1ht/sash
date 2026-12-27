@@ -35,7 +35,7 @@ use std::{
 
 use accesskit::{
     Action as AxAction, ActionData, ActionHandler, ActionRequest, ActivationHandler,
-    DeactivationHandler, Node as AxNode, NodeId as AxId, Rect as AxRect, Role as AxRole,
+    DeactivationHandler, HasPopup, Node as AxNode, NodeId as AxId, Rect as AxRect, Role as AxRole,
     TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 
@@ -587,7 +587,7 @@ impl Builder<'_> {
         } else if !name.is_empty() {
             out.set_label(name.to_owned());
         }
-        if node.is_interactive() && tree.is_disabled(id) {
+        if node.is_interactive() && (tree.is_disabled(id) || node.is_busy()) {
             out.set_disabled();
         }
         if tree.is_focusable(id) {
@@ -638,8 +638,20 @@ impl Builder<'_> {
                     out.set_selected(on);
                 }
             } else {
-                out.set_toggled(if on { Toggled::True } else { Toggled::False });
+                out.set_toggled(if access.is_some_and(|a| a.mixed) {
+                    Toggled::Mixed
+                } else if on {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
             }
+        }
+        if access.is_some_and(|a| a.opens_menu) {
+            out.set_has_popup(HasPopup::Menu);
+        }
+        if access.is_some_and(|a| a.busy) {
+            out.set_busy();
         }
         match &node.kind {
             Kind::Slider(s) => {
@@ -773,6 +785,31 @@ mod tests {
         b.nodes
             .iter()
             .find(|(_, n)| n.label() == Some(label) || n.value() == Some(label))
+    }
+
+    /// A checkbox that stands for several things says "some", a menu button that it has a
+    /// menu and whether it is open, and one at work that it is busy.
+    #[test]
+    fn some_a_menu_and_at_work_are_said() {
+        use crate::controls::{self, Push, Tick, Tone};
+        let icons = std::rc::Rc::new(std::cell::RefCell::new(crate::icon::IconLoader::system()));
+        let mut ui = page(false);
+        let root = ui.root();
+        controls::add_checkbox(&mut ui, root, "All", Tick::Some, &icons);
+        let menu = Push::new("New", Tone::Plain);
+        controls::add_menu_button(&mut ui, root, menu, true, &icons);
+        let busy = Push::new("Installing", Tone::Plain).working(true);
+        controls::add_push(&mut ui, root, busy);
+        ui.resize(400, 600);
+        let update = nodes(&ui);
+        let named = |name: &str| {
+            let mut all = update.nodes.iter().map(|(_, n)| n);
+            all.find(|n| n.label() == Some(name)).unwrap()
+        };
+        assert_eq!(named("All").toggled(), Some(Toggled::Mixed));
+        assert_eq!(named("New").has_popup(), Some(HasPopup::Menu));
+        assert_eq!(named("New").is_expanded(), Some(true));
+        assert!(named("Installing").is_busy() && named("Installing").is_disabled());
     }
 
     #[test]

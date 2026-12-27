@@ -8,11 +8,11 @@
 //! name and the drive from crate::probe::hardware, on the worker.
 
 #[allow(unused_imports)]
-use super::system::*;
-#[allow(unused_imports)]
 use super::*;
 #[allow(unused_imports)]
 use crate::sources::{memory_size, size};
+#[allow(unused_imports)]
+use sash_ui::controls::{self, Tone};
 
 use super::jobs::Ask;
 
@@ -106,7 +106,7 @@ impl SettingsApp {
             format!("Version {VERSION}"),
             Some(("A Wayland desktop. Licensed under Apache-2.0.").into()),
         );
-        let copy = self.ui.add(row, Node::button("Copy details"));
+        let copy = controls::add_button(&mut self.ui, row, "Copy details", Tone::Plain, None);
         self.targets
             .push((copy, Target::Act(PageAction::About(Action::Copy))));
         if self.own.about.copied {

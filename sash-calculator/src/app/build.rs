@@ -5,7 +5,9 @@
 //! the menus.
 
 use sash_ui::{
-    Text, Ui, rows,
+    Text, Ui,
+    controls::{self, Push, Tone},
+    rows,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
     window_bar::{self, Bar, Built, Button, HEIGHT as BAR, Thing},
@@ -23,7 +25,6 @@ use crate::{
 const HEAD: i32 = 55;
 const BUTTON: i32 = 34;
 const RADIUS: f32 = 8.0;
-const CHEVRON: i32 = 15;
 const DISPLAY_PADDING: i32 = 21;
 const EXPRESSION_LINE: i32 = 21;
 const RESULT_LINE: i32 = 64;
@@ -590,22 +591,10 @@ impl CalcApp {
         self.ui
             .add(head, Node::label("History").text_style(dm(13.0, 600)));
         self.ui.add(head, Node::spacer());
-        let clear = self.ui.add(
-            head,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 8, 0, 8))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable("Clear history")
-                .disabled(self.history.entries.is_empty()),
-        );
-        self.ui.add(
-            clear,
-            Node::label("Clear")
-                .text_style(dm(13.0, 500))
-                .level(TextLevel::Secondary),
-        );
+        let clear = Push::new("Clear", Tone::Bare)
+            .named("Clear history")
+            .disabled(self.history.entries.is_empty());
+        let clear = controls::add_push(&mut self.ui, head, clear);
         self.targets.push((clear, Control::ClearHistory));
         let list = self.ui.add(
             pane,
@@ -734,23 +723,10 @@ impl CalcApp {
                 .height(Size::Fixed(BUTTON))
                 .align(Align::Center),
         );
-        let picker = self.ui.add(
-            top,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 8, 0, 12))
-                .spacing(5)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable(format!("Convert: {}", self.kind.label())),
-        );
-        self.ui.add(
-            picker,
-            Node::label(self.kind.label()).text_style(dm(13.0, 500)),
-        );
-        let chevron = self.glyph(Glyph::Chevron, CHEVRON, TextLevel::Secondary);
-        self.ui.add(picker, chevron);
+        let picker = Push::new(self.kind.label(), Tone::Plain)
+            .named(format!("Convert: {}", self.kind.label()));
+        let open = self.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Kind);
+        let picker = controls::add_menu_button(&mut self.ui, top, picker, open, &self.icons);
         self.targets.push((picker, Control::KindMenu));
         self.ui.add(top, Node::spacer());
         if let Some(note) = self.rates_note() {

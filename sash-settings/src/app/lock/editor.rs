@@ -15,8 +15,11 @@
 
 use sash_shell::lock_presets::{Kind, Place, Placed, Preset, Span, geometry};
 use sash_ui::{
-    Align, Input, Key, Node, NodeId, Paint, Pointer, Size, TextStyle, controls::MenuItem,
-    icon::Symbol, theme::TextLevel,
+    Align, Input, Key, Node, NodeId, Paint, Pointer, Size, TextStyle,
+    controls::MenuItem,
+    controls::{self, Push, Tone},
+    icon::Symbol,
+    theme::TextLevel,
 };
 
 use super::super::{
@@ -236,7 +239,11 @@ impl SettingsApp {
         }
         let row = rows::add_row(&mut self.ui, group);
         self.text_pair(row, "Start over", Some("Back to Music only"));
-        let reset = self.ui.add(row, Node::button("Reset").named("Start over"));
+        let reset = controls::add_push(
+            &mut self.ui,
+            row,
+            Push::new("Reset", Tone::Plain).named("Start over"),
+        );
         self.targets.push((reset, act(Action::StartOver)));
     }
 

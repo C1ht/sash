@@ -140,14 +140,25 @@ pub enum SortBy {
     Name,
     Modified,
     Size,
+    Kind,
 }
 
 impl SortBy {
+    pub fn folders_first(self) -> bool {
+        self != SortBy::Modified
+    }
+
+    /// The way it starts: names and kinds from the first, the newest and the largest first.
+    pub fn starts_ascending(self) -> bool {
+        matches!(self, SortBy::Name | SortBy::Kind)
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             SortBy::Name => "name",
             SortBy::Modified => "modified",
             SortBy::Size => "size",
+            SortBy::Kind => "kind",
         }
     }
 
@@ -156,24 +167,29 @@ impl SortBy {
             "name" => Some(SortBy::Name),
             "modified" => Some(SortBy::Modified),
             "size" => Some(SortBy::Size),
+            "kind" => Some(SortBy::Kind),
             _ => None,
         }
     }
 }
 
-/// Sorts folders first, then by `by` (ties by name), ascending or not.
+/// Sorts as `compare` does.
 pub fn sort(entries: &mut [Entry], by: SortBy, ascending: bool) {
     entries.sort_by(|a, b| compare(a, b, by, ascending));
 }
 
-/// The order `sort` uses: folders first (in both directions), then `by`, ties by name.
+/// By `by`, ties by name. Folders come first (in both directions), but by date they stand
+/// among the files by their own (owner, 2026-12-26).
 pub fn compare(a: &Entry, b: &Entry, by: SortBy, ascending: bool) -> Ordering {
-    let folders = (b.kind == Kind::Folder).cmp(&(a.kind == Kind::Folder));
-    if folders != Ordering::Equal {
-        return folders;
+    if by.folders_first() {
+        let folders = (b.kind == Kind::Folder).cmp(&(a.kind == Kind::Folder));
+        if folders != Ordering::Equal {
+            return folders;
+        }
     }
     let order = match by {
-        SortBy::Name => Ordering::Equal,
+        // A kind is more than an entry knows (groups.rs).
+        SortBy::Name | SortBy::Kind => Ordering::Equal,
         SortBy::Modified => a.modified.cmp(&b.modified),
         SortBy::Size => a.size.cmp(&b.size),
     }
@@ -341,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn sorts_by_size_and_date_with_folders_first() {
+    fn folders_are_first_except_by_date() {
         let e = |name: &str, kind, size, modified| Entry {
             name: name.into(),
             kind,
@@ -360,8 +376,12 @@ mod tests {
         assert_eq!(names(&v), ["dir", "small", "big"]);
         sort(&mut v, SortBy::Size, false);
         assert_eq!(names(&v), ["dir", "big", "small"]);
+        sort(&mut v, SortBy::Name, false);
+        assert_eq!(names(&v), ["dir", "small", "big"]);
         sort(&mut v, SortBy::Modified, true);
-        assert_eq!(names(&v), ["dir", "big", "small"]);
+        assert_eq!(names(&v), ["big", "dir", "small"]);
+        sort(&mut v, SortBy::Modified, false);
+        assert_eq!(names(&v), ["small", "dir", "big"]);
         assert!(matches(&"Budget 2026.ods".into(), "budget"));
         assert!(!matches(&"Budget".into(), "x"));
     }

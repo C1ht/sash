@@ -46,7 +46,8 @@ pub const SYSTEM_THEME: &str = "Adwaita";
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Source {
-    Symbol(Symbol),
+    /// A glyph and its line, in hundredths on the 24 grid.
+    Symbol(Symbol, u16),
     Name(IconName, u32),
     Path(IconPath),
     /// An app's own folder ([`IconLoader::app_file`]): kept apart from `Path`, whose
@@ -294,8 +295,13 @@ impl IconLoader {
 
     /// A first-party chrome icon (a mask).
     pub fn symbol(&mut self, symbol: Symbol, px: u32) -> Rc<IconRaster> {
-        self.get(Source::Symbol(symbol), px, |loader, px| {
-            loader.svg(symbol.svg(), px).map(mask)
+        self.symbol_lined(symbol, super::symbols::LINE, px)
+    }
+
+    /// The same with another line than the usual one.
+    fn symbol_lined(&mut self, symbol: Symbol, line: u16, px: u32) -> Rc<IconRaster> {
+        self.get(Source::Symbol(symbol, line), px, |loader, px| {
+            loader.svg(&symbol.lined(line), px).map(mask)
         })
     }
 
@@ -436,7 +442,7 @@ impl IconLoader {
         load: impl FnOnce(&mut Self, u32) -> Option<IconRaster>,
     ) -> Rc<IconRaster> {
         let px = px.clamp(1, super::MAX_ICON_PX);
-        let is_fallback = source == Source::Symbol(Symbol::App);
+        let is_fallback = source == Source::Symbol(Symbol::App, super::symbols::LINE);
         match self.lookup(source, px, load) {
             Some(raster) => raster,
             None if is_fallback => Rc::new(IconRaster::Mask(vec![0; (px * px) as usize])),
@@ -534,17 +540,40 @@ fn mask(pixmap: Pixmap) -> IconRaster {
 pub struct SymbolIcon {
     loader: Rc<RefCell<IconLoader>>,
     symbol: Symbol,
+    line: u16,
 }
 
 impl SymbolIcon {
     pub fn new(loader: Rc<RefCell<IconLoader>>, symbol: Symbol) -> Rc<Self> {
-        Rc::new(Self { loader, symbol })
+        Self::lined(loader, symbol, super::symbols::LINE)
+    }
+
+    /// With another line than the usual one, in hundredths on the 24 grid.
+    pub fn lined(loader: Rc<RefCell<IconLoader>>, symbol: Symbol, line: u16) -> Rc<Self> {
+        Rc::new(Self {
+            loader,
+            symbol,
+            line,
+        })
+    }
+}
+
+/// The ring of something at work (docs/design.md, "BUTTONS"): a pale round and a quarter
+/// of it full, in the tint it is given.
+pub struct WorkingRing;
+
+impl IconSource for WorkingRing {
+    fn raster(&self, px: u32, _scale: f32) -> Option<Rc<IconRaster>> {
+        const RING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity=".22"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>"##;
+        let drawn = super::svg::render(RING, px, super::svg::GUARD).ok()?;
+        Some(Rc::new(mask(drawn)))
     }
 }
 
 impl IconSource for SymbolIcon {
     fn raster(&self, px: u32, _scale: f32) -> Option<Rc<IconRaster>> {
-        Some(self.loader.borrow_mut().symbol(self.symbol, px))
+        let mut loader = self.loader.borrow_mut();
+        Some(loader.symbol_lined(self.symbol, self.line, px))
     }
 }
 

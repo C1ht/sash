@@ -12,7 +12,7 @@ use sash_ui::{
 };
 
 use super::{
-    BAR, Fetched, Job, LIST, Menu, Outcome, Page, SoftwareApp, Target, insets,
+    BAR, Fetched, Job, LIST, Outcome, Page, SoftwareApp, Target, insets,
     parts::{self, Pill, SMALL, STAR, count, date, hairline, size_text, space, time_left},
 };
 use crate::{
@@ -820,8 +820,7 @@ impl SoftwareApp {
         let (page, width) = self.page_column(content);
         let head = self.sub_head(page, id, "Ratings and reviews");
         let sort = REVIEW_SORTS.get(self.seen.sort).copied().unwrap_or("");
-        let menu = Target::Menu(Menu::Sort);
-        self.button(head, sort, Some(Symbol::ChevronDown), menu);
+        self.sort_button(head, sort);
         let one = width < ONE_COLUMN;
         let row = self.ui.add(
             page,

@@ -14,7 +14,10 @@ use sash_shell::system::{
     },
 };
 use sash_text::ClientText;
-use sash_ui::{Node, NodeId, Text};
+use sash_ui::{
+    Node, NodeId, Text,
+    controls::{self, Push, Tone},
+};
 
 #[allow(unused_imports)]
 use super::*;
@@ -223,17 +226,23 @@ impl SettingsApp {
             );
             self.targets.push((field, Target::SaveName));
             self.host.name_field = Some(field);
-            let save = self
-                .ui
-                .add(row, Node::button("Save").accent().disabled(busy));
+            let save = controls::add_push(
+                &mut self.ui,
+                row,
+                Push::new("Save", Tone::Accent).disabled(busy),
+            );
             self.targets.push((save, Target::SaveName));
-            let cancel = self.ui.add(row, Node::button("Cancel").disabled(busy));
+            let cancel = controls::add_push(
+                &mut self.ui,
+                row,
+                Push::new("Cancel", Tone::Plain).disabled(busy),
+            );
             self.targets.push((cancel, Target::Rename(false)));
         } else {
             let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Name", Some("How this computer shows on the network"));
             rows::add_value(&mut self.ui, row, Text::Client(name));
-            let rename = self.ui.add(row, Node::button("Rename"));
+            let rename = controls::add_button(&mut self.ui, row, "Rename", Tone::Plain, None);
             self.targets.push((rename, Target::Rename(true)));
         }
         let note = if busy {

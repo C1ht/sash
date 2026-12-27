@@ -358,7 +358,9 @@ impl Shell {
     }
 
     /// Each dock whose side changed is made again on its new edge (its layout turns
-    /// with it); menus, popovers and drags placed over the old tiles close.
+    /// with it); menus, popovers and drags placed over the old tiles close. The saved side
+    /// comes before `start`, which makes the surfaces: made here too, that first one
+    /// stayed for the whole session, empty glass with a zone of its own (2026-12-27).
     pub(super) fn sync_dock_sides(&mut self, ctl: &mut Ctl) {
         let sides: Vec<Side> = (0..self.docks.len())
             .map(|k| self.side_of_dock(k))
@@ -384,8 +386,10 @@ impl Shell {
             slot.size = (0, 0);
         }
         self.refresh_dock(ctl);
-        for &k in &changed {
-            self.make_dock_surface(k, ctl);
+        if self.started {
+            for &k in &changed {
+                self.make_dock_surface(k, ctl);
+            }
         }
         if self.launcher_open {
             self.close_launcher(ctl);

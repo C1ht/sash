@@ -14,6 +14,7 @@ use std::{
 use sash_ui::{
     Canvas, Edges, IconRaster, IconSource, Keyboard, Layer, Node, NodeId, Panel, PanelSpec,
     Rect as UiRect, Size, Surface, Theme, Ui, UiEvent,
+    controls::{self, Tone},
     tree::{Align, Insets},
 };
 use smithay::backend::input::{ButtonState, KeyState};
@@ -69,7 +70,7 @@ fn ui() -> (Ui, Ids) {
     let icon: Rc<dyn IconSource> = Rc::new(Square);
     let files = ui.add(apps, Node::icon_button(icon.clone(), "Files"));
     let terminal = ui.add(apps, Node::icon_button(icon, "Terminal"));
-    let open = ui.add(root, Node::button("Open"));
+    let open = controls::add_button(&mut ui, root, "Open", Tone::Plain, None);
     ui.add(root, Node::label("Sash test panel"));
     assert!(ui.issues().is_empty());
     (

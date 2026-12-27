@@ -9,8 +9,9 @@ use sash_theme::{CalendarColor, Color};
 use sash_ui::{
     AccessRole, Canvas, Rect, Symbol, Text, TextStyle,
     canvas::to_device,
+    controls::{self},
     icon::loader::SymbolIcon,
-    theme::{Overlay, TextLevel, color},
+    theme::{TextLevel, color},
     tree::{Align, Node, NodeId, Paint, Painter, Size},
 };
 
@@ -22,8 +23,6 @@ use crate::{
 
 pub const CONTROL: i32 = 34;
 pub const RADIUS: f32 = 8.0;
-/// Glyphs: in buttons, and before a card's rows.
-pub const GLYPH: i32 = 15;
 pub const ROW_GLYPH: i32 = 17;
 /// A line of an event.
 const LINE: i32 = 18;
@@ -250,57 +249,16 @@ impl CalendarApp {
             .add(parent, Node::label(text).text_style(style).level(level))
     }
 
-    /// A 34 x 34 button of white 8% with a glyph.
-    pub(super) fn square(
-        &mut self,
-        parent: NodeId,
-        target: Target,
-        symbol: Symbol,
-        name: &'static str,
-    ) -> NodeId {
-        let icon = self.symbol(symbol);
-        let id = self.add(
-            parent,
-            target,
-            Node::stack()
-                .width(Size::Fixed(CONTROL))
-                .height(Size::Fixed(CONTROL))
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(RADIUS)
-                .pressable(name),
-        );
-        self.ui.add(id, Node::icon(icon).icon_size(GLYPH));
-        id
-    }
-
-    /// A button without a fill: a glyph in a square.
-    pub(super) fn bare_square(
+    /// A button that is only a glyph.
+    pub(super) fn icon_button(
         &mut self,
         parent: NodeId,
         target: Target,
         symbol: Symbol,
         name: impl Into<Text>,
-        size: i32,
     ) -> NodeId {
-        let icon = self.symbol(symbol);
-        let id = self.add(
-            parent,
-            target,
-            Node::stack()
-                .width(Size::Fixed(size))
-                .height(Size::Fixed(size))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(name),
-        );
-        self.ui.add(
-            id,
-            Node::icon(icon)
-                .icon_size(GLYPH)
-                .level(TextLevel::Secondary),
-        );
-        id
+        let node = Node::icon_button(self.symbol(symbol), name);
+        self.add(parent, target, node)
     }
 
     pub(super) fn button(
@@ -315,26 +273,30 @@ impl CalendarApp {
         id
     }
 
-    /// A tick box of 17 in a calendar's colour, with its tick or as an outline.
+    /// A plain button of `width`, its words in the middle.
+    pub(super) fn wide_button(
+        &mut self,
+        parent: NodeId,
+        target: Target,
+        label: &'static str,
+        width: i32,
+    ) {
+        let tone = controls::Tone::Plain;
+        let id = controls::add_button(&mut self.ui, parent, label, tone, Some(width));
+        self.targets.push((id, target));
+    }
+
+    /// A tick box in a calendar's colour.
     pub(super) fn tick_box(&mut self, parent: NodeId, c: CalendarColor, on: bool) {
-        let mut node = Node::stack()
-            .width(Size::Fixed(17))
-            .height(Size::Fixed(17))
-            .align(Align::Center)
-            .radius(5.0);
-        node = if on {
-            node.fill(Paint::Token(c.color()))
-        } else {
-            node.ring(Paint::Token(self.color_line(c)), 2.0)
-        };
-        let id = self.ui.add(parent, node);
-        if on {
-            let tick = self.symbol(Symbol::Check);
-            let ink = self.theme.tokens.calendar().on_color;
-            self.ui.add(
-                id,
-                Node::icon(tick).icon_size(12).level(TextLevel::Fixed(ink)),
-            );
+        let color = self.tick_color(c);
+        controls::add_tick_box(&mut self.ui, parent, on.into(), Some(color), &self.loader);
+    }
+
+    pub(super) fn tick_color(&self, c: CalendarColor) -> controls::TickColor {
+        controls::TickColor {
+            fill: c.color(),
+            line: self.color_line(c),
+            ink: self.theme.tokens.calendar().on_color,
         }
     }
 

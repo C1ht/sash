@@ -9,7 +9,9 @@ mod common;
 use std::time::Duration;
 
 use sash_ui::{
-    Canvas, Key, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, UiEvent, View, tree::Insets,
+    Canvas, Key, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, UiEvent, View,
+    controls::{self, Tone},
+    tree::Insets,
 };
 
 const T: Duration = Duration::ZERO;
@@ -29,7 +31,7 @@ fn window(rows: usize, size: (u32, u32)) -> (Ui, Vec<NodeId>) {
             .height(Size::Fixed(55))
             .padding(Insets::all(10)),
     );
-    ui.add(bar, Node::button("Back"));
+    controls::add_button(&mut ui, bar, "Back", Tone::Plain, None);
     let page = ui.add(
         root,
         Node::column()
@@ -41,9 +43,12 @@ fn window(rows: usize, size: (u32, u32)) -> (Ui, Vec<NodeId>) {
     );
     let mut buttons = Vec::new();
     for i in 0..rows {
-        buttons.push(ui.add(
+        buttons.push(controls::add_button(
+            &mut ui,
             page,
-            Node::button(format!("Row {i}")).height(Size::Fixed(34)),
+            format!("Row {i}"),
+            Tone::Plain,
+            None,
         ));
     }
     View::configure(&mut ui, size);
@@ -151,10 +156,7 @@ fn the_offset_survives_the_page_built_again_and_is_kept_in_range() {
         ui.remove(r);
     }
     for i in 0..20 {
-        ui.add(
-            page,
-            Node::button(format!("Row {i}")).height(Size::Fixed(34)),
-        );
+        controls::add_button(&mut ui, page, format!("Row {i}"), Tone::Plain, None);
     }
     ui.end_batch();
     assert_eq!(ui.scroll_offset("test.page").unwrap().0, 100);
@@ -184,7 +186,7 @@ fn content_too_tall_for_a_plain_column_is_cut_not_piled() {
             Node::label(format!("Line {i}")).height(Size::Fixed(20)),
         ));
     }
-    let below = ui.add(root, Node::button("Below"));
+    let below = controls::add_button(&mut ui, root, "Below", Tone::Plain, None);
     View::configure(&mut ui, (300, 200));
     assert!(ui.layout_issues().is_empty(), "{:?}", ui.layout_issues());
     // Lines 0-4 show, line 5 onwards keep their place below the column and show

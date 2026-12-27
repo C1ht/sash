@@ -7,6 +7,8 @@ use sash_settings::app::{Page, SettingsApp, WINDOW};
 use sash_settings::pick::Picked;
 use sash_ui::{Canvas, Rect, View};
 
+mod switches;
+
 fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
@@ -1989,6 +1991,7 @@ fn date_and_time() {
     // or its city.
     let _ = press_named(&mut app, "Time zone");
     let _ = draw(&mut app);
+    View::frame(&mut app.ui, std::time::Duration::ZERO);
     app.ui.advance(std::time::Duration::from_secs(5));
     golden("settings-date-time-zones-dark-x1", &draw(&mut app), w, h);
     let search = named(&app, "Search time zone").expect("a long list");
@@ -3846,4 +3849,78 @@ fn our_words_are_not_cut() {
         }
     }
     assert!(cut.is_empty(), "{}", cut.join("\n"));
+}
+
+/// Every switch of every page and sub-page slides (docs/design.md, "SWITCH"): the lock
+/// screen's are in lock.rs, the VPNs' and the hotspot's in network.rs.
+#[test]
+fn every_switch_slides() {
+    use sash_settings::app::{PAGES, made_up_state};
+    let mut walked = switches::Walked::default();
+    let mut go = |make: &dyn Fn() -> SettingsApp| switches::walk(make, &mut walked);
+    let clock = |mut app: SettingsApp| {
+        app.values.insert("clock.24_hour".into(), "on".into());
+        app.values
+            .insert("software.auto_update".into(), "off".into());
+        app.values
+            .insert("notifications.sounds".into(), "on".into());
+        app.set_host(Some(made_up_state(
+            "Europe/Copenhagen",
+            &["Europe/Copenhagen", "UTC"],
+            true,
+            "made-up-desk",
+        )));
+        app
+    };
+    for page in PAGES {
+        for sub in [None, Some(1), Some(2), Some(3), Some(4)] {
+            if sub.is_some() && page != Page::Privacy {
+                continue;
+            }
+            go(&|| {
+                let mut app = clock(sample());
+                app.page = page;
+                app.sub = sub;
+                app.rebuild();
+                app
+            });
+        }
+    }
+    go(&sound_app);
+    go(&network_app);
+    go(&bluetooth_app);
+    go(&displays_app);
+    assert!(walked.jumped.is_empty(), "{:#?}", walked.jumped);
+    assert_eq!(walked.waiting, ["Set the time automatically"]);
+    // A switch added to a page is counted here (Night light is on both Displays).
+    assert_eq!(walked.slid.len(), 31, "{:#?}", walked.slid);
+
+    // The system's answer comes later, however long it takes.
+    let mut app = clock(sample());
+    app.page = Page::DateTime;
+    app.rebuild();
+    app.set_size(WINDOW);
+    switches::sliding::frame(&mut app.ui, 1000);
+    let _ = press_named(&mut app, "Set the time automatically");
+    switches::sliding::frame(&mut app.ui, 1300);
+    let zones = ["Europe/Copenhagen", "UTC"];
+    app.set_host(Some(made_up_state(zones[0], &zones, false, "made-up-desk")));
+    assert!(switches::sliding::slides(
+        &mut app.ui,
+        "Set the time automatically",
+        9000
+    ));
+}
+
+/// A page newly opened has its switches at their places.
+#[test]
+fn a_page_opened_shows_its_switches_at_rest() {
+    let mut app = sample();
+    app.page = Page::Desktop;
+    app.rebuild();
+    app.set_size(WINDOW);
+    switches::sliding::frame(&mut app.ui, 1000);
+    app.page = Page::Appearance;
+    app.rebuild();
+    assert!(!app.ui.animating());
 }

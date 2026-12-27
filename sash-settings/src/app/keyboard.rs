@@ -6,7 +6,7 @@
 use super::shortcuts::SHORTCUTS;
 #[allow(unused_imports)]
 use super::*;
-use sash_ui::controls;
+use sash_ui::controls::{self, Push, Tone};
 
 /// Shortcuts shown a page (what fits the window's least height with Back and the page
 /// buttons).
@@ -147,11 +147,9 @@ impl SettingsApp {
                 .named("Layouts"),
         );
         for layout in shown {
-            let mut button = Node::button(layout.description.clone());
-            if layout.code == current {
-                button = button.accent();
-            }
-            let id = self.ui.add(list, button);
+            let button = Push::new(layout.description.clone(), Tone::Bare);
+            let button = button.chosen(layout.code == current);
+            let id = controls::add_push(&mut self.ui, list, button);
             self.targets
                 .push((id, Target::Set("keyboard.layout", layout.code)));
         }
@@ -203,14 +201,18 @@ impl SettingsApp {
                     .align(sash_ui::Align::Center)
                     .width(Size::Flex(1)),
             );
-            let previous = self
-                .ui
-                .add(nav, Node::button("Previous").disabled(page == 0));
+            let previous = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Previous", Tone::Plain).disabled(page == 0),
+            );
             self.targets
                 .push((previous, Target::Shortcuts(Some(page.saturating_sub(1)))));
-            let next = self
-                .ui
-                .add(nav, Node::button("Next").disabled(page + 1 == pages));
+            let next = controls::add_push(
+                &mut self.ui,
+                nav,
+                Push::new("Next", Tone::Plain).disabled(page + 1 == pages),
+            );
             self.targets
                 .push((next, Target::Shortcuts(Some((page + 1).min(pages - 1)))));
             self.gallery_nav = Some((previous, next));

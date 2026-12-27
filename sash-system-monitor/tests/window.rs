@@ -1437,11 +1437,22 @@ fn adding_a_startup_app() {
     assert!(!copy.exists());
     assert_eq!(a.startups().len(), 1);
     assert!(a.control("Undo adding the app").is_none());
+    // A switch slides (docs/design.md, "SWITCH").
+    click(&mut a, "Search startup apps");
+    for _ in 0..4 {
+        send(&mut a, Input::Key(Key::Backspace));
+    }
+    sliding::frame(&mut a.ui, 1000);
+    click(&mut a, "Open at login: Quill");
+    let name = || sash_ui::Text::Client(sash_text::ClientText::from("Open at login: Quill"));
+    assert!(sliding::slides(&mut a.ui, name(), 5000));
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[path = "../../sash-ui/tests/support/gliding.rs"]
 mod gliding;
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
 
 /// Smooth scrolling (owner, 2026-12-26): the process list, in a low window so that it
 /// has somewhere to go.

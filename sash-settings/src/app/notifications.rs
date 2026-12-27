@@ -16,7 +16,7 @@
 //! asks, within 2 to 30 s).
 
 use sash_shell::notifications::{Rule, rules, rules_value};
-use sash_ui::controls::MenuItem;
+use sash_ui::controls::{self, MenuItem, Push, Tone};
 
 #[allow(unused_imports)]
 use super::*;
@@ -264,9 +264,10 @@ impl SettingsApp {
         }
         if pages > 1 {
             let row = rows::add_row(&mut self.ui, group);
-            let previous = self.ui.add(
+            let previous = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Previous")
+                Push::new("Previous", Tone::Plain)
                     .disabled(page == 0)
                     .named("Previous apps"),
             );
@@ -276,9 +277,10 @@ impl SettingsApp {
                     page.saturating_sub(1),
                 ))),
             ));
-            let next = self.ui.add(
+            let next = controls::add_push(
+                &mut self.ui,
                 row,
-                Node::button("Next")
+                Push::new("Next", Tone::Plain)
                     .disabled(page + 1 == pages)
                     .named("Next apps"),
             );

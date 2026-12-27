@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use sash_ui::{
     AccessRole, Node, NodeId, Size, Symbol, TextLevel, TextStyle,
-    controls::Tone,
+    controls::{self, Dropdown, Tone},
     theme::{Overlay, TextLevel as Level},
     tree::{Align, Paint},
     window_bar::{self, Bar, Built, Button, Choice, Entry, Field, Row, Thing},
@@ -14,7 +14,7 @@ use sash_ui::{
 
 use super::{
     BarMenu, CalendarApp, ListOf, SIDE, SIDEBAR, Target, View, What, client, insets,
-    parts::{CONTROL, GLYPH, RADIUS, ROW_GLYPH, gap},
+    parts::{CONTROL, RADIUS, ROW_GLYPH, gap},
 };
 use crate::date::Date;
 
@@ -240,13 +240,7 @@ impl CalendarApp {
                 .width(Size::Flex(1)),
         );
         if first {
-            self.bare_square(
-                row,
-                Target::Calendars,
-                Symbol::More,
-                "Your calendars",
-                CONTROL,
-            );
+            self.icon_button(row, Target::Calendars, Symbol::More, "Your calendars");
         }
         let calendars: Vec<_> = self
             .store
@@ -317,7 +311,10 @@ impl CalendarApp {
             } else {
                 Target::MiniStep(by)
             };
-            self.bare_square(head, target, symbol, name, CELL);
+            let node = Node::icon_button(self.symbol(symbol), name)
+                .width(Size::Fixed(CELL))
+                .height(Size::Fixed(CELL));
+            self.add(head, target, node);
         }
         let names = self.ui.add(parent, Node::row());
         for n in ["M", "T", "W", "T", "F", "S", "S"] {
@@ -440,9 +437,9 @@ impl CalendarApp {
                     .level(TextLevel::Secondary),
             );
         }
-        self.square(head, Target::Step(-1), Symbol::ChevronLeft, "Back");
+        self.icon_button(head, Target::Step(-1), Symbol::ChevronLeft, "Back");
         self.button(head, Target::Today, "Today", Tone::Plain);
-        self.square(head, Target::Step(1), Symbol::ChevronRight, "On");
+        self.icon_button(head, Target::Step(1), Symbol::ChevronRight, "On");
     }
 
     /// A button that opens a list: what is chosen and a chevron.
@@ -457,40 +454,25 @@ impl CalendarApp {
     ) -> NodeId {
         let value = value.into();
         let open = self.over.iter().any(|o| o.from == target);
-        let id = self.add(
-            parent,
-            target,
-            Node::row()
-                .width(if width > 0 {
-                    Size::Fixed(width)
-                } else {
-                    Size::Flex(1)
-                })
-                .height(Size::Fixed(CONTROL))
-                .padding(insets(0, 10, 0, 10))
-                .spacing(8)
-                .align(Align::Center)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .radius(RADIUS)
-                .pressable(name)
-                .access_role(AccessRole::ComboBox)
-                .value_text(value.clone())
-                .expanded(open),
-        );
-        if let Some(c) = color {
-            self.tick_box(id, c, true);
+        let d = Dropdown {
+            name: name.into(),
+            value,
+            icon: None,
+            width,
+            open,
+            bare: false,
+        };
+        let id = match color {
+            Some(c) => {
+                let c = self.tick_color(c);
+                controls::add_coloured_dropdown(&mut self.ui, parent, d, c, &self.loader)
+            }
+            None => controls::add_dropdown(&mut self.ui, parent, d, &self.loader),
+        };
+        if width == 0 {
+            self.ui.set_width(id, Size::Flex(1));
         }
-        self.ui.add(
-            id,
-            Node::label(value)
-                .text_style(TextStyle::LABEL)
-                .width(Size::Flex(1)),
-        );
-        let down = self.symbol(Symbol::ChevronDown);
-        self.ui.add(
-            id,
-            Node::icon(down).icon_size(GLYPH).level(Level::Secondary),
-        );
+        self.targets.push((id, target));
         id
     }
 }

@@ -798,7 +798,9 @@ fn install_open_remove_and_update() {
     click(&mut app, "Remove Stripes");
     assert!(app.idle());
     assert_eq!(app.ui.focused(), app.control("Cancel"));
+    sliding::frame(&mut app.ui, 1000);
     click(&mut app, "Also delete its data");
+    assert!(sliding::slides(&mut app.ui, "Also delete its data", 2000));
     click(&mut app, "Remove");
     assert_eq!(app.jobs(), [(stripes(), Job::RemoveWithData)]);
     done(&mut app, STRIPES, Outcome::Ok);
@@ -846,6 +848,35 @@ fn asking_before_an_install() {
     assert!(app.control("Sort by space").is_some());
     let y = |a: &SoftwareApp, n: &str| rect_of(a, n).y;
     assert!(y(&app, "Comet") < y(&app, "Ledger"), "the largest first");
+}
+
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
+/// Every switch slides (docs/design.md, "SWITCH"), sash-wm's answer in between.
+#[test]
+fn the_switches_slide() {
+    let s = Scratch::new("sliding");
+    let mut app = app(&s.0);
+    app.go(Page::Updates);
+    const UPDATES: &str = "Update apps by themselves";
+    sliding::frame(&mut app.ui, 1000);
+    click(&mut app, UPDATES);
+    for (k, v) in std::mem::take(&mut app.sent) {
+        app.set_value_for_tests(k, &v);
+    }
+    assert!(sliding::slides(&mut app.ui, UPDATES, 5000));
+
+    // What an app can reach turns when flatpak has done it.
+    app.go(Page::Reach(LEDGER.to_owned()));
+    let came = permissions(Files::Home);
+    let now = |files| Reply::Permissions(LEDGER.to_owned(), permissions(files), came.clone());
+    app.reply(now(Files::Home));
+    sliding::frame(&mut app.ui, 6000);
+    click(&mut app, "Your files");
+    sliding::frame(&mut app.ui, 6004);
+    app.reply(now(Files::None));
+    assert!(sliding::slides(&mut app.ui, "Your files", 15_000));
 }
 
 /// The switches of "What it can reach" and the menus by keyboard.

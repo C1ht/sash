@@ -12,8 +12,8 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use sash_ui::{
     Symbol, Text,
-    theme::{Overlay, TextLevel},
-    tree::{Align, Node, NodeId, Paint, Size, TextStyle},
+    theme::TextLevel,
+    tree::{Node, NodeId, Size, TextStyle},
 };
 
 use super::{FilesApp, Message, Place, Target};
@@ -25,7 +25,6 @@ use crate::{
 
 /// The eject button and its glyph (docs/design.md, "FILES").
 const EJECT: i32 = 24;
-const EJECT_RADIUS: f32 = 6.0;
 const EJECT_GLYPH: i32 = 15;
 /// A drive is nearly full under this much (PROPOSAL).
 const LOW_BYTES: u64 = 10_000_000_000;
@@ -228,19 +227,13 @@ impl FilesApp {
             if drive.can_eject && self.drive_hot == Some(index) {
                 let eject = self.ui.add(
                     row,
-                    Node::stack()
-                        .width(Size::Fixed(EJECT))
-                        .height(Size::Fixed(EJECT))
-                        .align(Align::Center)
-                        .radius(EJECT_RADIUS)
-                        .fill(Paint::Overlay(Overlay::Hover))
-                        .pressable(Text::Client(drive.label.prefixed("Eject"))),
-                );
-                self.ui.add(
-                    eject,
-                    Node::icon(self.symbol(Symbol::Eject))
-                        .icon_size(EJECT_GLYPH)
-                        .level(TextLevel::Primary),
+                    Node::icon_button(
+                        self.symbol(Symbol::Eject),
+                        Text::Client(drive.label.prefixed("Eject")),
+                    )
+                    .width(Size::Fixed(EJECT))
+                    .height(Size::Fixed(EJECT))
+                    .icon_size(EJECT_GLYPH),
                 );
                 self.targets.push((eject, Target::Eject(index)));
                 continue;

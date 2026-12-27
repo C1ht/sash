@@ -14,6 +14,7 @@
 use sash_text::ClientText;
 use sash_ui::{
     Align, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui, UiEvent,
+    controls::{self, Tone},
     theme::{Surface, TextLevel, Theme},
 };
 
@@ -131,8 +132,20 @@ impl Consent {
             Some(t) if !t.is_empty() => Text::Client(t.clone()),
             _ => Text::Own(own.into()),
         };
-        let deny = ui.add(buttons, Node::button(label("Deny", &asked.deny)));
-        let allow = ui.add(buttons, Node::button(label("Allow", &asked.grant)).accent());
+        let deny = controls::add_button(
+            &mut ui,
+            buttons,
+            label("Deny", &asked.deny),
+            Tone::Plain,
+            None,
+        );
+        let allow = controls::add_button(
+            &mut ui,
+            buttons,
+            label("Allow", &asked.grant),
+            Tone::Accent,
+            None,
+        );
         ui.set_focus(Some(deny));
         Self { ui, deny, allow }
     }

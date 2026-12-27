@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use sash_ui::{
     Canvas, Damage, Key, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, UiEvent, View,
+    controls::{self, Tone},
     scroll::{self, Go},
     tree::Insets,
 };
@@ -57,7 +58,7 @@ fn page(rows: usize, scale: f32) -> (Ui, Vec<NodeId>) {
             .height(Size::Fixed(40))
             .padding(Insets::all(3)),
     );
-    ui.add(bar, Node::button("Back"));
+    controls::add_button(&mut ui, bar, "Back", Tone::Plain, None);
     let page = ui.add(
         root,
         Node::column()
@@ -68,10 +69,7 @@ fn page(rows: usize, scale: f32) -> (Ui, Vec<NodeId>) {
             .scrolls(PAGE),
     );
     let buttons = (0..rows)
-        .map(|i| {
-            let node = Node::button(format!("Row {i}")).height(Size::Fixed(34));
-            ui.add(page, node)
-        })
+        .map(|i| controls::add_button(&mut ui, page, format!("Row {i}"), Tone::Plain, None))
         .collect();
     ui.set_scale(scale);
     View::configure(&mut ui, device(scale));
@@ -424,8 +422,14 @@ impl List {
         }
         self.rows = built
             .map(|i| {
-                let node = Node::button(format!("Item {i}")).height(Size::Fixed(ROW));
-                (i, self.ui.add(list, node))
+                let label = format!("Item {i}");
+                let row = Node::row()
+                    .width(Size::Flex(1))
+                    .height(Size::Fixed(ROW))
+                    .pressable(label.clone());
+                let row = self.ui.add(list, row);
+                self.ui.add(row, Node::label(label));
+                (i, row)
             })
             .collect();
         self.ui.end_batch();

@@ -7,12 +7,13 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use sash_ui::{
-    Canvas, Input, Node, NodeId, Pointer, Rect, Size, Surface, Theme, Ui, View,
-    controls::{self, Dropdown, Icons, Menu, MenuItem, Radio, Tone},
+    Canvas, Input, Node, NodeId, Paint, Pointer, Rect, Size, Surface, Theme, Ui, View,
+    controls::{self, Dropdown, Icons, Menu, MenuItem, Push, Radio, Tick, Tone},
+    group_heading::{GroupHeading, HEIGHT as GROUP_HEIGHT, LIST_INDENT},
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
     rows,
     theme::TextLevel,
-    tree::{Align, Insets, Text, TextStyle},
+    tree::{Align, Insets, Kind, LineLook, Text, TextStyle},
     window_bar::{self, Bar, Button, Entry, Place, Row, Tab, Thing},
 };
 
@@ -55,15 +56,6 @@ pub struct Part {
     high: Option<i32>,
     pub states: &'static [State],
     make: Make,
-    /// Builds the disabled one, when that is another build and not `set_disabled`.
-    disabled: Option<Make>,
-}
-
-impl Part {
-    const fn disabled(mut self, make: Make) -> Self {
-        self.disabled = Some(make);
-        self
-    }
 }
 
 const fn part(name: &'static str, across: i32, make: Make) -> Part {
@@ -73,7 +65,6 @@ const fn part(name: &'static str, across: i32, make: Make) -> Part {
         high: None,
         states: ALL,
         make,
-        disabled: None,
     }
 }
 
@@ -84,7 +75,6 @@ const fn shown(name: &'static str, high: Option<i32>, make: Make) -> Part {
         high,
         states: SHOWN,
         make,
-        disabled: None,
     }
 }
 
@@ -108,9 +98,9 @@ fn dropdown(ui: &mut Ui, at: NodeId, icons: &Icons, open: bool, bare: bool) -> N
     controls::add_dropdown(ui, at, d, icons)
 }
 
-fn radio(ui: &mut Ui, at: NodeId, chosen: bool, detail: Option<&'static str>, disabled: bool) {
+fn radio(ui: &mut Ui, at: NodeId, chosen: bool, detail: Option<&'static str>) {
     let group = controls::add_radio_group(ui, at, "Theme", Node::column());
-    let mut r = Radio::new("Dark", chosen).disabled(disabled);
+    let mut r = Radio::new("Dark", chosen);
     if let Some(detail) = detail {
         r = r.detail(detail);
     }
@@ -118,6 +108,13 @@ fn radio(ui: &mut Ui, at: NodeId, chosen: bool, detail: Option<&'static str>, di
 }
 
 const NIGHT: Option<&str> = Some("Easier on the eyes at night");
+
+fn group_heading(ui: &mut Ui, at: NodeId, icons: &Icons, folded: bool) {
+    let place = Node::stack().width(Size::Flex(1));
+    let place = ui.add(at, place.height(Size::Fixed(GROUP_HEIGHT)));
+    let heading = GroupHeading::new("Earlier this week", 2, folded);
+    heading.add(ui, place, icons, LIST_INDENT, (0, GROUP_HEIGHT));
+}
 
 fn a_row(ui: &mut Ui, at: NodeId, detail: Option<&'static str>) -> NodeId {
     let row = rows::add_row(ui, at);
@@ -131,19 +128,48 @@ fn slider(ui: &mut Ui, at: NodeId, node: Node) {
 
 pub const PARTS: &[Part] = &[
     part("Button", 5, |ui, at, _, _| {
-        button(ui, at, "Cancel", Tone::Plain)
+        button(ui, at, "Rename", Tone::Plain)
     }),
     part("Button, the one to press", 5, |ui, at, _, _| {
-        button(ui, at, "Connect", Tone::Accent);
+        button(ui, at, "Install", Tone::Accent);
     }),
     part("Button that removes", 5, |ui, at, _, _| {
         button(ui, at, "Remove", Tone::Danger);
     }),
-    part("Button, the older one", 5, |ui, at, _, _| {
-        ui.add(at, Node::button("Undo"));
+    part("Button with a glyph", 5, |ui, at, icons, _| {
+        let b = Push::new("New event", Tone::Plain).glyph(glyph(icons, Symbol::Plus));
+        controls::add_push(ui, at, b);
+    }),
+    part("Quiet button", 5, |ui, at, _, _| {
+        button(ui, at, "Show all", Tone::Bare);
     }),
     part("Icon button", 5, |ui, at, icons, _| {
         ui.add(at, Node::icon_button(glyph(icons, Symbol::Search), "Find"));
+    }),
+    part("Icon button, one of several", 5, |ui, at, icons, on| {
+        let node = Node::icon_button(glyph(icons, Symbol::Apps), "Grid view");
+        ui.add(at, node.checked(!on));
+    }),
+    shown("Icon buttons in a row", None, |ui, at, icons, _| {
+        let row = ui.add(at, Node::row().spacing(controls::ICON_BUTTONS_GAP));
+        for (symbol, name) in [
+            (Symbol::ChevronLeft, "Back"),
+            (Symbol::ChevronRight, "Forward"),
+            (Symbol::Restart, "Reload"),
+        ] {
+            ui.add(row, Node::icon_button(glyph(icons, symbol), name));
+        }
+    }),
+    part("Button with a menu", 5, |ui, at, icons, open| {
+        let b = Push::new("New", Tone::Plain).glyph(glyph(icons, Symbol::Plus));
+        controls::add_menu_button(ui, at, b, open, icons);
+    }),
+    part("Button in two parts", 5, |ui, at, icons, open| {
+        let b = Push::new("Extract", Tone::Accent);
+        controls::add_split_button(ui, at, b, "More ways to extract", open, icons);
+    }),
+    shown("Button at work", None, |ui, at, _, _| {
+        controls::add_push(ui, at, Push::new("Installing", Tone::Plain).working(true));
     }),
     part("Switch, on", 5, |ui, at, _, on| {
         ui.add(at, Node::toggle(!on).named("Sounds"));
@@ -152,23 +178,22 @@ pub const PARTS: &[Part] = &[
         ui.add(at, Node::toggle(on).named("Sounds"));
     }),
     part("Checkbox, ticked", 5, |ui, at, icons, on| {
-        controls::add_checkbox(ui, at, "Remember", !on, icons);
+        controls::add_checkbox(ui, at, "Hidden files", !on, icons);
     }),
     part("Checkbox", 5, |ui, at, icons, on| {
-        controls::add_checkbox(ui, at, "Remember", on, icons);
+        controls::add_checkbox(ui, at, "Hidden files", on, icons);
+    }),
+    part("Checkbox, some of them", 5, |ui, at, icons, on| {
+        let tick = if on { Tick::On } else { Tick::Some };
+        controls::add_checkbox(ui, at, "All folders", tick, icons);
     }),
     part("Radio button, chosen", 5, |ui, at, _, _| {
-        radio(ui, at, true, None, false);
-    })
-    .disabled(|ui, at, _, _| radio(ui, at, true, None, true)),
-    part("Radio button", 5, |ui, at, _, on| {
-        radio(ui, at, on, None, false);
-    })
-    .disabled(|ui, at, _, _| radio(ui, at, false, None, true)),
+        radio(ui, at, true, None);
+    }),
+    part("Radio button", 5, |ui, at, _, on| radio(ui, at, on, None)),
     part("Radio button with a second line", 3, |ui, at, _, on| {
-        radio(ui, at, !on, NIGHT, false);
-    })
-    .disabled(|ui, at, _, _| radio(ui, at, true, NIGHT, true)),
+        radio(ui, at, !on, NIGHT);
+    }),
     part("Segmented control", 3, |ui, at, _, on| {
         let names = ["Small".into(), "Large".into(), "Huge".into()];
         controls::add_segmented(ui, at, "Size", &names, Some(usize::from(on)));
@@ -181,6 +206,23 @@ pub const PARTS: &[Part] = &[
     }),
     part("Slider from the middle", 3, |ui, at, _, _| {
         slider(ui, at, Node::slider(70, 101).centred());
+    }),
+    part("Slider of a panel, muted", 3, |ui, at, _, _| {
+        slider(ui, at, Node::slider(12, 21).line(LineLook::Muted));
+    }),
+    part("Video's seek bar", 3, |ui, at, _, _| {
+        // It lies over the picture; here on the dark viewer in both themes.
+        let gallery = sash_theme::Theme::DARK.gallery();
+        let under = Node::row()
+            .width(Size::Flex(1))
+            .padding(Insets::all(AROUND))
+            .fill(Paint::Token(gallery.stage));
+        let under = ui.add(at, under);
+        slider(
+            ui,
+            under,
+            Node::slider(400, 1001).seek_track(gallery.seek_track),
+        );
     }),
     part("Level bar", 3, |ui, at, icons, _| {
         let level = Node::slider(12, 21).level_bar(glyph(icons, Symbol::Volume));
@@ -320,6 +362,33 @@ pub const PARTS: &[Part] = &[
         let layer = ui.root();
         let under = Rect::new(0, 0, 233, 28);
         window_bar::add_menu(ui, layer, under, false, "Menu", &rows, icons);
+    }),
+    part("Group heading", 2, |ui, at, icons, folded| {
+        group_heading(ui, at, icons, folded);
+    }),
+    part("Group heading, folded", 2, |ui, at, icons, open| {
+        group_heading(ui, at, icons, !open);
+    }),
+    shown("Group heading at the top", Some(89), |ui, _, icons, _| {
+        // The list below it is scrolled by 8.
+        let root = ui.root();
+        let list = Node::column().width(Size::Flex(1)).height(Size::Fixed(89));
+        let list = ui.add(root, list.scrolls("components.group"));
+        let place = Node::stack().width(Size::Flex(1));
+        let place = ui.add(list, place.height(Size::Fixed(GROUP_HEIGHT)));
+        let heading = GroupHeading::new("October", 31, false);
+        heading.add(ui, place, icons, LIST_INDENT, (0, 233));
+        for name in ["Concert tickets.pdf", "Logo pack.zip", "Rooftop.jpg"] {
+            let row = Node::row().width(Size::Flex(1)).height(Size::Fixed(34));
+            let row = row.align(Align::Center).padding(Insets {
+                left: LIST_INDENT,
+                ..Insets::default()
+            });
+            let row = ui.add(list, row);
+            ui.add(row, Node::label(name).text_style(TextStyle::LABEL));
+        }
+        ui.resize(HALF, 89);
+        ui.set_scroll_offset("components.group", 8);
     }),
     shown("Sub-page's header", None, |ui, at, _, _| {
         controls::add_sub_header(ui, at, "Displays", "Night light hours");
@@ -626,10 +695,13 @@ impl Sheet {
     pub fn looks(&mut self) -> Vec<(State, Vec<u8>)> {
         let mut looks = Vec::new();
         for cell in &mut self.cells {
-            let Some((_, state)) = cell.part else {
+            let Some((part, state)) = cell.part else {
                 continue;
             };
-            let all = Rect::sized(cell.place.w, cell.place.h);
+            // The last one of a line may be a pixel wider.
+            let wide = HALF / PARTS[part].across;
+            let wide = sash_ui::canvas::to_device(Rect::sized(wide, 1), self.scale).w;
+            let all = Rect::sized(wide, cell.place.h);
             let (w, h) = (all.w as u32, all.h as u32);
             let mut pixels = vec![0; (w * h * 4) as usize];
             if let Some(c) = Canvas::new(&mut pixels, w, h, all) {
@@ -688,11 +760,7 @@ fn make(
         .width(Size::Fixed(wide))
         .padding(Insets::all(AROUND));
     let column = ui.add(root, column);
-    let make = match (state, part.disabled) {
-        (State::Disabled, Some(disabled)) => disabled,
-        _ => part.make,
-    };
-    make(&mut ui, column, icons, changed);
+    (part.make)(&mut ui, column, icons, changed);
     let high = part.high.unwrap_or_else(|| ui.natural_size_of(column).1);
     ui.resize(wide, high);
     let control = first_control(&ui);
@@ -729,6 +797,14 @@ fn make(
                 all.filter(|n| tree.is_focusable(*n)).collect()
             };
             for n in all {
+                // Several in one box (segments, a split button): the box.
+                let tree = ui.tree();
+                let up = tree.get(n).and_then(Node::parent);
+                let boxed = |&p: &NodeId| {
+                    matches!(tree.get(p).map(|n| &n.kind),
+                        Some(Kind::Container(c)) if c.off.is_some())
+                };
+                let n = up.filter(boxed).unwrap_or(n);
                 ui.set_disabled(n, true);
             }
         }

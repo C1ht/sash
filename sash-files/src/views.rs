@@ -28,6 +28,8 @@ pub struct FolderView {
     pub grid: bool,
     pub sort: SortBy,
     pub ascending: bool,
+    /// Shown in groups.
+    pub groups: bool,
 }
 
 /// The folders' own views, the newest change last.
@@ -76,18 +78,8 @@ impl Views {
         let mut lines = text.lines();
         let key = keyed::unhex(lines.next()?.strip_prefix("key=")?)?;
         let mut kept = Vec::new();
-        for line in lines.take(MAX_KEPT) {
-            let (hash, view) = line.split_once('=')?;
-            let mut parts = view.split(',');
-            kept.push((
-                u64::from_str_radix(hash, 16).ok()?,
-                FolderView {
-                    grid: parts.next()? == "grid",
-                    sort: SortBy::from_key(parts.next()?)?,
-                    ascending: parts.next()? == "up",
-                },
-            ));
-        }
+        // A line of a newer version costs only itself.
+        kept.extend(lines.take(MAX_KEPT).filter_map(Self::line));
         Some(Self {
             key: Some(key.try_into().ok()?),
             kept,
@@ -95,14 +87,28 @@ impl Views {
         })
     }
 
+    fn line(line: &str) -> Option<(u64, FolderView)> {
+        let (hash, view) = line.split_once('=')?;
+        let mut parts = view.split(',');
+        let view = FolderView {
+            grid: parts.next()? == "grid",
+            sort: SortBy::from_key(parts.next()?)?,
+            ascending: parts.next()? == "up",
+            // Only said when they are off: older files have no groups in them.
+            groups: parts.next() != Some("flat"),
+        };
+        Some((u64::from_str_radix(hash, 16).ok()?, view))
+    }
+
     fn text(&self, key: &[u8; 16]) -> String {
         let mut out = format!("key={}\n", keyed::hex(key));
         for (hash, v) in &self.kept {
             out.push_str(&format!(
-                "{hash:016x}={},{},{}\n",
+                "{hash:016x}={},{},{}{}\n",
                 if v.grid { "grid" } else { "list" },
                 v.sort.key(),
-                if v.ascending { "up" } else { "down" }
+                if v.ascending { "up" } else { "down" },
+                if v.groups { "" } else { ",flat" }
             ));
         }
         out
@@ -163,6 +169,7 @@ mod tests {
             grid: false,
             sort: SortBy::Size,
             ascending: false,
+            groups: false,
         };
         let marker = Path::new("/home/someone/MARKER");
         let mut views = Views::load(&path);
@@ -183,6 +190,14 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(format!("{again:?}"), "Views(3 kept)");
+        // An older file has no groups in it; a line not understood costs only itself.
+        let key = "00112233445566778899aabbccddeeff";
+        let old =
+            format!("key={key}\n01=list,size,down\n02=list,colour,up\n03=grid,kind,up,flat\n");
+        let old = Views::parse(&old).unwrap().kept;
+        assert_eq!(old.len(), 2);
+        assert!(old[0].1.groups && old[0].1.sort == SortBy::Size);
+        assert!(!old[1].1.groups && old[1].1.sort == SortBy::Kind);
         // The cap: the oldest goes.
         for i in 0..MAX_KEPT {
             views.path = None;

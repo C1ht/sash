@@ -11,14 +11,13 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
 };
 
 use sash_text::ClientText;
 use sash_ui::{
     Canvas, Color, Input, Key, Pointer, Symbol, Text, TextLevel,
     app::Ctl,
-    controls::{CONTROL_RADIUS, Tone, add_button},
+    controls::{self, CONTROL_RADIUS, Dropdown, Push, Tone, add_button},
     geometry::Rect,
     theme::Overlay,
     tree::{AccessRole, Align, Node, NodeId, Paint, Painter, Size, TextStyle},
@@ -53,18 +52,10 @@ const FIELD: i32 = 39;
 const FIELD_LEFT: i32 = 3;
 const FIELD_END: i32 = 5;
 const IN_FIELD: i32 = 29;
-const KIND_RADIUS: f32 = 6.0;
-const KIND_SIDE: i32 = 8;
-const KIND_GAP: i32 = 5;
 const GAP: i32 = 8;
 const LOCK_ROW: i32 = 44;
 const BUTTONS_ABOVE: i32 = 21;
 const BUTTON: i32 = 34;
-const BUTTON_SIDE: i32 = 16;
-/// The lock's row for a kind that has none, and a button that cannot be pressed yet.
-const DIMMED: f32 = 0.45;
-const GLYPH: i32 = 17;
-const ARROW: i32 = 13;
 
 /// A control of the dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,12 +734,9 @@ impl FilesApp {
             let cancel = add_button(&mut self.ui, row, "Cancel", Tone::Plain, None);
             self.targets.push((cancel, Target::Ask(Asked::Cancel)));
         }
-        if self.can_go() {
-            let button = add_button(&mut self.ui, row, go, Tone::Accent, None);
-            self.targets.push((button, Target::Ask(Asked::Go)));
-        } else {
-            self.dimmed_button(row, go);
-        }
+        let button = Push::new(go, Tone::Accent).disabled(!self.can_go());
+        let button = controls::add_push(&mut self.ui, row, button);
+        self.targets.push((button, Target::Ask(Asked::Go)));
         debug_assert_eq!(sash_ui::controls::CONTROL_HEIGHT, BUTTON);
         self.asks.drawn = Some((name_is, on));
 
@@ -769,29 +757,6 @@ impl FilesApp {
         self.ui.set_at(around, x - l, y - t);
         self.ui.set_width(around, Size::Fixed(WIDTH + l + r));
         self.ui.set_height(around, Size::Fixed(high + t + b));
-    }
-
-    /// The accent button while it cannot be pressed: as it is, at 45% (a disabled one's
-    /// words are too close to the light accent).
-    fn dimmed_button(&mut self, row: NodeId, name: &'static str) {
-        let both = self.ui.add(row, Node::stack().align(Align::Center));
-        let words = Node::row()
-            .height(Size::Fixed(BUTTON))
-            .padding(insets(0, BUTTON_SIDE, 0, BUTTON_SIDE))
-            .align(Align::Center);
-        let shape = Node::row()
-            .width(Size::Flex(1))
-            .height(Size::Fixed(BUTTON))
-            .fill(Paint::Accent)
-            .radius(CONTROL_RADIUS)
-            .pressable(name)
-            .disabled(true);
-        let shape = self.ui.add(both, shape);
-        self.targets.push((shape, Target::Ask(Asked::Go)));
-        let words = self.ui.add(both, words);
-        let label = Node::label(name).text_style(TextStyle::HEADER);
-        self.ui.add(words, label.level(TextLevel::OnAccent));
-        self.ui.fade(both, DIMMED, self.now, Duration::ZERO);
     }
 
     /// Words over the card's width, on as many lines as they need.
@@ -837,18 +802,15 @@ impl FilesApp {
         let field = self.ui.add(row, field);
         self.ui.set_field_text(field, &c.name);
         self.targets.push((field, Target::Ask(Asked::Name)));
-        let kind = Node::row()
-            .height(Size::Fixed(IN_FIELD))
-            .padding(insets(0, KIND_SIDE, 0, KIND_SIDE))
-            .spacing(KIND_GAP)
-            .align(Align::Center)
-            .radius(KIND_RADIUS)
-            .pressable(format!("Kind of archive, {}", c.kind.suffix()));
-        let kind = self.ui.add(row, kind);
-        let suffix = Node::label(c.kind.suffix()).text_style(TextStyle::LABEL);
-        self.ui.add(kind, suffix.level(TextLevel::Secondary));
-        let arrow = Node::icon(self.symbol(Symbol::ChevronDown)).icon_size(ARROW);
-        self.ui.add(kind, arrow.level(TextLevel::Secondary));
+        let kind = Dropdown {
+            name: "Kind of archive".into(),
+            value: c.kind.suffix().into(),
+            icon: None,
+            width: INNER / 2,
+            open: false,
+            bare: true,
+        };
+        let kind = controls::add_dropdown(&mut self.ui, row, kind, &self.loader);
         self.targets.push((kind, Target::Ask(Asked::Kind)));
     }
 
@@ -860,14 +822,17 @@ impl FilesApp {
             .height(Size::Fixed(LOCK_ROW))
             .align(Align::Center);
         let row = self.ui.add(card, row);
-        let words = Node::label(WORDS).text_style(TextStyle::LABEL);
+        let words = Node::label(WORDS)
+            .text_style(TextStyle::LABEL)
+            .level(if can {
+                TextLevel::Primary
+            } else {
+                TextLevel::Secondary
+            });
         self.ui.add(row, words.width(Size::Flex(1)));
         let switch = Node::toggle(c.lock).named(WORDS).disabled(!can);
         let switch = self.ui.add(row, switch);
         self.targets.push((switch, Target::Ask(Asked::Lock)));
-        if !can {
-            self.ui.fade(row, DIMMED, self.now, Duration::ZERO);
-        }
     }
 
     fn password_field(
@@ -897,15 +862,10 @@ impl FilesApp {
         } else {
             "Show password"
         };
-        let eye = Node::stack()
+        let eye = Node::icon_button(self.symbol(Symbol::Eye), name)
             .width(Size::Fixed(IN_FIELD))
-            .height(Size::Fixed(IN_FIELD))
-            .align(Align::Center)
-            .radius(CONTROL_RADIUS)
-            .pressable(name);
+            .height(Size::Fixed(IN_FIELD));
         let eye = self.ui.add(row, eye);
-        let glyph = Node::icon(self.symbol(Symbol::Eye)).icon_size(GLYPH);
-        self.ui.add(eye, glyph.level(TextLevel::Secondary));
         self.targets.push((eye, Target::Ask(Asked::Eye)));
     }
 }

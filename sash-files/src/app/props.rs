@@ -22,7 +22,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Input, Key, Modifiers, Pointer, Text, TextLevel, Ui, UiEvent, View,
     app::{Ctl, DialogSpec, PopupSide, PopupSpec, SurfaceId, Transfer, Waker, WindowSpec},
-    controls::{self, CONTROL_RADIUS, Dropdown},
+    controls::{self, Dropdown},
     geometry::Rect,
     icon::Symbol,
     rows,
@@ -297,6 +297,7 @@ impl FilesApp {
                 path,
                 mime: crate::mime::FOLDER.to_owned(),
                 count,
+                deleted: None,
             });
         }
         // Something in the Trash: where it was.
@@ -472,7 +473,7 @@ impl FilesApp {
         ui.set_scale(scale);
         ui.resize(size.0, size.1);
         ui.begin_batch();
-        props.ui = ui;
+        let old = std::mem::replace(&mut props.ui, ui);
         props.controls.clear();
         props.size_row = None;
         let root = props.ui.root();
@@ -488,6 +489,7 @@ impl FilesApp {
             Page::Permissions => self.permissions_page(props, page),
         }
         props.ui.end_batch();
+        props.ui.go_on_from(old);
         let keep = focused.and_then(|d| {
             let found = props.controls.iter().find(|(_, c)| same(*c, d));
             found.map(|(n, _)| *n)
@@ -641,16 +643,8 @@ impl FilesApp {
             .spacing(5)
             .align(Align::Center);
         let top = props.ui.add(page, top);
-        let back = Node::row()
-            .width(Size::Fixed(CHOICE))
-            .height(Size::Fixed(CHOICE))
-            .radius(CONTROL_RADIUS)
-            .align(Align::Center)
-            .padding(super::insets(0, 0, 0, (CHOICE - 17) / 2))
-            .pressable("Back");
+        let back = Node::icon_button(self.symbol(Symbol::ChevronLeft), "Back");
         let back = props.ui.add(top, back);
-        let glyph = Node::icon(self.symbol(Symbol::ChevronLeft)).icon_size(17);
-        props.ui.add(back, glyph.level(TextLevel::Secondary));
         props.controls.push((back, Does::Back));
         let title = Node::label("Permissions")
             .text_style(TextStyle::new(15.0, 600))

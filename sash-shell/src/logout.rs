@@ -12,15 +12,14 @@ use std::rc::Rc;
 
 use sash_ui::{
     Align, IconSource, Insets, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle, Ui, UiEvent,
+    controls::{self, Tone},
     rows,
-    theme::{Overlay, Surface, TextLevel, Theme},
+    theme::{Surface, TextLevel, Theme},
 };
 
 const WIDTH: i32 = 440;
 const PADDING: i32 = 26;
 const RADIUS: f32 = 21.0;
-const BUTTON_PADDING: i32 = 16;
-const BUTTON_RADIUS: f32 = 8.0;
 /// Apps named at most; the rest are counted (PROPOSAL).
 const ROWS: usize = 5;
 
@@ -49,15 +48,6 @@ pub struct Question {
     list: NodeId,
     cancel: NodeId,
     anyway: NodeId,
-}
-
-fn sides(x: i32) -> Insets {
-    Insets {
-        top: 0,
-        right: x,
-        bottom: 0,
-        left: x,
-    }
 }
 
 impl Question {
@@ -120,28 +110,8 @@ impl Question {
                 .named("Answer"),
         );
         ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
-        let mut button = |label: &'static str, fill: Paint, level: TextLevel, style: TextStyle| {
-            let node = ui.add(
-                buttons,
-                Node::row()
-                    .height(Size::Fixed(34))
-                    .padding(sides(BUTTON_PADDING))
-                    .align(Align::Center)
-                    .fill(fill)
-                    .radius(BUTTON_RADIUS)
-                    .pressable(label),
-            );
-            ui.add(node, Node::label(label).text_style(style).level(level));
-            node
-        };
-        let pressed = Paint::Overlay(Overlay::Pressed);
-        let cancel = button("Cancel", pressed, TextLevel::Primary, TextStyle::LABEL);
-        let anyway = button(
-            "Log out anyway",
-            Paint::DangerAt(16),
-            TextLevel::Danger,
-            TextStyle::HEADER,
-        );
+        let cancel = controls::add_button(&mut ui, buttons, "Cancel", Tone::Plain, None);
+        let anyway = controls::add_button(&mut ui, buttons, "Log out anyway", Tone::Danger, None);
         ui.set_focus(Some(cancel));
         Self {
             ui,

@@ -61,7 +61,10 @@ fn tick() -> Duration {
 }
 
 fn draw(app: &mut SettingsApp) -> Vec<u8> {
-    let (w, h) = WINDOW;
+    draw_at(app, WINDOW)
+}
+
+fn draw_at(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
     app.set_size((w, h));
     app.ui.advance(tick());
     let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -776,6 +779,16 @@ fn the_world_clock_cities() {
             "America/New_York",
             "Asia/Tokyo",
             "UTC",
+            "Africa/Cairo",
+            "Antarctica/Casey",
+            "Arctic/Longyearbyen",
+            "Atlantic/Reykjavik",
+            "Australia/Sydney",
+            "Indian/Maldives",
+            "Pacific/Auckland",
+            "Europe/Amsterdam",
+            "Europe/Isle_of_Man",
+            "Europe/San_Marino",
         ]
         .map(str::to_owned)
         .to_vec(),
@@ -785,6 +798,12 @@ fn the_world_clock_cities() {
     let _ = draw(&mut app);
     sound(&app);
     let _ = press_named(&mut app, "Change London");
+    // The narrow window has fewer in a line: every name in full.
+    for (tag, (w, h)) in [("480x700", (480, 700)), ("x1", WINDOW)] {
+        let _ = draw_at(&mut app, (w, h));
+        let name = format!("settings-lock-cities-dark-{tag}");
+        golden(&name, &draw_at(&mut app, (w, h)), w, h);
+    }
     let r = press_named(&mut app, "Copenhagen");
     assert_eq!(
         preset(
@@ -809,4 +828,40 @@ fn the_world_clock_cities() {
         "back in the editor"
     );
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
+/// The page's switches slide, sash-wm's answer in between (docs/design.md, "SWITCH").
+#[test]
+fn the_pages_switches_slide() {
+    let (_, dir) = lock_app("switches", MUSIC);
+    let own = dir.join("pier.svg").to_string_lossy().into_owned();
+    let own = format!("places=music:centre:0:0:2:1|desktop=on|blur=34|wallpaper={own}");
+    let (mut app, other) = lock_app("switches-own", &own);
+    app.set_size(WINDOW);
+    sliding::frame(&mut app.ui, 1000);
+    for (i, name) in ["Also the desktop wallpaper", "Show the date"]
+        .into_iter()
+        .enumerate()
+    {
+        let t = 10_000 * (i as u64 + 1);
+        app.ui.set_focus(named(&app, name));
+        sliding::frame(&mut app.ui, t);
+        sliding::frame(&mut app.ui, t + 400);
+        let _ = View::input(
+            &mut app.ui,
+            Input::Key(Key::Enter),
+            Duration::from_millis(t + 500),
+        );
+        let out = app.react();
+        let sent: Vec<(&str, &str)> = out.settings.iter().map(|(k, v)| (*k, &**v)).collect();
+        assert!(!sent.is_empty(), "{name}");
+        app.settings_arrived_for_tests(&sent);
+        assert!(sliding::slides(&mut app.ui, name, t + 504), "{name}");
+    }
+    for d in [dir, other] {
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
 }

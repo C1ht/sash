@@ -16,6 +16,7 @@ use sash_text::ClientText;
 use sash_ui::{
     Align, Edges, Insets, Keyboard, Layer, Node, NodeId, Paint, PanelSpec, Size, Text, TextStyle,
     Ui, UiEvent,
+    controls::{self, Push, Tone},
     theme::{Surface, TextLevel, Theme},
 };
 
@@ -209,13 +210,10 @@ impl Prompt {
                 .ui
                 .add(card, Node::row().spacing(8).group().named("Whose password"));
             for (uid, name) in identities.iter().take(4) {
-                let mut button = Node::button(Text::Client(name.clone()))
+                let button = Push::new(Text::Client(name.clone()), Tone::Bare)
                     .disabled(self.shown.busy)
-                    .checked(*uid == self.shown.chosen);
-                if *uid == self.shown.chosen {
-                    button = button.accent();
-                }
-                let id = self.ui.add(row, button);
+                    .chosen(*uid == self.shown.chosen);
+                let id = controls::add_push(&mut self.ui, row, button);
                 self.targets.push((id, Target::Choose(*uid)));
             }
         } else if let Some((_, name)) = identities.first() {
@@ -257,12 +255,12 @@ impl Prompt {
                 .align(Align::Center),
         );
         self.ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
-        let cancel = self.ui.add(buttons, Node::button("Cancel"));
+        let cancel = controls::add_button(&mut self.ui, buttons, "Cancel", Tone::Plain, None);
         self.targets.push((cancel, Target::Cancel));
-        let go = self.ui.add(
+        let go = controls::add_push(
+            &mut self.ui,
             buttons,
-            Node::button("Authenticate")
-                .accent()
+            Push::new("Authenticate", Tone::Accent)
                 .disabled(self.shown.busy || self.field.is_none()),
         );
         self.targets.push((go, Target::Authenticate));

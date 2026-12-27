@@ -29,7 +29,7 @@ use sash_ui::{
     Canvas, IconSource, Input, Key, Pointer, Rect, Symbol, Text, Ui, UiEvent, View,
     app::{App, Ctl, Event, SurfaceId, WindowSpec},
     canvas::Color,
-    controls::{self, Menu, MenuItem},
+    controls::{self, Dropdown, Menu, MenuItem, Push, Tone},
     icon::{IconLoader, loader::SymbolIcon},
     input::Modifiers,
     rows,
@@ -111,8 +111,6 @@ const HISTOGRAM_BINS: usize = 64;
 /// The viewer's zoom steps over the fitted size (PROPOSAL), and the keyboard's pan.
 const ZOOMS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
 const PAN_STEP: f32 = 55.0;
-/// The editor.
-const CHIP: i32 = 29;
 const DIAL: (i32, i32) = (420, 55);
 const DIAL_MARKS: i32 = 41;
 const DIAL_MAJOR: i32 = 13;
@@ -222,6 +220,7 @@ enum Target {
     /// The pickers and their menus' rows.
     AudioPick,
     SubtitlePick,
+    CropPick,
     AudioItem(usize),
     SubtitleItem(usize),
     /// The details pane's "Show in Files".
@@ -234,6 +233,7 @@ enum Pick {
     Bar,
     Audio,
     Subtitles,
+    Crop,
 }
 
 /// The subtitles shown: none, one of the video's own streams, or a file next to it.
@@ -1736,6 +1736,7 @@ impl GalleryApp {
         self.layer = Some(layer);
         let there = match self.menu {
             Some(Pick::Bar) => self.node_of(&Target::Menu).is_some(),
+            Some(Pick::Crop) => self.node_of(&Target::CropPick).is_some(),
             _ => self.showing_video(),
         };
         if !there {
@@ -1756,7 +1757,7 @@ impl GalleryApp {
         }
     }
 
-    /// A 34 x 34 button with a glyph; `on` shows a toggle that is on.
+    /// A button that is only a glyph.
     fn icon_button(
         &mut self,
         parent: NodeId,
@@ -1764,56 +1765,15 @@ impl GalleryApp {
         name: &str,
         target: Target,
         enabled: bool,
-        on: Option<bool>,
     ) {
-        let mut node = Node::stack()
-            .width(Size::Fixed(BUTTON))
-            .height(Size::Fixed(BUTTON))
-            .align(Align::Center)
-            .radius(RADIUS)
-            .pressable(name.to_owned())
-            .disabled(!enabled);
-        node = match on {
-            Some(true) => node
-                .fill(Paint::Overlay(Overlay::Strong))
-                .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-                .checked(true),
-            Some(false) => node.fill(Paint::Overlay(Overlay::Pressed)).checked(false),
-            None => node.fill(Paint::Overlay(Overlay::Pressed)),
-        };
+        let node = Node::icon_button(self.symbol(symbol), name.to_owned()).disabled(!enabled);
         let id = self.ui.add(parent, node);
-        let level = if enabled {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
-        };
-        self.ui.add(
-            id,
-            Node::icon(self.symbol(symbol))
-                .icon_size(GLYPH)
-                .level(level),
-        );
         self.targets.push((id, target));
     }
 
-    /// A 34 high button with text.
     fn text_button(&mut self, parent: NodeId, label: &str, target: Target, enabled: bool) {
-        let node = Node::row()
-            .height(Size::Fixed(BUTTON))
-            .padding(insets(0, 13, 0, 13))
-            .align(Align::Center)
-            .radius(RADIUS)
-            .pressable(label.to_owned())
-            .disabled(!enabled)
-            .fill(Paint::Overlay(Overlay::Pressed));
-        let id = self.ui.add(parent, node);
-        let level = if enabled {
-            TextLevel::Primary
-        } else {
-            TextLevel::Secondary
-        };
-        let label = Node::label(label.to_owned()).text_style(TextStyle::LABEL);
-        self.ui.add(id, label.level(level));
+        let push = Push::new(label.to_owned(), Tone::Plain).disabled(!enabled);
+        let id = controls::add_push(&mut self.ui, parent, push);
         self.targets.push((id, target));
     }
 
@@ -2798,7 +2758,6 @@ impl GalleryApp {
             "Zoom out",
             Target::ViewZoomOut,
             picture && self.view_zoom > 0,
-            None,
         );
         self.text_button(tools, "Fit", Target::ViewFit, picture);
         self.icon_button(
@@ -2807,7 +2766,6 @@ impl GalleryApp {
             "Zoom in",
             Target::ViewZoomIn,
             picture && self.view_zoom + 1 < ZOOMS.len(),
-            None,
         );
     }
 
@@ -3069,29 +3027,10 @@ impl GalleryApp {
 
     /// A full-width button at the foot of the details pane.
     fn pane_button(&mut self, pane: NodeId, label: &'static str, target: Target, enabled: bool) {
-        let id = self.ui.add(
-            pane,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable(label)
-                .disabled(!enabled),
-        );
-        self.ui.add(id, Node::spacer());
-        self.ui.add(
-            id,
-            Node::label(label)
-                .text_style(TextStyle::LABEL)
-                .level(if enabled {
-                    TextLevel::Primary
-                } else {
-                    TextLevel::Secondary
-                }),
-        );
-        self.ui.add(id, Node::spacer());
+        let push = Push::new(label, Tone::Plain)
+            .width(Size::Flex(1))
+            .disabled(!enabled);
+        let id = controls::add_push(&mut self.ui, pane, push);
         self.targets.push((id, target));
     }
 
@@ -3150,14 +3089,7 @@ impl GalleryApp {
                 .radius(0.0),
         );
         self.ui.add(strip, Node::spacer());
-        self.icon_button(
-            strip,
-            Symbol::RotateRight,
-            "Rotate",
-            Target::Rotate,
-            true,
-            None,
-        );
+        self.icon_button(strip, Symbol::RotateRight, "Rotate", Target::Rotate, true);
         let dial = self.ui.add(
             strip,
             Node::column()
@@ -3184,7 +3116,7 @@ impl GalleryApp {
         );
         self.dial = Some(dial);
         self.targets.push((dial, Target::Dial));
-        self.icon_button(strip, Symbol::Flip, "Flip", Target::Flip, true, None);
+        self.icon_button(strip, Symbol::Flip, "Flip", Target::Flip, true);
         self.ui.add(strip, Node::spacer());
         self.ui.add(body, vline());
         let pane = self.ui.add(
@@ -3205,37 +3137,16 @@ impl GalleryApp {
                 .group(),
         );
         rows::add_heading(&mut self.ui, pane, "Crop", None);
-        let chips = self
-            .ui
-            .add(pane, Node::row().spacing(5).named("Crop").group());
-        for ratio in Ratio::ALL {
-            let on = self.edit.ratio == ratio;
-            let mut node = Node::row()
-                .height(Size::Fixed(CHIP))
-                .padding(insets(0, 9, 0, 9))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .pressable(ratio.label())
-                .checked(on);
-            node = if on {
-                node.fill(Paint::Overlay(Overlay::Strong))
-                    .ring(Paint::Token(self.theme.tokens.outline_focused), 1.0)
-            } else {
-                node.fill(Paint::Overlay(Overlay::Pressed))
-            };
-            let id = self.ui.add(chips, node);
-            self.ui.add(
-                id,
-                Node::label(ratio.label())
-                    .text_style(TextStyle::LABEL)
-                    .level(if on {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Secondary
-                    }),
-            );
-            self.targets.push((id, Target::Ratio(ratio)));
-        }
+        let crop = Dropdown {
+            name: "Crop to".into(),
+            value: self.edit.ratio.label().into(),
+            icon: None,
+            width: PANE - 2 * PANE_PADDING,
+            open: self.menu == Some(Pick::Crop),
+            bare: false,
+        };
+        let crop = controls::add_dropdown(&mut self.ui, pane, crop, &self.icons);
+        self.targets.push((crop, Target::CropPick));
         rows::add_section(&mut self.ui, pane, "Light", None);
         for i in 0..4 {
             self.slider_group(pane, i);
@@ -3891,6 +3802,10 @@ impl GalleryApp {
         match self.menu {
             Some(Pick::Audio) => self.video.audio_track,
             Some(Pick::Subtitles) => self.subs_row(),
+            Some(Pick::Crop) => Ratio::ALL
+                .iter()
+                .position(|r| *r == self.edit.ratio)
+                .unwrap_or(0),
             Some(Pick::Bar) | None => 0,
         }
     }
@@ -3906,6 +3821,7 @@ impl GalleryApp {
                 Pick::Bar => Target::Menu,
                 Pick::Audio => Target::AudioPick,
                 Pick::Subtitles => Target::SubtitlePick,
+                Pick::Crop => Target::CropPick,
             });
             self.rebuild();
         }
@@ -3963,6 +3879,13 @@ impl GalleryApp {
                 }
                 (Target::SubtitlePick, "Subtitles", items)
             }
+            Pick::Crop => {
+                let items = Ratio::ALL
+                    .iter()
+                    .map(|r| MenuItem::new(r.label()).chosen(*r == self.edit.ratio))
+                    .collect();
+                (Target::CropPick, "Crop to", items)
+            }
         };
         let Some(anchor) = self
             .node_of(&anchor_target)
@@ -3996,6 +3919,7 @@ impl GalleryApp {
                 match pick {
                     Pick::Bar | Pick::Audio => Target::AudioItem(i),
                     Pick::Subtitles => Target::SubtitleItem(i),
+                    Pick::Crop => Target::Ratio(Ratio::ALL[i]),
                 },
             ));
             self.menu_rows.push(node);
@@ -4757,13 +4681,17 @@ impl GalleryApp {
                 self.rebuild();
             }
             Target::Dial => {}
-            Target::Ratio(r) => self.set_ratio(r),
+            Target::Ratio(r) => {
+                self.close_menu();
+                self.set_ratio(r);
+            }
             Target::PlayPause => self.play_pause(),
             Target::Mute => self.toggle_mute(),
             Target::Fullscreen => self.toggle_fullscreen(),
             Target::Seek | Target::Volume => {}
             Target::AudioPick => self.open_menu(Pick::Audio),
             Target::SubtitlePick => self.open_menu(Pick::Subtitles),
+            Target::CropPick => self.open_menu(Pick::Crop),
             Target::AudioItem(i) => {
                 self.close_menu();
                 self.set_audio(i);

@@ -12,6 +12,7 @@ use std::{
 use sash_text::ClientText;
 use sash_ui::{
     Canvas, Color, Rect, Symbol, Text, Ui,
+    scroll::Go,
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Node, NodeId, Paint, Painter, PictureSource, Size, TextStyle},
     window_bar::{self, Bar, Button, Field, Thing},
@@ -53,6 +54,10 @@ pub(super) const CELL: (i32, i32) = (153, 136);
 pub(super) const CELL_GAP: i32 = 5;
 pub(super) const GRID_SIDE: i32 = 21;
 pub(super) const GRID_TOP: i32 = 13;
+/// The top with groups.
+pub(super) const GROUPS_TOP: i32 = 8;
+/// The page's line, which nothing that scrolls covers.
+pub(super) const EDGE: i32 = 1;
 const CELL_ICON: i32 = 64;
 const CELL_SIDE: i32 = 8;
 const NAME_LINE: i32 = 17;
@@ -64,9 +69,9 @@ pub(super) const LIST_TOP: i32 = 5;
 pub(super) const LIST_HEADER: i32 = 34;
 const LIST_ICON: i32 = 21;
 const LIST_THUMB: (i32, i32) = (21, 15);
-const LIST_NAME_MIN: i32 = 144;
-const MODIFIED_WIDTH: i32 = 170;
-const SIZE_WIDTH: i32 = 90;
+const LIST_NAME_MIN: i32 = 199;
+const MODIFIED_WIDTH: i32 = 144;
+const SIZE_WIDTH: i32 = 72;
 /// Renaming: the field in the name's place.
 const RENAME: (i32, f32, f32) = (28, 6.0, 2.0);
 /// The picture that follows the pointer, its badge's place and look.
@@ -150,11 +155,20 @@ impl Painter for Shadow {
 
 /// The folder's lines as built.
 pub(super) struct Built {
-    items: NodeId,
+    pub items: NodeId,
     /// The room above the first.
     lead: NodeId,
     /// Each line's place in the folder and its widget, in order.
-    built: Vec<(usize, NodeId)>,
+    pub built: Vec<(usize, NodeId)>,
+    /// The headings of the groups that show, in order.
+    pub heads: Vec<Head>,
+}
+
+/// A group's heading: its line's place, its group's, and its widget.
+pub(super) struct Head {
+    pub line: usize,
+    pub group: usize,
+    pub node: NodeId,
 }
 
 impl FilesApp {
@@ -528,7 +542,9 @@ impl FilesApp {
                     insets(LIST_TOP, LIST_SIDE, 0, LIST_SIDE)
                 }),
         );
-        if !grid {
+        if grid {
+            self.ui.add(content, super::space(EDGE));
+        } else {
             self.list_header(content);
         }
         let items = self.ui.add(
@@ -547,7 +563,13 @@ impl FilesApp {
         let built = shown
             .map(|i| (i, self.line(items, lines[i])))
             .collect::<Vec<_>>();
-        self.built = Some(Built { items, lead, built });
+        self.built = Some(Built {
+            items,
+            lead,
+            built,
+            heads: Vec::new(),
+        });
+        self.place_headings(&lines);
     }
 
     /// Every line that shows at all, the first and the last one cut by the edges, and the
@@ -556,17 +578,29 @@ impl FilesApp {
         let heights: Vec<i32> = (0..lines.len()).map(|i| self.height_of(lines, i)).collect();
         let last = self.last_top(lines);
         let view = self.drawn_height();
-        let go = std::mem::take(&mut self.go);
+        let aim = self.aim.take();
+        let go = match (aim, std::mem::take(&mut self.go)) {
+            (Some(to), Go::Glide) => Go::GlideTo(to),
+            (Some(to), _) => Go::JumpTo(to),
+            (None, go) => go,
+        };
         let (shown, before) =
             self.ui
                 .place_rows(ITEMS, heights.into_iter(), last, view, self.top, go);
+        if aim.is_some() {
+            self.top = self.ui.row_at_top(ITEMS).unwrap_or(self.top);
+        }
         (shown, before.max(self.room_above()))
     }
 
     /// One line's widget, the last in `items`.
     fn line(&mut self, items: NodeId, line: Line) -> NodeId {
         match line {
-            Line::Gap => self.ui.add(items, super::space(GAP)),
+            // A heading stands over its line, and stays when that is scrolled away.
+            Line::Gap | Line::Head(_) => {
+                let height = self.line_height(line);
+                self.ui.add(items, super::space(height))
+            }
             Line::Cells { start, end } => self.cells(items, start, end),
             Line::Row(i) => self.row(items, i),
         }
@@ -597,17 +631,19 @@ impl FilesApp {
         for (at, i) in shown.enumerate() {
             if built.built.get(at).is_none_or(|b| b.0 != i) {
                 let node = self.line(built.items, lines[i]);
-                self.ui.place(node, at + 1);
+                let heads = built.heads.iter().filter(|h| h.line < i).count();
+                self.ui.place(node, at + 1 + heads);
                 built.built.insert(at, (i, node));
             }
         }
-        self.ui.end_batch();
         self.built = Some(built);
+        self.place_headings(&lines);
+        self.ui.end_batch();
         true
     }
 
     /// A line scrolled away goes, with the keyboard if that was on it.
-    fn take_away(&mut self, line: NodeId) {
+    pub(super) fn take_away(&mut self, line: NodeId) {
         let ui = &self.ui;
         self.targets.retain(|(n, _)| !ui.is_within(*n, line));
         self.frames.retain(|_, n| !ui.is_within(*n, line));
@@ -632,7 +668,7 @@ impl FilesApp {
         let before = shown.start.saturating_sub(n)..shown.start;
         for i in after.chain(before.rev()) {
             let (items, room) = match lines[i] {
-                Line::Gap => continue,
+                Line::Gap | Line::Head(_) => continue,
                 Line::Cells { start, end } => (start..end, THUMB),
                 Line::Row(i) => (i..i + 1, LIST_THUMB),
             };
@@ -1125,12 +1161,17 @@ impl FilesApp {
                 .align(Align::Center),
         );
         let found = self.searching();
+        let date = if self.in_trash() {
+            "Deleted"
+        } else {
+            "Modified"
+        };
         let middle = self.list_middle();
         for (by, label, name, width) in [
             (SortBy::Name, "Name", "Sort by name", Size::Flex(1)),
             (
                 SortBy::Modified,
-                "Modified",
+                date,
                 "Sort by date",
                 Size::Fixed(MODIFIED_WIDTH),
             ),
@@ -1248,7 +1289,7 @@ impl FilesApp {
     }
 
     fn date(&self, item: &Item) -> String {
-        format::when(item.entry.modified, sash_ui::clock::epoch_now())
+        format::when(item.date(), self.time())
     }
 
     /// A folder as one word where there is no room for a path: "Home", "System", else

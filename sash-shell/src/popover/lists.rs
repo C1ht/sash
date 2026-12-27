@@ -21,14 +21,15 @@ use std::collections::HashMap;
 
 use sash_ui::{
     Align, Insets, Node, NodeId, Paint, Size, Text, TextStyle,
+    controls::{self, Push, Tone},
     icon::Symbol,
     theme::{Overlay, TextLevel},
 };
 
 use super::{
-    Popover, SMALL_BUTTON, SMALL_RADIUS, TILE_HEIGHT, TILE_RADIUS, Target,
+    Popover, SMALL_RADIUS, TILE_HEIGHT, TILE_RADIUS, Target,
     glyphs::{self, Shape},
-    quick::{CIRCLE, CIRCLE_GAP, CIRCLE_GLYPH, CIRCLE_LEFT, FOOTER_GLYPH, SMALL, SMALL_CORNER},
+    quick::{CIRCLE, CIRCLE_GAP, CIRCLE_GLYPH, CIRCLE_LEFT, SMALL, SMALL_CORNER},
     space, symmetric,
 };
 use crate::system::{
@@ -334,15 +335,8 @@ impl Popover {
         );
         let back = self.ui.add(
             row,
-            Node::stack()
-                .width(Size::Fixed(SMALL_BUTTON))
-                .height(Size::Fixed(SMALL_BUTTON))
-                .align(Align::Center)
-                .radius(SMALL_RADIUS)
-                .pressable("Back"),
+            Node::icon_button(crate::popover::glyphs::shape(Shape::Left, 2.0), "Back"),
         );
-        let glyph = self.glyph(Shape::Left, 2.0);
-        self.ui.add(back, Node::icon(glyph).icon_size(FOOTER_GLYPH));
         self.targets.push((back, Target::Back));
         self.ui.add(
             row,
@@ -721,8 +715,8 @@ impl Popover {
         }
     }
 
-    /// A button of the open row: 34 high, radius 8, half the width; Cancel white 8%,
-    /// the action the accent with the on-accent text.
+    /// A button of the open row, half the width: Cancel plain,
+    /// the action the accent.
     fn half_button(
         &mut self,
         parent: NodeId,
@@ -731,41 +725,11 @@ impl Popover {
         target: Target,
         enabled: bool,
     ) -> NodeId {
-        let mut node = Node::row()
-            .height(Size::Fixed(FIELD))
+        let tone = if accent { Tone::Accent } else { Tone::Plain };
+        let push = Push::new(label, tone)
             .width(Size::Flex(1))
-            .align(Align::Center)
-            .radius(SMALL_RADIUS)
-            .fill(if accent {
-                Paint::Accent
-            } else {
-                Paint::Overlay(Overlay::Hover)
-            });
-        node = if enabled {
-            node.pressable(label)
-        } else {
-            node.disabled(true).named(label)
-        };
-        let id = self.ui.add(parent, node);
-        let row = self
-            .ui
-            .add(id, Node::row().width(Size::Flex(1)).align(Align::Center));
-        self.ui.add(row, Node::spacer().height(Size::Fixed(1)));
-        self.ui.add(
-            row,
-            Node::label(label)
-                .text_style(if accent {
-                    TextStyle::HEADER
-                } else {
-                    TextStyle::LABEL
-                })
-                .level(if accent {
-                    TextLevel::OnAccent
-                } else {
-                    TextLevel::Primary
-                }),
-        );
-        self.ui.add(row, Node::spacer().height(Size::Fixed(1)));
+            .disabled(!enabled);
+        let id = controls::add_push(&mut self.ui, parent, push);
         if enabled {
             self.targets.push((id, target));
         }
@@ -1346,7 +1310,17 @@ mod tests {
             ],
             "back, switch, Disconnect, three known and three other networks, the pill"
         );
+        crate::sliding::frame(&mut p.ui, 1000);
         assert_eq!(press(&mut p, "Wi-Fi"), [Request::Wifi(false)]);
+        // The switch slides when NetworkManager has done it, and back.
+        let off = WifiState {
+            enabled: false,
+            ..mockup_wifi()
+        };
+        p.set_lists(Some(&off), None);
+        assert!(crate::sliding::slides(&mut p.ui, "Wi-Fi", 9000));
+        p.set_lists(Some(&mockup_wifi()), None);
+        assert!(crate::sliding::slides(&mut p.ui, "Wi-Fi", 19_000));
         let disconnect = p
             .targets
             .iter()

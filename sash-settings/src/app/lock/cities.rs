@@ -5,15 +5,21 @@
 //! from tzdata's tables (root-owned), read once.
 
 use sash_shell::lock_presets::{CITIES, DEFAULT_CITIES, Kind, Preset};
-use sash_ui::{Align, Insets, Node, NodeId, Paint, Size, Text, theme::TextLevel};
+use sash_ui::{
+    Align, Node, NodeId, Size, Text,
+    controls::{self, Push, Tone},
+    theme::TextLevel,
+};
 
 use super::super::{FocusAfter, PageAction, Reaction, SettingsApp, Target, rows, space};
 use super::{Action, KEYS};
 
-/// A choice chip's height (the buttons' 34).
-const CHIP: i32 = 34;
 /// Cities a page of the chooser (4 a line, 6 lines; PROPOSAL).
 const CITY_COLUMNS: usize = 4;
+/// Regions a line; under WIDE_ENOUGH two cities and three regions a line, so that no name
+/// is cut (PROPOSAL).
+const REGION_COLUMNS: usize = 6;
+const WIDE_ENOUGH: i32 = 560;
 const CITY_LINES: usize = 6;
 /// tzdata's lists of zones (root-owned), each read at most this big: zone.tab has a
 /// zone per country (Copenhagen, Oslo), zone1970.tab the zones that differ since 1970.
@@ -116,34 +122,26 @@ impl SettingsApp {
                 name.clone(),
                 Some(zone.replace('_', " ").replace('/', " / ").into()),
             );
-            let change = self.ui.add(
-                row,
-                Node::button("Change")
-                    .small()
-                    .named(format!("Change {name}")),
-            );
+            let change = Push::new("Change", Tone::Plain).named(format!("Change {name}"));
+            let change = controls::add_push(&mut self.ui, row, change);
             self.targets.push((change, Target::LockCity(Some(i))));
-            let remove = self.ui.add(
-                row,
-                Node::button("Remove")
-                    .small()
-                    .named(format!("Remove {name}"))
-                    .disabled(cities.len() < 2),
-            );
+            let remove = Push::new("Remove", Tone::Plain)
+                .named(format!("Remove {name}"))
+                .disabled(cities.len() < 2);
+            let remove = controls::add_push(&mut self.ui, row, remove);
             self.targets.push((remove, Target::LockRemoveCity(slot, i)));
         }
         if cities.len() < CITIES {
             let row = rows::add_row(&mut self.ui, group);
             self.text_pair(row, "Add a city", None);
-            let add = self
-                .ui
-                .add(row, Node::button("Add").small().named("Add a city"));
+            let add = Push::new("Add", Tone::Plain).named("Add a city");
+            let add = controls::add_push(&mut self.ui, row, add);
             self.targets
                 .push((add, Target::LockCity(Some(cities.len()))));
         }
     }
 
-    /// A chip: chosen shows the accent ring and a check, not colour alone.
+    /// One of the regions or cities: the chosen one has a check too.
     fn chip(
         &mut self,
         parent: NodeId,
@@ -153,38 +151,18 @@ impl SettingsApp {
         disabled: bool,
         width: Option<Size>,
     ) -> NodeId {
-        let mut chip = Node::row()
-            .height(Size::Fixed(CHIP))
-            .padding(Insets {
-                top: 0,
-                right: 10,
-                bottom: 0,
-                left: 10,
-            })
-            .spacing(4)
-            .align(Align::Center)
-            .radius(CHIP as f32 * 0.236)
-            .pressable(name)
-            .checked(chosen)
+        let mut push = Push::new(text, Tone::Bare)
+            .named(name)
+            .leading()
+            .chosen(chosen)
             .disabled(disabled);
-        if let Some(width) = width {
-            chip = chip.width(width);
-        }
-        chip = if chosen {
-            chip.ring(Paint::Accent, 2.0)
-        } else {
-            chip.ring(Paint::Hairline, 1.0)
-        };
-        let id = self.ui.add(parent, chip);
         if chosen {
-            self.ui.add(
-                id,
-                Node::icon(self.symbol(sash_ui::icon::Symbol::Check))
-                    .icon_size(super::super::GLYPH),
-            );
+            push = push.glyph(self.symbol(sash_ui::icon::Symbol::Check));
         }
-        self.ui.add(id, Node::label(text).width(Size::Flex(1)));
-        id
+        if let Some(width) = width {
+            push = push.width(width);
+        }
+        controls::add_push(&mut self.ui, parent, push)
     }
 
     /// Choosing a city: Back, the regions, the region's cities a page at a time.
@@ -220,7 +198,9 @@ impl SettingsApp {
                 .group()
                 .named("Region"),
         );
-        for line in regions.chunks(6) {
+        let wide = self.content_width >= WIDE_ENOUGH;
+        let columns = if wide { REGION_COLUMNS } else { 3 };
+        for line in regions.chunks(columns) {
             let row = self
                 .ui
                 .add(chips, Node::row().spacing(4).width(Size::Flex(1)));
@@ -256,7 +236,8 @@ impl SettingsApp {
             .skip(page * per_page)
             .take(per_page)
             .collect();
-        for line in shown.chunks(CITY_COLUMNS) {
+        let columns = if wide { CITY_COLUMNS } else { 2 };
+        for line in shown.chunks(columns) {
             let row = self
                 .ui
                 .add(grid, Node::row().spacing(4).width(Size::Flex(1)));
@@ -276,7 +257,7 @@ impl SettingsApp {
                 self.targets
                     .push((id, Target::LockSetCity(slot, which, (*zone).clone())));
             }
-            for _ in line.len()..CITY_COLUMNS {
+            for _ in line.len()..columns {
                 self.ui
                     .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
             }
@@ -290,17 +271,19 @@ impl SettingsApp {
                     .align(Align::Center)
                     .width(Size::Flex(1)),
             );
-            let previous = self.ui.add(
+            let previous = controls::add_push(
+                &mut self.ui,
                 nav,
-                Node::button("Previous")
+                Push::new("Previous", Tone::Plain)
                     .disabled(page == 0)
                     .named("Previous cities"),
             );
             self.targets
                 .push((previous, Target::LockCityPage(page.saturating_sub(1))));
-            let next = self.ui.add(
+            let next = controls::add_push(
+                &mut self.ui,
                 nav,
-                Node::button("More")
+                Push::new("More", Tone::Plain)
                     .disabled(page + 1 == pages)
                     .named("More cities"),
             );

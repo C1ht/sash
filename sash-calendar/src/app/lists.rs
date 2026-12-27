@@ -423,7 +423,7 @@ impl CalendarApp {
                 };
                 self.text(row, count, TextStyle::SMALL, TextLevel::Secondary);
                 let change = client(&format!("Change {name}"));
-                self.bare_square(row, Target::EditCalendar(id), Symbol::More, change, CONTROL);
+                self.icon_button(row, Target::EditCalendar(id), Symbol::More, change);
             }
         }
     }

@@ -24,6 +24,8 @@ pub struct Remembered {
     pub details: bool,
     pub sort: SortBy,
     pub ascending: bool,
+    /// In groups: a folder's own (views.rs), never in this file.
+    pub groups: bool,
     /// The sidebar, unless the user hid it by hand (docs/plan.md, "Collapsible
     /// sidebars"): hidden only by the toggle, never by a narrow window.
     pub sidebar: bool,
@@ -39,6 +41,7 @@ impl Default for Remembered {
             details: false,
             sort: SortBy::Name,
             ascending: true,
+            groups: true,
             sidebar: true,
             hidden: false,
         }
@@ -145,6 +148,7 @@ mod tests {
             details: true,
             sort: SortBy::Size,
             ascending: false,
+            groups: true,
             sidebar: false,
             hidden: true,
         };

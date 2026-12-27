@@ -44,6 +44,9 @@ pub mod screenshot;
 pub mod screenshot_tool;
 pub mod session_env;
 pub mod shell;
+#[cfg(test)]
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
 pub mod status;
 pub mod switcher;
 pub mod system;

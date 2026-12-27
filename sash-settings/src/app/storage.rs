@@ -20,7 +20,7 @@ use crate::{
     count::{Count, Kind},
     probe::Usage,
 };
-use sash_ui::controls;
+use sash_ui::controls::{self, Push, Tone};
 
 /// The bar's height and a key dot's side (docs/design.md, "Storage": 13 and 8).
 const BAR: i32 = 13;
@@ -230,9 +230,10 @@ impl SettingsApp {
         let trash = count.filter(|c| c.done).map(|c| size(c.trash));
         rows::add_value(&mut self.ui, row, trash.unwrap_or_default());
         let busy = self.jobs.busy.contains("trash");
-        let empty = self.ui.add(
+        let empty = controls::add_push(
+            &mut self.ui,
             row,
-            Node::button("Empty")
+            Push::new("Empty", Tone::Plain)
                 .disabled(u.trash_items == 0 || busy)
                 .named("Empty the Trash"),
         );

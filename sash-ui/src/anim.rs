@@ -139,6 +139,20 @@ impl<T: Lerp> Tween<T> {
         self.start = now;
     }
 
+    /// [`Tween::retarget`], or at `to` at once while Animations is off.
+    pub fn follow(&mut self, to: T, now: Duration) {
+        if crate::scroll::animations() {
+            self.retarget(to, now);
+        } else {
+            self.jump(to);
+        }
+    }
+
+    /// It sets out at `now`, whenever it was told to: the first frame that can show it.
+    pub fn set_out(&mut self, now: Duration) {
+        self.start = now;
+    }
+
     /// At `to` at once, without animating.
     pub fn jump(&mut self, to: T) {
         *self = Self::at(to).lasting(self.duration);

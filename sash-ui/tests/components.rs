@@ -44,6 +44,12 @@ fn every_part_in_every_state() {
         let scale = scale.to_string().replace('.', "_");
         common::golden(&format!("components-rows-x{scale}"), &pixels, w, h);
     }
+    for scale in SCALES {
+        let mut sheet = Sheet::of(scale, |p| p.name.starts_with("Group heading"));
+        let (pixels, w, h) = picture(&mut sheet);
+        let scale = scale.to_string().replace('.', "_");
+        common::golden(&format!("components-group-x{scale}"), &pixels, w, h);
+    }
 }
 
 /// Every part has a name to read out, fits its place, and stands still.
@@ -71,13 +77,14 @@ fn every_state_shows() {
     // Looks that are still missing (docs/components-investigation.md, the later steps):
     // each is taken out here when its part is done, or this fails.
     let missing = |name: &str, state: State| match state {
+        // What is ticked or chosen stays as it is (board 71).
         State::Hover => {
-            ["Switch", "Slider", "Level", "Row with a slider"]
+            ["Checkbox, ", "Radio button, chosen", "Radio button with"]
                 .iter()
                 .any(|n| name.starts_with(n))
                 || name.contains("field")
         }
-        State::Pressed => name.starts_with("Switch") || name == "Slider with words",
+        State::Pressed => name.starts_with("Checkbox") || name.starts_with("Radio"),
         State::Disabled => name == "Text field" || name == "Search field" || name == "List row",
         _ => false,
     };

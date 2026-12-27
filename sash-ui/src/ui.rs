@@ -8,26 +8,30 @@
 //! ring position and hover fills follow over [`crate::anim::ANIMATION`], on the time the
 //! caller passes in. Every change marks just the widgets it touches.
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use sash_text::{ClientText, Image, Line, TextStack};
 
 use crate::{
     anim::Tween,
-    canvas::{Canvas, Color, to_device},
+    canvas::{Canvas, Color, ShadowMask, to_device},
     controls,
     damage::Damage,
     focus,
     geometry::Rect,
     icon::IconRaster,
     input::{Input, Key, Pointer},
-    layout::layout,
+    layout::{layout, stuck_at},
     panel::View,
     scroll::{self, Glide, Go, Rows},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::{
-        BUTTON_PADDING, Button, ButtonStyle, CAPTION_HEIGHT, ICON_GAP, Icon, Issue, Kind, Node,
-        NodeId, Semantics, TILE_OUT, TILE_TOP, Text, TextStyle, Tree,
+        Button, ButtonStyle, CAPTION_HEIGHT, ICON_GAP, Icon, Issue, Kind, Node, NodeId, Reacts,
+        Semantics, TILE_OUT, TILE_TOP, Text, TextStyle, Tree,
     },
 };
 
@@ -175,11 +179,28 @@ pub struct Ui {
     ring: Tween<Rect>,
     ring_shown: bool,
     fades: HashMap<NodeId, Tween<f32>>,
+    /// The same for what is pressed.
+    presses: HashMap<NodeId, Tween<f32>>,
+    /// Switches whose knob is on its way: how far to the right it is, 0 to 1.
+    knobs: HashMap<NodeId, Tween<f32>>,
+    /// Switches taken away since the last drawing, as they were drawn, and the ones
+    /// added: a page built again goes on with the knob where it was (`carry_knobs`).
+    knobs_gone: Vec<GoneKnob>,
+    knobs_new: Vec<NodeId>,
+    /// Switches drawn at least once, or built again for one that was: only what was seen
+    /// on the other side slides.
+    knobs_seen: HashSet<NodeId>,
+    /// Knobs told to go that no frame has shown yet: they set out with it (`move_knob`).
+    knobs_waiting: HashSet<NodeId>,
+    /// Whether the clock was moved since the last of them was told.
+    knobs_set_out: bool,
     /// Widgets drawn with everything inside them at an opacity (`fade`).
     opacity: HashMap<NodeId, Tween<f32>>,
     /// Widgets drawn away from their place, gliding back to it (logical offsets):
     /// their layout, hit-testing and focus are already final.
     slides: HashMap<NodeId, Tween<(f32, f32)>>,
+    /// Something shows only while it is pointed at (`Node::on_point`).
+    any_on_point: bool,
     /// A widget held by the pointer: drawn at this offset from its place, above the
     /// rest, until it is put down.
     lifted: Option<(NodeId, (f32, f32))>,
@@ -251,8 +272,16 @@ impl Ui {
             ring: Tween::at(Rect::default()),
             ring_shown: false,
             fades: HashMap::new(),
+            presses: HashMap::new(),
+            knobs: HashMap::new(),
+            knobs_gone: Vec::new(),
+            knobs_new: Vec::new(),
+            knobs_seen: HashSet::new(),
+            knobs_waiting: HashSet::new(),
+            knobs_set_out: false,
             opacity: HashMap::new(),
             slides: HashMap::new(),
+            any_on_point: false,
             lifted: None,
             glides: HashMap::new(),
             rows_follow: false,
@@ -329,7 +358,12 @@ impl Ui {
 
     /// Adds `node` as the last child of `parent`.
     pub fn add(&mut self, parent: NodeId, node: Node) -> NodeId {
+        let switch = matches!(node.kind, Kind::Toggle(_)) && !self.knobs_gone.is_empty();
+        self.any_on_point |= node.on_point;
         let id = self.tree.add(parent, node);
+        if switch {
+            self.knobs_new.push(id);
+        }
         self.settle();
         id
     }
@@ -403,6 +437,8 @@ impl Ui {
             self.texts.remove(&n);
             self.texts.remove(&detail_slot(n));
             self.fades.remove(&n);
+            self.presses.remove(&n);
+            self.keep_knob(n);
             self.opacity.remove(&n);
             if let Some(drawn) = self.drawn_rect(n) {
                 self.mark_moving(drawn);
@@ -545,14 +581,47 @@ impl Ui {
     /// The opacity `id` is drawn at now: its own and its ancestors' (`fade`).
     pub fn drawn_opacity(&self, id: NodeId) -> f32 {
         let mut alpha = 1.0;
-        let mut next = (!self.opacity.is_empty()).then_some(id);
+        let mut next = (self.any_on_point || !self.opacity.is_empty()).then_some(id);
         while let Some(n) = next {
-            if let Some(t) = self.opacity.get(&n) {
-                alpha *= t.value(self.now).clamp(0.0, 1.0);
-            }
+            alpha *= self.own_opacity(n);
             next = self.tree.get(n).and_then(Node::parent);
         }
         alpha
+    }
+
+    fn own_opacity(&self, id: NodeId) -> f32 {
+        let faded = self.opacity.get(&id);
+        let faded = faded.map_or(1.0, |t| t.value(self.now).clamp(0.0, 1.0));
+        if self.tree.get(id).is_some_and(|n| n.on_point) {
+            faded * self.point_scope(id).map_or(1.0, |s| self.pointed(s))
+        } else {
+            faded
+        }
+    }
+
+    /// The nearest widget from `id` up whose parts show while it is pointed at.
+    fn point_scope(&self, id: NodeId) -> Option<NodeId> {
+        let mut next = self.any_on_point.then_some(id);
+        while let Some(n) = next {
+            let node = self.tree.get(n)?;
+            if node.points {
+                return Some(n);
+            }
+            next = node.parent;
+        }
+        None
+    }
+
+    /// How much `scope` is pointed at, 0 to 1; whole with the keyboard in it.
+    fn pointed(&self, scope: NodeId) -> f32 {
+        let has = |id: &NodeId| self.is_within(*id, scope);
+        if self.focus_visible && self.focus.as_ref().is_some_and(has) {
+            return 1.0;
+        }
+        let on = self.fades.iter().filter(|(id, _)| has(id));
+        on.map(|(_, t)| t.value(self.now))
+            .sum::<f32>()
+            .clamp(0.0, 1.0)
     }
 
     /// `id` and every widget inside it glide from `offset` (logical) to their places
@@ -604,8 +673,7 @@ impl Ui {
                 self.set_hover(None);
             }
             if disabled && self.pressed == Some(n) {
-                self.mark_state(n);
-                self.pressed = None;
+                self.set_pressed(None);
             }
         }
         self.keep_focus(&before);
@@ -650,6 +718,11 @@ impl Ui {
             self.texts.clear();
             self.mark_all();
         }
+    }
+
+    /// Whether this is a panel or a menu of the shell (`set_glass_kind`), not a window.
+    pub(crate) fn is_panel(&self) -> bool {
+        self.glass_kind != sash_theme::Glass::Window
     }
 
     /// For a panel whose cells and rows touch (the launcher, design 78): what is pointed
@@ -731,6 +804,10 @@ impl Ui {
             }
             Paint::Hairline => theme.hairline(),
             Paint::Text(level) => theme.text(level),
+            Paint::TextAt(level, percent) => {
+                let c = theme.text(level);
+                c.with_alpha(f32::from(c.a) / 255.0 * f32::from(percent.min(100)) / 100.0)
+            }
             Paint::Token(token) => crate::theme::color(token),
             Paint::Popover => crate::theme::color(theme.tokens.popover),
             Paint::DangerAt(percent) => {
@@ -763,11 +840,120 @@ impl Ui {
         };
         match &mut node.kind {
             Kind::Container(c) if c.checked != Some(on) => c.checked = Some(on),
-            Kind::Toggle(t) if t.on != on => t.on = on,
+            Kind::Button(b) if b.chosen != Some(on) => b.chosen = Some(on),
+            Kind::Toggle(t) if t.on != on => {
+                t.on = on;
+                let r = node.rect;
+                self.mark(r);
+                let from = self
+                    .knobs
+                    .remove(&id)
+                    .unwrap_or_else(|| Tween::at(f32::from(!on)));
+                if self.knobs_seen.contains(&id) {
+                    self.move_knob(id, from, on);
+                }
+                return;
+            }
             _ => return,
         }
         let r = node.rect;
         self.mark(r);
+    }
+
+    /// The knob of switch `id` goes on from where `from` has it to its side. A change of
+    /// side sets out with the first frame that shows it: this may be long after the last
+    /// one (a change from elsewhere), when the clock here still stands at that.
+    fn move_knob(&mut self, id: NodeId, mut from: Tween<f32>, on: bool) {
+        let turns = from.target() != f32::from(on);
+        from.follow(f32::from(on), self.now);
+        if from.running(self.now) {
+            self.knobs.insert(id, from);
+            if turns {
+                self.wait_for_frame(id);
+            }
+        }
+    }
+
+    fn wait_for_frame(&mut self, id: NodeId) {
+        self.knobs_waiting.insert(id);
+        self.knobs_set_out = false;
+    }
+
+    /// Goes on for `old`, the same page built before in a `Ui` of its own (once this one
+    /// is laid out): the switches in both slide from where `old` showed their knobs.
+    pub fn go_on_from(&mut self, mut old: Ui) {
+        self.now = self.now.max(old.now);
+        for id in old.tree.order() {
+            old.keep_knob(id);
+        }
+        self.knobs_gone = std::mem::take(&mut old.knobs_gone);
+        let tree = &self.tree;
+        let switch = |id: &NodeId| {
+            tree.get(*id)
+                .is_some_and(|n| matches!(n.kind, Kind::Toggle(_)))
+        };
+        self.knobs_new = tree.order().into_iter().filter(switch).collect();
+        self.carry_knobs();
+    }
+
+    /// How far to the right the knob of a switch that is `on` is drawn, 0 to 1.
+    pub fn drawn_knob(&self, id: NodeId, on: bool) -> f32 {
+        self.knobs
+            .get(&id)
+            .map_or(f32::from(on), |t| t.value(self.now))
+    }
+
+    /// Before switch `id` is taken away: where its knob is, for the same switch of the
+    /// page built again.
+    fn keep_knob(&mut self, id: NodeId) {
+        let moving = self.knobs.remove(&id);
+        let waiting = self.knobs_waiting.remove(&id);
+        if !self.knobs_seen.remove(&id) {
+            return;
+        }
+        let Some(node) = self.tree.get(id) else {
+            return;
+        };
+        if let (Kind::Toggle(t), Some(name)) = (&node.kind, node.name())
+            && node.rect.w > 0
+        {
+            self.knobs_gone.push(GoneKnob {
+                name: name.clone(),
+                rect: node.rect,
+                at: moving.unwrap_or_else(|| Tween::at(f32::from(t.on))),
+                waiting,
+            });
+        }
+    }
+
+    /// After the page was laid out: a switch built again where one of its name stood
+    /// (the nearest, when rows share a name) shows the knob where that one had it, and
+    /// it goes on from there. It counts as seen, as that one was: a page may be built
+    /// several times before it is drawn (a press, then sash-wm's answer).
+    fn carry_knobs(&mut self) {
+        let mut new = std::mem::take(&mut self.knobs_new);
+        new.retain(|&id| {
+            let Some(node) = self.tree.get(id) else {
+                return false;
+            };
+            let (Kind::Toggle(t), Some(name)) = (&node.kind, node.name()) else {
+                return false;
+            };
+            let (on, rect) = (t.on, node.rect);
+            let same = self.knobs_gone.iter().enumerate();
+            let same = same.filter(|(_, g)| g.name == *name && g.rect.x == rect.x);
+            let Some((i, _)) = same.min_by_key(|(_, g)| (g.rect.y - rect.y).abs()) else {
+                return true;
+            };
+            let gone = self.knobs_gone.swap_remove(i);
+            self.knobs_seen.insert(id);
+            self.move_knob(id, gone.at, on);
+            if gone.waiting && self.knobs.contains_key(&id) {
+                self.wait_for_frame(id);
+            }
+            false
+        });
+        self.knobs_new = new;
     }
 
     /// Changes a pressable's, a button's or an icon's accessible name (a play button
@@ -791,6 +977,7 @@ impl Ui {
         match &self.tree.get(id)?.kind {
             Kind::Toggle(t) => Some(t.on),
             Kind::Container(c) => c.checked,
+            Kind::Button(b) => b.chosen,
             _ => None,
         }
     }
@@ -832,6 +1019,7 @@ impl Ui {
         s.value = value;
         let r = node.rect;
         self.mark(r);
+        self.keep_ring();
         if report {
             self.events.push(UiEvent::Changed(id));
         }
@@ -1125,9 +1313,19 @@ impl Ui {
         self.fades.get(&id).map_or(0.0, |t| t.value(self.now))
     }
 
+    /// How much of the pressed look `id` is drawn with, 0 to 1.
+    pub fn drawn_press(&self, id: NodeId) -> f32 {
+        self.presses.get(&id).map_or(0.0, |t| t.value(self.now))
+    }
+
     pub fn animating(&self) -> bool {
         (self.ring_shown && self.ring.running(self.now))
-            || self.fades.values().any(|t| t.running(self.now))
+            || self
+                .fades
+                .values()
+                .chain(self.presses.values())
+                .chain(self.knobs.values())
+                .any(|t| t.running(self.now))
             || self.opacity.values().any(|t| t.running(self.now))
             || self.slides.values().any(|t| t.running(self.now))
             || self.scrolling()
@@ -1221,9 +1419,21 @@ impl Ui {
             self.mark(self.ring.value(then));
             self.mark(self.ring.value(now));
         }
+        let sliding: Vec<NodeId> = self
+            .knobs
+            .iter()
+            .filter(|(_, t)| t.running(then))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in sliding {
+            if let Some(rect) = self.tree.get(id).map(Node::rect) {
+                self.mark(rect);
+            }
+        }
         let fading: Vec<NodeId> = self
             .fades
             .iter()
+            .chain(self.presses.iter())
             .filter(|(_, t)| t.running(then))
             .map(|(&id, _)| id)
             .collect();
@@ -1253,7 +1463,16 @@ impl Ui {
             }
         }
         self.now = now;
+        for id in &self.knobs_waiting {
+            if let Some(knob) = self.knobs.get_mut(id) {
+                knob.set_out(now);
+            }
+        }
+        self.knobs_set_out = true;
         self.fades.retain(|_, t| t.running(now) || t.target() > 0.0);
+        self.presses
+            .retain(|_, t| t.running(now) || t.target() > 0.0);
+        self.knobs.retain(|_, t| t.running(now));
         self.opacity
             .retain(|_, t| t.running(now) || t.target() < 1.0);
         self.slides.retain(|_, t| t.running(now));
@@ -1707,15 +1926,19 @@ impl Ui {
     /// The topmost enabled interactive widget at (x, y), logical pixels: while something
     /// glides, the one drawn there.
     pub fn hit(&self, x: f64, y: f64) -> Option<NodeId> {
-        let order = self.tree.order();
+        let order = self.tree.paint_order();
+        for &id in order.iter().rev() {
+            if self.tree.is_focusable(id) && self.shows_at(id, x, y) {
+                return Some(id);
+            }
+            // What sticks covers what is under it.
+            if self.tree.get(id).is_some_and(|n| n.pin.is_some()) && self.shows_at(id, x, y) {
+                return None;
+            }
+        }
+        // Anywhere in a row works its control (`Node::whole`).
         let mut from_top = order.iter().rev().copied();
-        from_top
-            .find(|&id| self.tree.is_focusable(id) && self.shows_at(id, x, y))
-            .or_else(|| {
-                // Anywhere in a row works its control (`Node::whole`).
-                let mut from_top = order.iter().rev().copied();
-                from_top.find_map(|id| self.tree.works(id).filter(|_| self.shows_at(id, x, y)))
-            })
+        from_top.find_map(|id| self.tree.works(id).filter(|_| self.shows_at(id, x, y)))
     }
 
     /// Whether `id` is drawn at (x, y), logical pixels (gliding with what it scrolls in).
@@ -1742,6 +1965,12 @@ impl Ui {
     /// The same in whole device pixels at `scale`: all of a container's content moves by
     /// the same pixels, so nothing in it shimmers.
     fn glide_shift(&self, id: NodeId, scale: f32) -> i32 {
+        // Staying at the top, exactly there.
+        if let Some((node, port)) = self.stays(id) {
+            let y = |id| self.tree.get(id).map_or(0, |n: &Node| n.frame.y);
+            let dev = |v: i32| to_device(Rect::new(0, v, 1, 1), scale).y;
+            return dev(y(port)) - dev(y(node)) + self.glide_shift(port, scale);
+        }
         self.glides_over(id)
             .map(|left| (left * scale).round() as i32)
             .sum()
@@ -1749,15 +1978,45 @@ impl Ui {
 
     /// What each gliding scroll container `id` is in has left to go, innermost first.
     fn glides_over(&self, id: NodeId) -> impl Iterator<Item = f32> + '_ {
-        let first = self.tree.get(id).and_then(|n| n.port);
-        let first = first.filter(|_| self.scrolling());
+        let first = self.scrolling().then_some(id);
         let up = |c: &NodeId| self.tree.get(*c).and_then(|n| n.port);
-        std::iter::successors(first, up).filter_map(|c| {
-            let key = self.scroll_key(c)?;
-            let glide = self.glides.get(key)?;
-            let max = self.tree.scroll_max.get(key).copied().unwrap_or(0) as f32;
-            Some(glide.target() - glide.value(self.now).clamp(0.0, max.max(0.0)))
+        std::iter::successors(first, up).filter_map(|n| {
+            let node = self.tree.get(n)?;
+            let (drawn, target) = self.offsets(node.port?)?;
+            Some(match self.pin_of(node) {
+                Some(pin) => stuck_at(pin, drawn) - stuck_at(pin, target),
+                None => target - drawn,
+            })
         })
+    }
+
+    /// Where the scroll container `port` is drawn and where it goes, while it glides.
+    fn offsets(&self, port: NodeId) -> Option<(f32, f32)> {
+        let key = self.scroll_key(port)?;
+        let glide = self.glides.get(key)?;
+        let max = self.tree.scroll_max.get(key).copied().unwrap_or(0) as f32;
+        let drawn = glide.value(self.now).clamp(0.0, max.max(0.0));
+        Some((drawn, glide.target()))
+    }
+
+    fn pin_of(&self, node: &Node) -> Option<(i32, i32)> {
+        self.tree.get(node.stuck_in?)?.pin
+    }
+
+    /// What `id` sticks with while that is drawn right at the top of its scroll container,
+    /// gliding there; and the container.
+    fn stays(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
+        let node = self.tree.get(id)?;
+        let (head, port) = (node.stuck_in?, node.port?);
+        let (drawn, _) = self.offsets(port).filter(|_| self.scrolling())?;
+        (stuck_at(self.pin_of(node)?, drawn) == 0.0).then_some((head, port))
+    }
+
+    /// Whether what sticks as `pin` in `port` is drawn away from its place.
+    fn is_stuck(&self, pin: (i32, i32), port: NodeId) -> bool {
+        let drawn = self.offsets(port).map(|o| o.0);
+        let drawn = drawn.unwrap_or_else(|| self.tree.offset_of(port) as f32);
+        pin.1 > pin.0 && drawn > pin.0 as f32
     }
 
     /// What `id` is cut by where it is drawn, device pixels (its `clip` at rest).
@@ -1818,6 +2077,13 @@ impl Ui {
         false
     }
 
+    /// The keyboard goes to the next tab stop after everything in `area`, or before it: a
+    /// list that builds only the rows that show moves it inside itself.
+    pub fn tab_past(&mut self, area: NodeId, back: bool) {
+        let to = focus::past(&self.tree, area, back, &self.roving);
+        self.move_focus(to, true);
+    }
+
     fn keep_focus(&mut self, before: &[NodeId]) {
         if let Some(f) = self.focus.filter(|&f| !self.tree.is_focusable(f)) {
             let to = focus::successor(&self.tree, before, f);
@@ -1831,8 +2097,12 @@ impl Ui {
             let stop = focus::outermost_group(&self.tree, id).unwrap_or(id);
             self.roving.insert(stop, id);
         }
+        let before = self.focus.filter(|_| self.any_on_point);
         self.focus = to;
         self.focus_visible = visible;
+        for id in [before, to].into_iter().flatten() {
+            self.mark_scope(id);
+        }
         // A keyboard move brings the widget into view in its scroll containers.
         if visible && to.is_some() {
             if self.batches > 0 {
@@ -1856,6 +2126,10 @@ impl Ui {
             let Some(n) = self.tree.get(id) else { continue };
             let r = n.rect;
             if r.w <= 0 || r.h <= 0 {
+                continue;
+            }
+            // What sticks lies in its scroll container, not in its line.
+            if n.pin.is_some() {
                 continue;
             }
             if !inside(r, window) {
@@ -1996,7 +2270,12 @@ impl Ui {
         let known = self.tree.rows.get(key).map(|r| r.part);
         rows.part = known.unwrap_or(0.0);
         let at = self.tree.scrolls.get(key).copied().unwrap_or(0);
-        let to = rows.top_of(top);
+        let px = |to: i32| to.clamp(0, rows.max());
+        let (to, go) = match go {
+            Go::GlideTo(to) => (px(to), Go::Glide),
+            Go::JumpTo(to) => (px(to), Go::Jump),
+            go => (rows.top_of(top), go),
+        };
         let there = at <= rows.max() && rows.top_of(rows.nearest(at as f32)) == to;
         if go != Go::Keep && at != to || !there {
             let mut g = self.take_glide(key);
@@ -2213,6 +2492,20 @@ impl Ui {
         let port = self.tree.get(id)?.port?;
         let mut r = self.tree.get(port)?.rect;
         let key = self.scroll_key(port)?;
+        let mut covered = i32::MIN;
+        if self.tree.get(id)?.stuck_in.is_none() {
+            // Under the headings that stay at the top.
+            for n in self.tree.order() {
+                let Some(node) = self.tree.get(n).filter(|n| n.port == Some(port)) else {
+                    continue;
+                };
+                if node.pin.is_some_and(|p| self.is_stuck(p, port)) {
+                    let mut at = to_device(node.frame, s);
+                    at.y += self.glide_shift(n, s);
+                    covered = covered.max(at.bottom());
+                }
+            }
+        }
         if self.tree.rows.contains_key(key) {
             let out = self.ring_out(id);
             let up = if self.glides.contains_key(key) {
@@ -2224,6 +2517,11 @@ impl Ui {
         }
         let mut d = to_device(r, s);
         d.y += self.glide_shift(port, s);
+        let bottom = d.bottom();
+        if covered > d.y {
+            d.y = covered;
+            d.h = (bottom - covered).max(0);
+        }
         Some(d)
     }
 
@@ -2251,6 +2549,14 @@ impl Ui {
             let Some(key) = self.scroll_key(id) else {
                 continue;
             };
+            // What stays at its top shows there.
+            if self
+                .tree
+                .get(focus)
+                .is_some_and(|n| n.port == Some(id) && n.stuck_in.is_some())
+            {
+                continue;
+            }
             // The widget and its ring (around the part that shows its state).
             let (Some(view), Some(widget), Some(part)) = (
                 self.tree.get(id).map(|n| n.frame),
@@ -2306,7 +2612,12 @@ impl Ui {
         if node.own_focus || matches!(&node.kind, Kind::Container(c) if c.editable) {
             return None;
         }
-        let r = self.tree.get(self.state_part(id))?.frame;
+        let part = self.tree.get(self.state_part(id))?;
+        let r = match &part.kind {
+            // Around the knob: that is what the arrows move.
+            Kind::Slider(sl) if !sl.is_bar() => sl.knob(part.frame),
+            _ => part.frame,
+        };
         let out = self.ring_out(id);
         Some(Rect::new(
             r.x - out,
@@ -2340,7 +2651,7 @@ impl Ui {
             (true, Some(t)) => {
                 if t != self.ring.target() {
                     self.mark(self.ring.value(self.now));
-                    self.ring.retarget(t, self.now);
+                    self.ring.follow(t, self.now);
                     self.mark(t);
                 }
             }
@@ -2357,7 +2668,7 @@ impl Ui {
             self.fades
                 .entry(id)
                 .or_insert(Tween::at(1.0 - target))
-                .retarget(target, now);
+                .follow(target, now);
             self.mark_state(id);
         }
         self.hover = to;
@@ -2368,7 +2679,13 @@ impl Ui {
         if to == self.pressed {
             return;
         }
-        for id in [self.pressed, to].into_iter().flatten() {
+        let now = self.now;
+        for (id, target) in [(self.pressed, 0.0), (to, 1.0)] {
+            let Some(id) = id else { continue };
+            self.presses
+                .entry(id)
+                .or_insert(Tween::at(1.0 - target))
+                .follow(target, now);
             self.mark_state(id);
         }
         self.pressed = to;
@@ -2381,6 +2698,15 @@ impl Ui {
             if let Some(rect) = self.tree.get(id).map(Node::rect) {
                 self.mark(rect);
             }
+        }
+        self.mark_scope(id);
+    }
+
+    /// Marks what shows only while `id` is pointed at or has the keyboard.
+    fn mark_scope(&mut self, id: NodeId) {
+        let scope = self.point_scope(id).and_then(|s| self.tree.get(s));
+        if let Some(rect) = scope.map(Node::rect) {
+            self.mark(rect);
         }
     }
 
@@ -2473,6 +2799,12 @@ impl Ui {
                 None => self.mark(now),
             }
         }
+        self.carry_knobs();
+        self.keep_ring();
+    }
+
+    /// The ring stays on its widget when that moved (another layout, a slider's knob).
+    fn keep_ring(&mut self) {
         if self.ring_shown
             && !self.ring_pending
             && let Some(t) = self.focus.and_then(|f| self.ring_rect(f))
@@ -2523,6 +2855,11 @@ impl Ui {
     /// Draws everything inside the canvas's clip, at the canvas's scale.
     pub fn draw(&mut self, canvas: &mut Canvas) {
         debug_assert_eq!(self.batches, 0, "drawn inside an open batch");
+        self.knobs_gone.clear();
+        self.knobs_new.clear();
+        if self.knobs_set_out {
+            self.knobs_waiting.clear();
+        }
         let s = canvas.scale();
         let clip = canvas.clip();
         let full = to_device(Rect::sized(self.size.0, self.size.1), s);
@@ -2584,7 +2921,7 @@ impl Ui {
         }
         let out = RING_GAP + RING_WIDTH + 1;
         // The held widget is drawn last, above the rest.
-        let mut order = self.tree.order();
+        let mut order = self.tree.paint_order();
         if let Some(held) = self.lifted() {
             order.retain(|&id| id != held);
             order.push(held);
@@ -2603,12 +2940,14 @@ impl Ui {
                 // shows of it, if anything, in device pixels.
                 let gliding = self.scrolling() && node.port.is_some();
                 let moved = gliding.then(|| match last {
-                    Some((port, clip, moved)) if (port, clip) == (node.port, node.port_clip) => {
+                    Some((within, moved))
+                        if within == (node.port, node.port_clip, node.stuck_in) =>
+                    {
                         moved
                     }
                     _ => {
                         let moved = (self.drawn_cut(id, s), self.glide_shift(id, s));
-                        last = Some((node.port, node.port_clip, moved));
+                        last = Some(((node.port, node.port_clip, node.stuck_in), moved));
                         moved
                     }
                 });
@@ -2669,12 +3008,7 @@ impl Ui {
                 close(canvas, item);
             }
             self.slid = shift;
-            if let Some(alpha) = self
-                .opacity
-                .get(&id)
-                .map(|t| t.value(self.now).clamp(0.0, 1.0))
-                .filter(|a| *a < 1.0)
-            {
+            if let Some(alpha) = Some(self.own_opacity(id)).filter(|a| *a < 1.0) {
                 let grown = Rect::new(
                     rect.x - out,
                     rect.y - out,
@@ -2700,8 +3034,14 @@ impl Ui {
                     {
                         open.push(Open::Outline(id, d, r, width, color, cut));
                     }
+                    let node = self.tree.get(id);
+                    let pin = node.and_then(|n| n.pin.zip(n.port));
+                    if pin.is_some_and(|(pin, port)| self.is_stuck(pin, port)) {
+                        let line = Rect::new(rect.x, rect.bottom() - 1, rect.w, 1);
+                        canvas.fill(self.dev(line, s), self.drawn.hairline());
+                    }
                 }
-                Kind::Toggle(t) => self.draw_toggle(canvas, t.on, rect, disabled),
+                Kind::Toggle(t) => self.draw_toggle(canvas, id, t.on, rect, disabled),
                 Kind::Slider(sl) => self.draw_slider(canvas, id, &sl, rect, disabled),
                 Kind::TextField(f) => self.draw_field(canvas, id, &f, rect),
                 Kind::Separator => {
@@ -2778,6 +3118,11 @@ impl Ui {
                 .and_then(|f| self.tree.get(self.state_part(f)))
                 .and_then(|n| match &n.kind {
                     Kind::Container(c) => c.decor.radius,
+                    Kind::Toggle(_) => Some(crate::tree::TOGGLE.1 as f32 / 2.0),
+                    Kind::Slider(sl) => Some(sl.radius()),
+                    Kind::Button(b) if b.style == ButtonStyle::Icon => {
+                        Some(controls::CONTROL_RADIUS)
+                    }
                     _ => None,
                 });
             let radius = own.map_or_else(|| radius(widget, s), |r| r * s) + outset;
@@ -2875,8 +3220,9 @@ impl Ui {
         if c.plate {
             canvas.fill_rounded(d, radius(d, s), self.drawn.surface_color(Surface::Raised));
         }
-        let r = c.decor.radius.map_or_else(|| radius(d, s), |r| r * s);
-        if let Some(fill) = c.decor.fill {
+        let decor = c.off.filter(|_| off).unwrap_or(c.decor);
+        let r = decor.radius.map_or_else(|| radius(d, s), |r| r * s);
+        if let Some(fill) = decor.fill {
             canvas.fill_rounded(d, r, self.paint(fill));
         }
         if let Some(picture) = &c.picture
@@ -2893,8 +3239,7 @@ impl Ui {
             painter.0.paint(canvas, d);
             canvas.restore_clip(before);
         }
-        let outline = c
-            .decor
+        let mut outline = decor
             .ring
             .map(|(paint, width)| (d, r, px(width), self.paint(paint)));
         // The node whose hover and press are shown here: a pressable showing its own,
@@ -2920,73 +3265,105 @@ impl Ui {
         let Some(owner) = owner else {
             return outline;
         };
-        let theme = self.drawn;
-        let hover = self.drawn_hover(owner);
-        if self.pressed == Some(owner) {
-            let inset = px(1.0);
-            let body = Rect::new(d.x + inset, d.y + inset, d.w - 2 * inset, d.h - 2 * inset);
-            canvas.fill_rounded(body, r, theme.overlay(Overlay::Pressed));
-        } else if hover > 0.0 {
-            let k = hover.clamp(0.0, 1.0);
-            let fill = theme.overlay(Overlay::Hover);
-            canvas.fill_rounded(d, r, fill.with_alpha(f32::from(fill.a) / 255.0 * k));
-            if self.outlines_hover() && !self.is_flush(owner) && !c.whole {
-                let h = theme.hairline();
-                canvas.ring(d, r, px(1.0), h.with_alpha(f32::from(h.a) / 255.0 * k));
+        match c.reacts {
+            Reacts::Not => {}
+            Reacts::Press => {
+                let k = self.drawn_press(owner).clamp(0.0, 1.0);
+                let c = self.drawn.overlay(Overlay::Pressed);
+                canvas.fill_rounded(d, r, c.with_alpha(f32::from(c.a) / 255.0 * k));
             }
-        } else if self.focus_visible && self.focus == Some(owner) && self.is_flush(owner) {
-            canvas.fill_rounded(d, r, theme.overlay(Overlay::Hover));
+            Reacts::Line(paint) => {
+                if let Some((_, _, _, line)) = &mut outline {
+                    *line = line.mix(self.paint(paint), self.lights(owner).0);
+                }
+            }
+            Reacts::Half => {
+                let whole = self.tree.get(id).and_then(|n| n.parent);
+                let whole = whole.and_then(|p| self.tree.get(p));
+                if let Some(Kind::Container(p)) = whole.map(|n| &n.kind) {
+                    let r = p.decor.radius.unwrap_or_default() * s;
+                    let all = self.dev(whole.map_or(rect, |n| n.frame), s);
+                    let before = canvas.narrow_clip(d);
+                    self.draw_light(canvas, owner, all, r);
+                    canvas.restore_clip(before);
+                }
+            }
+            Reacts::Fill => self.draw_light(canvas, owner, d, r),
         }
         outline
     }
 
-    /// Whether what is pointed at gets a hairline besides its fill: not on the dock, a
-    /// panel or a menu, where the fill is stronger and has a shape of its own
-    /// (docs/design.md, "SHARED PANEL AND MENU LOOK").
-    fn outlines_hover(&self) -> bool {
-        self.glass_kind == sash_theme::Glass::Window
+    /// How much of the pointed at and of the pressed look `id` is drawn with: pressed,
+    /// it has only the second.
+    fn lights(&self, id: NodeId) -> (f32, f32) {
+        let press = self.drawn_press(id).clamp(0.0, 1.0);
+        (self.drawn_hover(id).clamp(0.0, 1.0) * (1.0 - press), press)
     }
 
-    /// A toggle (docs/design.md, "PANELS"): 44 x 25, radius 13; on the accent, off
-    /// white 12%; the knob 21, white, inset 2, on the side of its state (a change of
-    /// shape, not only colour). Disabled: the track's outline only.
-    fn draw_toggle(&mut self, canvas: &mut Canvas, on: bool, rect: Rect, off: bool) {
+    /// Over what is there (docs/design.md, "STATES"): 5% while `id` is pointed at, 8%
+    /// while it is pressed. Among flush widgets the keyboard shows the first too.
+    fn draw_light(&self, canvas: &mut Canvas, id: NodeId, at: Rect, radius: f32) {
+        let (mut hover, press) = self.lights(id);
+        if hover + press == 0.0 && self.focus_visible && self.focus == Some(id) && self.is_flush(id)
+        {
+            hover = 1.0;
+        }
+        for (k, level) in [(hover, Overlay::Hover), (press, Overlay::Pressed)] {
+            if k > 0.0 {
+                let c = self.drawn.overlay(level);
+                canvas.fill_rounded(at, radius, c.with_alpha(f32::from(c.a) / 255.0 * k));
+            }
+        }
+    }
+
+    /// A switch (docs/design.md, "SWITCH"): 44 x 25; on the accent, off 12%; the knob 21,
+    /// white, 2 from the edge, on the side of its state. On its way there the track is as
+    /// much of each as the knob is. Disabled: an outline and a grey knob.
+    fn draw_toggle(&mut self, canvas: &mut Canvas, id: NodeId, on: bool, rect: Rect, off: bool) {
         let s = canvas.scale();
         let (w, h) = crate::tree::TOGGLE;
         let track = Rect::new(rect.x, rect.y + (rect.h - h) / 2, w, h);
         let d = self.dev(track, s);
         let r = h as f32 / 2.0 * s;
         let theme = self.drawn;
+        let at = self.drawn_knob(id, on);
+        self.knobs_seen.insert(id);
         if off {
-            canvas.ring(
-                d,
-                r,
-                (s.round() as i32).max(1),
-                theme.text(TextLevel::Secondary),
-            );
-        } else if on {
-            canvas.fill_rounded(d, r, theme.accent());
+            let line = crate::tree::OFF_LINE * s;
+            canvas.ring(d, r, (line.round() as i32).max(1), theme.hairline());
         } else {
-            canvas.fill_rounded(d, r, theme.overlay(Overlay::Strong));
+            for (k, c) in [
+                (1.0 - at, theme.overlay(Overlay::Strong)),
+                (at, theme.accent()),
+            ] {
+                if k > 0.0 {
+                    canvas.fill_rounded(d, r, c.with_alpha(f32::from(c.a) / 255.0 * k));
+                }
+            }
+            // A row that is pressed for it shows its light.
+            if self.tree.row_working(id).is_none() {
+                self.draw_light(canvas, id, d, r);
+            }
         }
         let k = crate::tree::TOGGLE_KNOB;
         let inset = (h - k) / 2;
-        let x = if on {
-            track.right() - inset - k
-        } else {
-            track.x + inset
-        };
-        let knob = self.dev(Rect::new(x, track.y + inset, k, k), s);
-        let ink = if off {
-            theme.text(TextLevel::Secondary)
-        } else {
-            crate::theme::color(sash_theme::KNOB)
-        };
-        canvas.fill_rounded(knob, k as f32 / 2.0 * s, ink);
+        let mut knob = self.dev(Rect::new(track.x + inset, track.y + inset, k, k), s);
+        let right = self.dev(Rect::new(track.right() - inset - k, track.y, k, k), s);
+        knob.x += ((right.x - knob.x) as f32 * at).round() as i32;
+        let r = knob.w as f32 / 2.0;
+        if off {
+            canvas.fill_rounded(knob, r, theme.text(TextLevel::Secondary));
+            return;
+        }
+        let shade = crate::theme::color(sash_theme::SWITCH_SHADOW);
+        let shadow = ShadowMask::new(knob, r, s.round() as i32, 2.0 * s);
+        canvas.shadow(&shadow, knob, r, shade);
+        canvas.fill_rounded(knob, r, crate::theme::color(sash_theme::KNOB));
     }
 
-    /// A slider (docs/design.md, "PANELS"): track 5 high, radius 3, white 12%; the
-    /// accent up to the value; the knob 17, white.
+    /// A slider (docs/design.md, "SLIDER"): the track 5 high over the whole width at 12%,
+    /// the accent to the value (from the middle, when it has one), the knob 17, white,
+    /// with a line just outside it and a small shadow.
     fn draw_slider(
         &mut self,
         canvas: &mut Canvas,
@@ -2995,209 +3372,99 @@ impl Ui {
         rect: Rect,
         off: bool,
     ) {
-        if sl.bar.is_some() || sl.compact {
+        use crate::tree;
+        if sl.is_bar() {
             self.draw_level_bar(canvas, id, sl, sl.bar.clone(), rect, off);
             return;
         }
-        if let Some(look) = sl.line {
-            self.draw_line_slider(canvas, sl, look, rect, off);
-            return;
-        }
         let s = canvas.scale();
         let theme = self.drawn;
-        let k = crate::tree::SLIDER_KNOB;
-        let t = crate::tree::SLIDER_TRACK;
-        let span = (rect.w - k).max(0);
-        if sl.centred {
-            // The same span as the pointer and the keys use; drawn thinner, with the
-            // fill from the middle and the mark there.
-            let at = rect.x
-                + k / 2
-                + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
-            let mid = rect.x + k / 2 + span / 2;
-            let cy = rect.y + rect.h / 2;
-            let t = crate::tree::CENTRED_TRACK;
-            let track = self.dev(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
-            canvas.fill_rounded(track, t as f32 / 2.0 * s, theme.overlay(Overlay::Strong));
-            let (from, to) = (mid.min(at), mid.max(at));
-            if to > from {
-                let ink = if off {
-                    theme.text(TextLevel::Secondary)
-                } else {
-                    theme.accent()
-                };
-                canvas.fill(self.dev(Rect::new(from, cy - t / 2, to - from, t), s), ink);
-            }
-            let (mw, mh) = crate::tree::CENTRED_MARK;
-            canvas.fill(
-                self.dev(Rect::new(mid, cy - mh / 2, mw, mh), s),
-                theme.text(TextLevel::Secondary),
-            );
-            let kk = crate::tree::CENTRED_KNOB;
-            let knob = self.dev(Rect::new(at - kk / 2, cy - kk / 2, kk, kk), s);
-            if off {
-                canvas.fill_rounded(knob, kk as f32 / 2.0 * s, theme.text(TextLevel::Secondary));
-            } else {
-                raised_knob(canvas, knob);
-            }
-            return;
-        }
-        let at = rect.x
-            + k / 2
-            + (i64::from(span) * i64::from(sl.value) / i64::from(sl.stops.max(2) - 1)) as i32;
+        let t = tree::SLIDER_TRACK;
         let cy = rect.y + rect.h / 2;
-        let track = self.dev(Rect::new(rect.x + k / 2, cy - t / 2, span, t), s);
-        let tr = t as f32 / 2.0 * s;
-        let track_ink = sl
+        let bar = |x: i32, w: i32| self.dev(Rect::new(rect.x + x, cy - t / 2, w, t), s);
+        let r = t as f32 / 2.0 * s;
+        let track = sl
             .seek
             .map_or_else(|| theme.overlay(Overlay::Strong), crate::theme::color);
-        canvas.fill_rounded(track, tr, track_ink);
-        let filled = self.dev(
-            Rect::new(rect.x + k / 2, cy - t / 2, at - rect.x - k / 2, t),
-            s,
-        );
-        let ink = if off {
-            theme.text(TextLevel::Secondary)
+        canvas.fill_rounded(bar(0, rect.w), r, track);
+        let level = sl.part(rect.w);
+        let (from, long) = if sl.centred {
+            let middle = rect.w / 2;
+            let (w, h) = tree::SLIDER_MIDDLE;
+            let mark = Rect::new(rect.x + middle, cy - h / 2, w, h);
+            canvas.fill(self.dev(mark, s), theme.text(TextLevel::Muted));
+            (middle.min(level), (level - middle).abs())
         } else {
-            theme.accent()
+            (0, if level > 0 { level.max(t) } else { 0 })
         };
-        if filled.w > 0 {
-            canvas.fill_rounded(filled, tr, ink);
-        }
-        // A seek bar's knob is the smaller one, on the same span.
-        let k = if sl.seek.is_some() {
-            crate::tree::CENTRED_KNOB
-        } else {
-            k
-        };
-        let knob = self.dev(Rect::new(at - k / 2, cy - k / 2, k, k), s);
-        let knob_ink = if off {
-            theme.text(TextLevel::Secondary)
-        } else {
-            crate::theme::color(sash_theme::KNOB)
-        };
-        if !off {
-            match theme.tokens.knob_edge(self.glass_kind) {
-                Some(edge) => knob_line(canvas, knob, crate::theme::color(edge)),
-                // Over a picture (a seek bar) it shows by itself.
-                None if sl.seek.is_none() => return raised_knob(canvas, knob),
-                None => {}
-            }
-        }
-        canvas.fill_rounded(knob, k as f32 / 2.0 * s, knob_ink);
-    }
-
-    /// A panel's slider (docs/design.md, "QUICK SETTINGS (80)"): the track 5 high over
-    /// the whole width at 12%, the accent to the level, the knob 17 with a line just
-    /// outside it and a small shadow.
-    fn draw_line_slider(
-        &self,
-        canvas: &mut Canvas,
-        sl: &crate::tree::Slider,
-        look: crate::tree::LineLook,
-        rect: Rect,
-        off: bool,
-    ) {
-        use crate::tree;
-        let s = canvas.scale();
-        let theme = self.drawn;
-        let (k, t) = (tree::SLIDER_KNOB, tree::SLIDER_TRACK);
-        let last = i64::from(sl.stops.max(2) - 1);
-        let part = |of: i32| (i64::from(of) * i64::from(sl.value) / last) as i32;
-        let cy = rect.y + rect.h / 2;
-        let bar = |w: i32| self.dev(Rect::new(rect.x, cy - t / 2, w, t), s);
-        let r = t as f32 / 2.0 * s;
-        canvas.fill_rounded(bar(rect.w), r, theme.overlay(Overlay::Strong));
-        let level = part(rect.w);
-        if level > 0 {
-            let ink = match look {
+        if long > 0 {
+            let ink = match sl.line {
                 _ if off => theme.text(TextLevel::Secondary),
-                tree::LineLook::Muted => theme.text(TextLevel::Tertiary),
-                tree::LineLook::Normal => theme.accent(),
+                Some(tree::LineLook::Muted) => theme.text(TextLevel::Tertiary),
+                _ => theme.accent(),
             };
-            canvas.fill_rounded(bar(level.max(t)), r, ink);
+            canvas.fill_rounded(bar(from, long), r, ink);
         }
-        let left = rect.x + part((rect.w - k).max(0));
-        let knob = self.dev(Rect::new(left, cy - k / 2, k, k), s);
-        raised_knob(canvas, knob);
+        if !off {
+            self.draw_light(canvas, id, bar(0, rect.w), r);
+        }
+        let knob = self.dev(sl.knob(rect), s);
+        if off {
+            // Nothing of the track shows through its grey.
+            raised_knob(canvas, knob, theme.surface_color(Surface::Raised));
+            let grey = theme.text(TextLevel::Secondary);
+            canvas.fill_rounded(knob, knob.w as f32 / 2.0, grey);
+            return;
+        }
+        let white = crate::theme::color(sash_theme::KNOB);
+        match theme.tokens.knob_edge(self.glass_kind) {
+            Some(edge) if sl.line.is_none() => {
+                knob_line(canvas, knob, crate::theme::color(edge));
+                canvas.fill_rounded(knob, knob.w as f32 / 2.0, white);
+            }
+            // Over a picture (a seek bar) it shows by itself.
+            _ if sl.seek.is_some() => canvas.fill_rounded(knob, knob.w as f32 / 2.0, white),
+            _ => raised_knob(canvas, knob, white),
+        }
     }
 
     fn draw_button(&mut self, canvas: &mut Canvas, id: NodeId, b: &Button, rect: Rect, off: bool) {
+        match b.style {
+            ButtonStyle::Tile { caption } => self.draw_tile(canvas, id, b, rect, caption, off),
+            ButtonStyle::Row => self.draw_row(canvas, id, b, rect, off),
+            ButtonStyle::Icon => self.draw_icon_button(canvas, id, b, rect, off),
+        }
+    }
+
+    /// Only an icon (docs/design.md, "BUTTONS"): nothing around it until it is pointed at
+    /// or pressed; the chosen one keeps 12%. Disabled: an outline and secondary ink.
+    fn draw_icon_button(
+        &mut self,
+        canvas: &mut Canvas,
+        id: NodeId,
+        b: &Button,
+        rect: Rect,
+        off: bool,
+    ) {
         let s = canvas.scale();
-        let r = self.dev(rect, s);
-        let radius = radius(r, s);
-        let px = |v: i32| ((v as f32 * s).round() as i32).max(1);
-        let inset = |r: Rect, d: i32| Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d);
-        let hover = self.drawn_hover(id);
-        let pressed = self.pressed == Some(id);
+        let d = self.dev(rect, s);
+        let r = controls::CONTROL_RADIUS * s;
         let theme = self.drawn;
-        // A colour at `k` (0..1) of its own alpha: hover fades in and out.
-        let faded = |c: crate::canvas::Color, k: f32| {
-            c.with_alpha(f32::from(c.a) / 255.0 * k.clamp(0.0, 1.0))
-        };
-        if let ButtonStyle::Tile { caption } = b.style {
-            self.draw_tile(canvas, id, b, rect, caption, off);
-            return;
+        if b.chosen == Some(true) {
+            canvas.fill_rounded(d, r, theme.overlay(Overlay::Strong));
         }
-        if b.style == ButtonStyle::Row {
-            self.draw_row(canvas, id, b, rect, off);
-            return;
+        if off {
+            canvas.ring(d, r, crate::canvas::hairline(s), theme.hairline());
+        } else {
+            self.draw_light(canvas, id, d, r);
         }
-        let content = match b.style {
-            ButtonStyle::Tile { .. } | ButtonStyle::Row => unreachable!("drawn above"),
-            ButtonStyle::Flat => {
-                if off {
-                    // Disabled: the secondary token, and no hover or pressed shape.
-                } else if pressed {
-                    // Pressed: the 8% fill, a pixel smaller (a change of shape).
-                    canvas.fill_rounded(inset(r, px(1)), radius, theme.overlay(Overlay::Pressed));
-                } else if hover > 0.0 {
-                    // Hover: the 5% fill and a hairline edge (never only a fill).
-                    canvas.fill_rounded(r, radius, faded(theme.overlay(Overlay::Hover), hover));
-                    if self.outlines_hover() {
-                        canvas.ring(r, radius, px(1), faded(theme.hairline(), hover));
-                    }
-                }
-                theme.text(if off {
-                    TextLevel::Secondary
-                } else {
-                    TextLevel::Primary
-                })
-            }
-            ButtonStyle::Accent if off => {
-                // Disabled: the outline only, no fill (a state shape), secondary text.
-                canvas.ring(r, radius, px(1), theme.accent());
-                theme.text(TextLevel::Secondary)
-            }
-            ButtonStyle::Accent => {
-                let body = if pressed { inset(r, px(1)) } else { r };
-                canvas.fill_rounded(body, radius, theme.accent_fill());
-                // The outline marks the shape (owner, after E2: interactive shapes get
-                // an outline or a state shape, never only a fill). Hover widens it to
-                // 2 px: a change of shape.
-                let width = if hover > 0.5 && !pressed {
-                    px(2)
-                } else {
-                    px(1)
-                };
-                canvas.ring(r, radius, width, theme.accent());
-                theme.on_accent()
-            }
-        };
-        let mut x = rect.x + BUTTON_PADDING;
-        match (&b.icon, &b.label) {
-            (Some(icon), None) => self.draw_icon(canvas, id, icon, rect, content),
-            (icon, Some(label)) => {
-                if let Some(icon) = icon {
-                    let slot = Rect::new(x, rect.y, icon.size, rect.h);
-                    self.draw_icon(canvas, id, icon, slot, content);
-                    x += icon.size + ICON_GAP;
-                }
-                let right = rect.right() - BUTTON_PADDING;
-                let slot = Rect::new(x, rect.y, (right - x).max(0), rect.h);
-                self.draw_text(canvas, id, label, slot, content, TextStyle::SMALL);
-            }
-            (None, None) => {}
+        if let Some(icon) = &b.icon {
+            let ink = theme.text(if off {
+                TextLevel::Secondary
+            } else {
+                icon.level.unwrap_or(TextLevel::Primary)
+            });
+            self.draw_icon(canvas, id, icon, rect, ink);
         }
     }
 
@@ -3693,8 +3960,9 @@ impl Ui {
         self.draw_icon_at(canvas, id, icon, slot, color, 1.0);
     }
 
-    /// A level bar: the fill 8%, the accent to the level, the glyph 20 at 10 (on the
-    /// accent's text colour where the level covers it).
+    /// A level bar (docs/design.md, "LEVEL BAR"): 12%, the accent to the level, cut
+    /// straight; the glyph 20 at 10 (on the accent's text colour where the level covers
+    /// it).
     fn draw_level_bar(
         &mut self,
         canvas: &mut Canvas,
@@ -3718,7 +3986,7 @@ impl Ui {
             radius * s,
             match &sl.look {
                 Some(look) => crate::theme::color(look.track),
-                None => theme.overlay(Overlay::Pressed),
+                None => theme.overlay(Overlay::Strong),
             },
         );
         let last = i64::from(sl.stops.max(2) - 1);
@@ -3732,15 +4000,27 @@ impl Ui {
         };
         let muted = sl.look.is_some_and(|l| l.muted);
         if level > 0 && !off {
-            let w = level.max((radius * 2.0) as i32).min(rect.w);
-            canvas.fill_rounded(
-                self.dev(Rect::new(rect.x, rect.y, w, rect.h), s),
-                radius * s,
-                match &sl.look {
-                    Some(look) if look.muted => crate::theme::color(look.muted_fill),
-                    _ => theme.accent(),
-                },
-            );
+            let to = |w: i32| self.dev(Rect::new(rect.x, rect.y, w, rect.h), s);
+            let part = sl.look.as_ref().map(|look| {
+                (
+                    to(level.max((radius * 2.0) as i32).min(rect.w)),
+                    crate::theme::color(if look.muted {
+                        look.muted_fill
+                    } else {
+                        theme.tokens.accent
+                    }),
+                )
+            });
+            if let Some((at, ink)) = part {
+                canvas.fill_rounded(at, radius * s, ink);
+            } else {
+                let before = canvas.narrow_clip(to(level));
+                canvas.fill_rounded(to(rect.w), radius * s, theme.accent());
+                canvas.restore_clip(before);
+            }
+        }
+        if !off {
+            self.draw_light(canvas, id, self.dev(rect, s), radius * s);
         }
         let Some(glyph) = glyph else {
             return;
@@ -3797,16 +4077,16 @@ impl Ui {
     }
 }
 
-/// A slider's knob as every window and panel shows it: white, with a faint line just
-/// outside it and a small shadow, so it stands out on a white page too.
-fn raised_knob(canvas: &mut Canvas, knob: Rect) {
-    use crate::{canvas::ShadowMask, theme::color};
+/// A slider's knob as every window and panel shows it: with a faint line just outside it
+/// and a small shadow, so it stands out on a white page too.
+fn raised_knob(canvas: &mut Canvas, knob: Rect, ink: Color) {
+    use crate::theme::color;
     let s = canvas.scale();
     let r = knob.w as f32 / 2.0;
     let shadow = ShadowMask::new(knob, r, s.round() as i32, 3.0 * s);
     canvas.shadow(&shadow, knob, r, color(sash_theme::KNOB_SHADOW));
     knob_line(canvas, knob, color(sash_theme::KNOB_LINE));
-    canvas.fill_rounded(knob, r, color(sash_theme::KNOB));
+    canvas.fill_rounded(knob, r, ink);
 }
 
 /// The line one logical pixel wide just outside a slider's round knob.
@@ -3869,6 +4149,7 @@ impl View for Ui {
 
     fn frame(&mut self, now: Duration) -> Damage {
         self.advance(now);
+        self.knobs_waiting.clear();
         self.take_damage()
     }
 }
@@ -3877,6 +4158,15 @@ impl View for Ui {
 /// pattern turned, never the id of a widget in the tree.
 fn detail_slot(id: NodeId) -> NodeId {
     NodeId(!id.0)
+}
+
+/// A switch taken away before its page was drawn again: its name, its place, its knob.
+struct GoneKnob {
+    name: Text,
+    rect: Rect,
+    at: Tween<f32>,
+    /// No frame has shown its last turn yet.
+    waiting: bool,
 }
 
 /// Drawing waiting for the end of a widget's subtree: a container's outline (drawn
@@ -3900,6 +4190,7 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::Tone;
     use crate::{
         Modifiers,
         tree::{Paint, Size},
@@ -3912,7 +4203,13 @@ mod tests {
         for i in 0..rows {
             let row = ui.add(column, Node::row());
             ui.add(row, Node::label(format!("Row {i}")));
-            buttons.push(ui.add(row, Node::button(format!("Act {i}"))));
+            buttons.push(controls::add_button(
+                ui,
+                row,
+                format!("Act {i}"),
+                Tone::Plain,
+                None,
+            ));
         }
         buttons
     }
@@ -3934,7 +4231,7 @@ mod tests {
             for old in ui.tree().get(root).unwrap().children().to_vec() {
                 ui.remove(old);
             }
-            ui.add(root, Node::button(name))
+            controls::add_button(ui, root, name, Tone::Plain, None)
         };
         let mut clicked = |then: &'static str, leaves: bool| {
             build(&mut ui, "Menu");
@@ -4008,8 +4305,9 @@ mod tests {
         );
         let root = ui.root();
         let row = ui.add(root, Node::row().group());
-        let choices = ["Left", "Bottom", "Right"].map(|n| ui.add(row, Node::button(n)));
-        let last = ui.add(root, Node::button("Last"));
+        let choices = ["Left", "Bottom", "Right"]
+            .map(|n| controls::add_button(&mut ui, row, n, Tone::Plain, None));
+        let last = controls::add_button(&mut ui, root, "Last", Tone::Plain, None);
         ui.resize(400, 200);
         ui.set_focus(Some(choices[1]));
         for (key, want) in [
@@ -4034,7 +4332,7 @@ mod tests {
         let root = ui.root();
         let plain = ui.add(root, Node::text_field("Name", None));
         let secret = ui.add(root, Node::text_field("Password", None).masked());
-        let button = ui.add(root, Node::button("Go"));
+        let button = controls::add_button(&mut ui, root, "Go", Tone::Plain, None);
         assert!(!ui.masked_field_focused(), "nothing focused");
         for (node, masked) in [(plain, false), (secret, true), (button, false)] {
             ui.set_focus(Some(node));
@@ -4104,7 +4402,7 @@ mod tests {
         let mut plain = sized();
         let before = plain.layouts;
         let plain_buttons = page(&mut plain, 100);
-        assert_eq!(plain.layouts - before, 301);
+        assert_eq!(plain.layouts - before, 401);
 
         let mut batched = sized();
         let before = batched.layouts;
@@ -4156,7 +4454,13 @@ mod tests {
             let mut ids = Vec::new();
             for i in 0..50 {
                 let row = ui.add(column, Node::row());
-                ids.push(ui.add(row, Node::button(format!("Act {i}"))));
+                ids.push(controls::add_button(
+                    ui,
+                    row,
+                    format!("Act {i}"),
+                    Tone::Plain,
+                    None,
+                ));
             }
             ui.end_batch();
             ids
@@ -4201,7 +4505,7 @@ mod tests {
             .and_then(|r| ui.tree().get(r).and_then(Node::parent));
         let column = column.expect("column");
         let row = ui.add(column, Node::row());
-        let late = ui.add(row, Node::button("Late"));
+        let late = controls::add_button(&mut ui, row, "Late", Tone::Plain, None);
         ui.set_focus(Some(late));
         for i in 0..5 {
             ui.add(column, Node::label(format!("Below {i}")));

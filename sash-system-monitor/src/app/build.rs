@@ -8,6 +8,7 @@ use std::rc::Rc;
 use sash_text::ClientText;
 use sash_ui::{
     Rect, Symbol, Text, Ui,
+    controls::{self, Push, Tone},
     sidebar::{Sidebar, SidebarMode},
     theme::{Overlay, Surface, TextLevel},
     tree::{Align, Insets, Node, NodeId, Paint, Size, TextStyle},
@@ -30,7 +31,6 @@ pub const SIDEBAR: i32 = 233;
 /// The narrowest page beside the docked sidebar (PROPOSAL: 377, the menus' widest);
 /// narrower, the sidebar collapses by itself (under 233 + 1 + 377 = 611).
 const PAGE_MIN: i32 = 377;
-const SEGMENT: i32 = 28;
 const HEAD: i32 = 62;
 /// The list's scroll container.
 const PROCESSES: &str = "monitor.processes";
@@ -246,59 +246,6 @@ impl MonitorApp {
             }
             self.ui.add(col, label);
         }
-    }
-
-    /// A segmented control (docs/design.md: 34 high, segments 28); `off` are the
-    /// segments shown unavailable.
-    pub(super) fn segmented(
-        &mut self,
-        parent: NodeId,
-        name: &'static str,
-        options: &[(&'static str, Control, bool)],
-        off: &[Control],
-    ) -> NodeId {
-        let group = self.ui.add(
-            parent,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 3, 0, 3))
-                .spacing(2)
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .named(name)
-                .group(),
-        );
-        let ring = self.theme.tokens.outline_focused;
-        for (label, control, on) in options {
-            let disabled = off.contains(control);
-            let mut seg = Node::row()
-                .height(Size::Fixed(SEGMENT))
-                .padding(insets(0, 10, 0, 10))
-                .align(Align::Center)
-                .radius(6.0)
-                .pressable(*label)
-                .checked(*on)
-                .disabled(disabled);
-            if *on {
-                seg = seg
-                    .fill(Paint::Overlay(Overlay::Strong))
-                    .ring(Paint::Token(ring), 1.0);
-            }
-            let id = self.ui.add(group, seg);
-            self.ui.add(
-                id,
-                Node::label(*label)
-                    .text_style(TextStyle::LABEL)
-                    .level(if *on {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Secondary
-                    }),
-            );
-            self.targets.push((id, control.clone()));
-        }
-        group
     }
 
     // ---- Sidebar -------------------------------------------------------------------
@@ -972,20 +919,7 @@ impl MonitorApp {
             );
         self.paragraph(c, &quoted, TextLevel::Secondary, 400, true);
         self.ui.add(c, space(21));
-        let b = self.ui.add(
-            c,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 16, 0, 16))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("Clear the search"),
-        );
-        self.ui.add(
-            b,
-            Node::label("Clear the search").text_style(TextStyle::HEADER),
-        );
+        let b = controls::add_button(&mut self.ui, c, "Clear the search", Tone::Plain, None);
         self.targets.push((b, Control::ClearSearch));
     }
 
@@ -1060,42 +994,13 @@ impl MonitorApp {
             let buttons = self
                 .ui
                 .add(pane, Node::row().width(Size::Flex(1)).spacing(8));
-            let wait = self.ui.add(
-                buttons,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(BUTTON))
-                    .align(Align::Center)
-                    .radius(RADIUS)
-                    .fill(Paint::Overlay(Overlay::Pressed))
-                    .pressable("Keep waiting"),
-            );
-            self.ui.add(wait, Node::spacer());
-            self.ui.add(
-                wait,
-                Node::label("Keep waiting").text_style(TextStyle::HEADER),
-            );
-            self.ui.add(wait, Node::spacer());
+            let wait = Push::new("Keep waiting", Tone::Plain).width(Size::Flex(1));
+            let wait = controls::add_push(&mut self.ui, buttons, wait);
             self.targets.push((wait, Control::KeepWaiting));
-            let force = self.ui.add(
-                buttons,
-                Node::row()
-                    .width(Size::Flex(1))
-                    .height(Size::Fixed(BUTTON))
-                    .align(Align::Center)
-                    .radius(RADIUS)
-                    .fill(Paint::Token(m.danger))
-                    .pressable("Force quit")
-                    .disabled(!row.own),
-            );
-            self.ui.add(force, Node::spacer());
-            self.ui.add(
-                force,
-                Node::label("Force quit")
-                    .text_style(TextStyle::HEADER)
-                    .level(TextLevel::Fixed(m.on_danger)),
-            );
-            self.ui.add(force, Node::spacer());
+            let force = Push::new("Force quit", Tone::Danger)
+                .width(Size::Flex(1))
+                .disabled(!row.own);
+            let force = controls::add_push(&mut self.ui, buttons, force);
             self.targets.push((force, Control::ForceQuit));
             self.ui.add(pane, space(21));
         } else {
@@ -1175,42 +1080,20 @@ impl MonitorApp {
             .add(pane, Node::label("Priority").level(TextLevel::Secondary));
         self.ui.add(pane, space(8));
         let current = Priority::of(row.nice);
-        let options: Vec<(&'static str, Control, bool)> = Priority::ALL
-            .iter()
-            .map(|p| (p.label(), Control::Priority(*p), *p == current))
-            .collect();
-        let off: Vec<Control> = Priority::ALL
-            .iter()
-            .filter(|p| **p != current && !self.priority_allowed(&row, **p))
-            .map(|p| Control::Priority(*p))
-            .collect();
-        let seg = self.segmented(pane, "Priority", &options, &off);
-        let _ = seg;
+        let options: Vec<Text> = Priority::ALL.iter().map(|p| p.label().into()).collect();
+        let chosen = Priority::ALL.iter().position(|p| *p == current);
+        let segments = controls::add_segmented(&mut self.ui, pane, "Priority", &options, chosen);
+        for (p, id) in Priority::ALL.into_iter().zip(segments) {
+            let off = p != current && !self.priority_allowed(&row, p);
+            self.ui.set_disabled(id, off);
+            self.targets.push((id, Control::Priority(p)));
+        }
         self.ui.add(pane, Node::spacer());
         let files = self.can_show_in_files(&row);
-        let b = self.ui.add(
-            pane,
-            Node::row()
-                .width(Size::Flex(1))
-                .height(Size::Fixed(BUTTON))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("Show in Files")
-                .disabled(!files),
-        );
-        self.ui.add(b, Node::spacer());
-        self.ui.add(
-            b,
-            Node::label("Show in Files")
-                .text_style(TextStyle::LABEL)
-                .level(if files {
-                    TextLevel::Primary
-                } else {
-                    TextLevel::Secondary
-                }),
-        );
-        self.ui.add(b, Node::spacer());
+        let b = Push::new("Show in Files", Tone::Plain)
+            .width(Size::Flex(1))
+            .disabled(!files);
+        let b = controls::add_push(&mut self.ui, pane, b);
         self.targets.push((b, Control::ShowInFiles));
     }
 
@@ -1463,35 +1346,10 @@ impl MonitorApp {
             .ui
             .add(card, Node::row().width(Size::Flex(1)).spacing(10));
         self.ui.add(buttons, Node::spacer());
-        let cancel = self.ui.add(
-            buttons,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 16, 0, 16))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Overlay(Overlay::Pressed))
-                .pressable("Cancel"),
-        );
-        self.ui
-            .add(cancel, Node::label("Cancel").text_style(TextStyle::HEADER));
+        let cancel = controls::add_button(&mut self.ui, buttons, "Cancel", Tone::Plain, None);
         self.targets.push((cancel, Control::WarnCancel));
-        let confirm = self.ui.add(
-            buttons,
-            Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 16, 0, 16))
-                .align(Align::Center)
-                .radius(RADIUS)
-                .fill(Paint::Token(m.danger))
-                .pressable(w.needed.button),
-        );
-        self.ui.add(
-            confirm,
-            Node::label(w.needed.button)
-                .text_style(TextStyle::HEADER)
-                .level(TextLevel::Fixed(m.on_danger)),
-        );
+        let words = w.needed.button;
+        let confirm = controls::add_button(&mut self.ui, buttons, words, Tone::Danger, None);
         self.targets.push((confirm, Control::WarnConfirm));
         if self.focus_after.is_none() {
             self.focus_after = Some(Control::WarnCancel);
