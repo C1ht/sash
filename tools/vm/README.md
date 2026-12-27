@@ -62,6 +62,19 @@ The real `/usr/bin/sash-dm` as root in the guest, with two made-up people (docs/
 "Tests"). Needs `prepare.py` once. The guest's disk is not changed: `login.py` works on an
 overlay (`login/`) that the next run throws away. `login-guest.sh` is its part in the guest.
 
+## The Arch packages
+
+```sh
+tools/vm/arch-iso.sh PACKAGES ~/.cache/sash/arch-packages/guest    # builds a second version too
+python3 -I tools/vm/arch.py ~/.cache/sash/arch-packages/guest      # results in guest/out
+```
+
+Arch's own basic image (508 MB, pinned by checksum, downloaded once) with the oldest x86-64
+processor: the command a new user types, start-sash on a text console, saved passwords with oo7
+(what oo7 itself cannot do yet is printed, not failed), an update while Sash runs, sash-dm, removing, and tools/switch-to-packages.sh there and back. It takes Arch's packages from
+the Arch Linux Archive, of the day in packaging/arch/Containerfile. Parts can be named as the last
+words (`switch`). It uses the same sockets as the other scenarios: one at a time.
+
 QEMU: the system's `qemu-system-x86_64` and `edk2-ovmf`, else a copy unpacked into
 `~/.cache/sash/vm/qemu` (`usr/bin`, `usr/lib` for the libraries that are missing, `usr/share`),
 from the distribution's own signed packages. It must be the version of the installed

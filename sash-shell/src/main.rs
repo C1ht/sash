@@ -81,9 +81,9 @@ fn main() -> std::process::ExitCode {
     sash_ui::stall::watch("sash-shell");
     // Services started on demand (the file chooser behind "Save as") need the session's
     // display; only when sash-wm runs the session (session_env.rs).
-    if std::env::var_os("SASH_OWN_SESSION").is_some_and(|v| v == "1") {
-        sash_shell::session_env::export_session();
-    }
+    let exported = std::env::var_os("SASH_OWN_SESSION")
+        .is_some_and(|v| v == "1")
+        .then(sash_shell::session_env::export_session);
     // What this user's shells share with the login screen: only when sash-wm runs the
     // session (nested, and in the tests that start this program, the settings are others).
     let shared =
@@ -135,17 +135,12 @@ fn main() -> std::process::ExitCode {
                 .is_some_and(|v| v == "1")
                 .then(sash_shell::keyboard_monitor::KeyboardMonitor::session),
         )
-        // Screen casts' streams on the session's PipeWire (owner, 2026-12-17); none
-        // reachable: no sharing is offered. Only here, never in tests.
-        .with_producer(
-            sash_shell::cast_stream::PipeWireProducer::connect().map_or_else(
-                || {
-                    Box::new(sash_shell::screencast::Unavailable)
-                        as Box<dyn sash_shell::screencast::Producer>
-                },
-                |p| Box::new(p) as Box<dyn sash_shell::screencast::Producer>,
-            ),
-        )
+        // Screen casts' streams on the session's PipeWire (owner, 2026-12-17), looked for
+        // again when an app asks to share; none reachable: no sharing is offered. Only
+        // here, never in tests.
+        .with_producer(Box::new(sash_shell::cast_stream::SessionPipeWire::connect(
+            None,
+        )))
         // The session's polkit agent (docs/polkit-investigation.md): the system bus,
         // only here, never in tests, and only when sash-wm runs the session itself
         // (nested, the session and its password prompts are another desktop's).
@@ -240,8 +235,20 @@ fn main() -> std::process::ExitCode {
     // At the session's login start only (sash_shell::login): the first wallpaper waits for
     // its picture, and the startup apps start once the shell runs.
     if sash_shell::login::is_login() {
-        shell = shell.with_login(Box::new(|| {
-            sash_shell::login::start_autostart(true);
+        // Before the startup apps, what every session needs and is not there yet
+        // (session_services.rs).
+        shell = shell.with_login(Box::new(move || {
+            let apps = || {
+                sash_shell::login::start_autostart(true);
+            };
+            match exported {
+                Some(bus) => sash_shell::session_services::at_login(
+                    bus,
+                    std::env::var_os("XDG_RUNTIME_DIR").map(Into::into),
+                    apps,
+                ),
+                None => apps(),
+            }
         }));
         // sash-wm takes over from the login screen: its last picture rises off the desktop.
         if let (Some(dir), Some(uid)) = (shared, sash_shell::login_background::own_uid())

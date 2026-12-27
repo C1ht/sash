@@ -90,7 +90,8 @@ class VM:
     PASSWORD = "sash"
 
     def __init__(self, workdir, image, iso, memory="4G", cpus=4, gpu="virtio-gpu-pci",
-                 cpu="kvm64", firmware="uefi", ssh_port=None, extra_iso=None):
+                 cpu="kvm64", firmware="uefi", ssh_port=None, extra_iso=None, size="8G",
+                 credentials=()):
         self.workdir = workdir
         # Socket paths must be short (108 bytes): they live in $XDG_RUNTIME_DIR.
         sockets = os.path.join(os.environ["XDG_RUNTIME_DIR"], "sash-vm")
@@ -100,7 +101,7 @@ class VM:
         overlay = os.path.join(workdir, "guest.qcow2")
         if not os.path.exists(overlay):
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", os.path.abspath(image),
-                            "-F", "qcow2", overlay, "8G"], check=True)
+                            "-F", "qcow2", overlay, size], check=True)
         program, self.environment, ovmf = qemu()
         self.args = [
             *program, "-enable-kvm", "-cpu", cpu, "-m", memory,
@@ -124,7 +125,7 @@ class VM:
         # guest's throwaway root password.
         for credential in (f"passwd.plaintext-password.root={self.PASSWORD}",
                            "firstboot.timezone=UTC", "firstboot.locale=C.UTF-8",
-                           "firstboot.keymap=us"):
+                           "firstboot.keymap=us", *credentials):
             self.args += ["-smbios", f"type=11,value=io.systemd.credential:{credential}"]
         if firmware == "uefi":
             # OVMF from edk2-ovmf; the variable store is a per-guest copy.

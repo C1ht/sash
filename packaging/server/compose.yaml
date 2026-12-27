@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The file server for Sash's packages (docs/release.md): it hands out the files of one
+# folder and nothing else. Beside whatever else runs on the server; it touches none of it.
+# setup.sh starts it.
+name: sash-repo
+services:
+  files:
+    # nginx 1.30.9-alpine-slim, Docker's official image. To update: a new digest here, then
+    # setup.sh again.
+    image: docker.io/library/nginx@sha256:2192246648c6f5e77d39051cc572201eca0eb006a4bad0347eeab4768415b682
+    entrypoint: ["nginx", "-c", "/etc/nginx/sash.conf", "-g", "daemon off;"]
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 32
+    restart: unless-stopped
+    ports: ["${SASH_REPO_PORT:-8090}:8080"]
+    volumes:
+      - /srv/sash-repo/files:/files:ro
+      - ./nginx.conf:/etc/nginx/sash.conf:ro
+    tmpfs: ["/tmp:size=8m,mode=1777"]
+    # Only what stops it from starting; never a visitor (nginx.conf).
+    logging: {driver: json-file, options: {max-size: 1m, max-file: "1"}}

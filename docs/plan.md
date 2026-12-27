@@ -8666,3 +8666,143 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
   and off; every side to every other from the dock's menu and from Settings, with the menu, the
   launcher or the clock panel open; with a GPU, frames drawn as a display draws them, only what
   changed over older buffers, against the whole picture).
+
+## start-sash (owner, 2026-12-27), as built
+
+- `data/start-sash`, a `/bin/sh` script installed as `/usr/bin/start-sash` (root, 0755) by every run
+  of tools/install-sash.sh. The name is the owner's. No options, no settings; what it does where:
+  docs/development.md ("start-sash").
+- After a plain console login compared with a login through sash-dm (read from the code and the
+  installed unit files on Arch, not from a running session):
+
+  | Part | On the console | Who does it |
+  | --- | --- | --- |
+  | logind session, XDG_RUNTIME_DIR, the user manager, the session bus | there | pam_systemd in the console's login; dbus.socket. With no bus socket start-sash says so and goes on |
+  | Login profile | bash, zsh, ksh and sh have read it. fish and others have not read /etc/profile and ~/.profile: **start-sash does**, in sash-dm's order | start-sash |
+  | environment.d | goes to the user manager's services only | systemd, the same for every login |
+  | XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE for apps, D-Bus and the user manager | Sash, wayland | sash-wm and session_env.rs, every login |
+  | Portals, AT-SPI | on first use | D-Bus activation; Sash's portal backend is the shell |
+  | Autostart, Xwayland, sashapps.slice, the session log | as after any login | the shell and sash-wm |
+  | PipeWire, WirePlumber | enabled (Arch does it for everyone), else started at the login | systemd, the shell |
+  | The Secret Service | oo7 when its unit is enabled; one with an activation file on first use; else started at the login | systemd, D-Bus, the shell |
+  | The keyring open | no, unless /etc/pam.d/login has the lines | Sash's dialog asks at first use |
+  | logind's Type | `tty`, not `wayland` | only the session's controller could change it (libseat); nothing in Sash reads it |
+
+- Leaving Sash comes back to the console, still logged in, so the user manager goes on, unlike
+  after a login manager's logout. The desktop's services are stopped (below); the sound and an
+  open keyring stay until the console's logout.
+- A profile that itself ends in start-sash starts Sash once (SASH_STARTING, dropped by sash-wm's
+  clean environment).
+- Sash on another console is found in /proc: a program of this user named sash-wm whose starting
+  environment had no display. A sash-wm forced to `--backend drm` from inside a desktop is missed.
+  Only a start on a console is stopped by it, not Sash in a window of another desktop.
+- Tests: sash-wm/tests/start_sash.rs (stand-ins and a made-up /proc). Not tried on a real console.
+
+### Session services for every login (owner, 2026-12-27), as built
+
+The same after ly, GDM, sash-dm and start-sash; never nested, never for the login screen, never in
+tests. Nothing is enabled.
+
+- **At the login**, once the compositor has answered the shell (sash-shell/src/session_services.rs,
+  on threads of its own, after session_env.rs has told the bus and systemd the display):
+  1. `sash-session.target` (data/systemd/user), which brings `graphical-session.target`. Portals and
+     other desktop services belong to that; oo7-portal does not run without it. No
+     xdg-desktop-autostart.target: the shell starts those apps itself.
+  2. The sound: `pipewire.socket`, `wireplumber.service`, `pipewire-pulse.socket`, each only if
+     nothing is there. Not `Wants=` of the target, as first proposed: starting them ends a running
+     PulseAudio (`Conflicts=`) and takes the socket from a PipeWire started by hand. Both are left
+     alone.
+  3. The Secret Service: only if `org.freedesktop.secrets` has no owner and D-Bus does not start it
+     on first use, the unit systemd knows as `dbus-org.freedesktop.secrets.service`.
+  4. The startup apps, once this is done, after 1 s at the latest (PROPOSAL): they may want the
+     keyring.
+- What is missing or fails is one log line in fixed words. No notification, also with no Secret
+  Service at all (owner).
+- A PipeWire that comes after the shell is found: the volume is read again with the status button's
+  timer, and screen sharing looks for PipeWire again when an app asks and it was not there or had
+  gone (`SessionPipeWire`; the shell waits 1 s for it at most, PROPOSAL).
+- **At the end** sash-wm runs `/usr/bin/systemctl --user --no-block stop sash-session.target`
+  (session_end.rs). Started when the event loop ends and waited for last, 2 s at most, while the
+  display is given back.
+  - A signal (shutdown, the login manager ending the session) or an error: started, not waited for.
+    A crash: nothing, and the target stays until the next session ends or the user manager does.
+  - Logging in again quickly: `--no-block` hands the stop in before sash-wm is gone, so the next
+    login's start comes later and takes over. A systemctl over its 2 s is ended, never left to stop
+    the next session's services.
+  - The hand-over from the login screen: that sash-wm is another user's and has none of this.
+    Switching to another person ends no session, so nothing stops.
+  - Two Sash sessions of one user: each holds a shared lock on `$XDG_RUNTIME_DIR/sash-session.lock`,
+    and only the last one stops the target. Another desktop of the same user keeps
+    graphical-session.target: it stops only when nothing needs it, so the target has no
+    `PropagatesStopTo=`, unlike the proposal.
+  - Known limit: one session ending in the very moment another of the same user starts can stop the
+    services of the new one.
+- Other programs' units enabled for graphical-session.target now start in Sash, as in other desktops.
+- Flatpak's Secret portal still needs its line in sash-portals.conf (K2, not decided).
+- Tests: sash-shell/src/session_services/tests.rs (a stand-in systemd and Secret Service on private
+  buses), session_end.rs (a stand-in systemctl), cast_stream.rs (`--ignored a_private_pipewire`: a
+  private PipeWire that comes after the shell and goes away). Not tried with a real systemd.
+
+## zbus 5.19.0 with a fix of our own (RUSTSEC-2026-0724; owner, 2026-12-27), as built
+
+- One message with a header field or a flag zbus did not know ended a program's D-Bus for good. No
+  zbus 5 has the fix (looked for on 2026-12-27; 6.9.0 has it) and AccessKit needs 5, so
+  `third_party/zbus` is Sash's changed copy, used for the whole tree. third_party/README.md says
+  where it is from, what was changed and when to remove it.
+- Unknown fields are taken out of a message when it has been received whole, before anything reads
+  its header (as dbus-daemon 1.16 does when it passes one on). Everything after that is as it was:
+  known fields, code 0, the second reading of the fields when descriptors came early.
+- Their values are walked by Sash's own code, not by zvariant. zvariant refuses a handle with no
+  descriptor and, inside a header, 32 nested arrays or structures; dbus-broker 37 passes all of
+  these on, so each would still have ended the connection. Limits: the header's end, 64 containers,
+  64 MiB an array. Nothing is stored. What the bytes mean (UTF-8, a path's form) is not checked.
+- Tried with real buses in a sandbox of their own (dbus-daemon 1.16.6 and dbus-broker 37): the
+  original was cut off by an unknown flag through both, and by every unknown field dbus-broker
+  passed on; the changed copy answered after each.
+- Neither bus passes on a message of an unknown type, field code 0, or a value that does not keep to
+  its signature; zbus still ends the connection on those, which only a direct peer can send.
+- Tests: sash-shell/tests/dbus_unknown_fields.rs, raw bytes over socket pairs, one of them through
+  the shell's notification server.
+
+## Releasing the packages (owner, 2026-12-27), as built
+
+The pages: docs/release.md (the owner), docs/try-sash.md (a tester). Nothing real was made or used
+yet: no key, no server.
+
+- **The key** (tools/release-key.sh): a main key that only certifies, on a USB stick after the
+  backup, and a signing key for 2 years, in a GnuPG home of their own
+  (`~/.local/share/sash-release/gnupg`). GnuPG asks for the passphrase in the terminal: the window
+  it would open is refused inside Sash. The public half is committed in packaging/arch/keyring.
+- **Publishing** (tools/release.sh): only packages with the `CHECKED` mark of
+  tools/check-packages.sh, one version, higher than the published one, whose `sash-keyring` holds
+  the committed key. Uploads by OpenSSH's `sftp` (rsync is not needed), packages first, each under
+  a hidden name; downloaded again through the web address and compared; then the list, four
+  renames in a row. The last 5 versions stay.
+- **oo7 alone** (tried in the Arch guest, 2026-12-27): Sash starts it, its dialog asks, sash-dm's
+  login opens it. After a login that does not open it (start-sash), an app that reads a saved
+  password is told there is none and nobody is asked: oo7 0.7.3 hides what a closed keyring has
+  (its issue 614; the fix proposed there does not reach a keyring closed since the login). Opened
+  first, everything is there. After a Cancel it cannot be opened until oo7 starts again (issue 748,
+  mended there after 0.7.3). Proposed, not built: the shell opens an existing keyring at login.
+- **The address** is in `~/.config/sash-release` (0600), and in the root's README.md, in the command to
+  install Sash (owner, 2026-12-27). The scripts stop when it is in another file, or when the upload
+  login or the secret part of a key is in any.
+- **The server** (packaging/server): nginx in a container (Docker Compose, else root's podman as
+  the Quadlet service `sash-repo`; the image is named in compose.yaml only), read-only, no capabilities, no log; an sftp
+  account with one key, shut into the packages' folder. `setup.sh remove` takes it all away.
+- **tools/repo-check.sh** looks from outside. pacman cannot tell when a server hands out an older
+  signed list; this can.
+- **The tester's script** (tools/get-sash.sh; owner, 2026-12-27): fetched from GitHub, never from the
+  packages' server; holds the key's fingerprint (tools/check-installer.sh compares it with the
+  committed key, also before each release), never an address. Asks once, shows what it will do,
+  leaves pacman's questions to the person, and takes everything out again when it fails. oo7 comes
+  with it; another Secret Service that is installed stays in use and nothing is added.
+- **No `$arch` in the tester's `Server` line**: CachyOS may set several architectures, and there is
+  only x86_64.
+- Known limits: with http, updates can be held back unseen; between two of the four renames pacman
+  can fail once; a line that drops exactly there leaves it so until release.sh runs again, and it
+  says so.
+- Tests: tools/test-release.sh (toy packages, real pacman and sshd, the pages' own commands, a stop
+  at every step of an upload). compose.yaml was tried with Docker Compose on podman, not on Docker.
+  The podman way was tried by hand on Debian 13 (podman 5.4.2, systemd, sshd, ufw) in a container:
+  downloads from another machine, a taken port, a restart, `remove`, a container beside it.

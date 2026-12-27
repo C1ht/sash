@@ -1620,10 +1620,11 @@ fn a_drag_over_a_tab_opens_it() {
         .rect();
     app.drag_over(f64::from(r.x + 30), f64::from(r.y + 14), None);
     assert_eq!(app.drop_target(), Some(home.join("Pictures").as_path()));
-    let (pixels, w, h) = render(&mut app, 1.0);
-    golden("files-tabs-over-dark-x1", &pixels, w, h);
+    // Before the picture: drawing it can take longer than the half second.
     app.tab_due();
     assert_eq!(app.tabs(), (2, 0), "not yet");
+    let (pixels, w, h) = render(&mut app, 1.0);
+    golden("files-tabs-over-dark-x1", &pixels, w, h);
     std::thread::sleep(Duration::from_millis(500));
     app.tab_due();
     assert_eq!(app.tabs(), (2, 1));

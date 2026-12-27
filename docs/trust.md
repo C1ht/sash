@@ -124,6 +124,9 @@ Therefore:
   org.freedesktop.a11y.KeyboardMonitor, served only to the bus connection whose ProcessFD
   names the process sash-wm started (sash-wm hands the shell that pidfd); see docs/plan.md
   ("Accessibility A2, as built").
+- When a session sash-wm runs ends, it runs /usr/bin/systemctl (root-owned, checked like the
+  list; a clean environment, no connection, fixed arguments) to stop the user's
+  sash-session.target (owner, 2026-12-27; sash-wm/src/session_end.rs).
 - More than one copy (owner, 2026-12-16): every app above but Settings may run as
   several processes, each with its own privileged connection of the app's role (the
   same small role; nothing more is granted to a second copy). The start_* requests

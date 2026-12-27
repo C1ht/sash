@@ -82,6 +82,13 @@ pub const XWAYLAND_SHIM_DIR: &str = "/usr/lib/sash/xwayland";
 #[cfg(test)]
 pub const XWAYLAND_SHIM_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../data/xwayland");
 
+/// systemctl, for the end of a session sash-wm runs (session_end.rs, from main.rs only), if
+/// it passes the same checks as the list (never the debug directory).
+pub fn systemctl() -> Option<PathBuf> {
+    let path = Path::new("/usr/bin/systemctl");
+    trusted(path).then(|| path.to_owned())
+}
+
 /// Whether the shim passes the list's checks (tests: it is executable).
 pub fn xwayland_shim_trusted() -> bool {
     let shim = Path::new(XWAYLAND_SHIM_DIR).join("Xwayland");

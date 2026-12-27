@@ -29,8 +29,6 @@ const CREDITS: [(&str, &str); 4] = [
 
 /// The row with Sash's name.
 const SASH: i32 = 110;
-/// Sash's version as shown.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl SettingsApp {
     /// This computer's facts, in order: (title, value).
@@ -59,7 +57,7 @@ impl SettingsApp {
     /// The software facts: (title, value).
     fn software_facts(&self) -> Vec<(&'static str, String)> {
         let a = self.about.clone().unwrap_or_default();
-        let mut out = vec![("Desktop", format!("Sash {VERSION}"))];
+        let mut out = vec![("Desktop", format!("Sash {}", self.version))];
         if let Some(s) = a.system {
             out.push(("System", s));
         }
@@ -103,7 +101,7 @@ impl SettingsApp {
             .add(row, Node::label("sash").text_style(TextStyle::DISPLAY));
         self.pair(
             row,
-            format!("Version {VERSION}"),
+            format!("Version {}", self.version),
             Some(("A Wayland desktop. Licensed under Apache-2.0.").into()),
         );
         let copy = controls::add_button(&mut self.ui, row, "Copy details", Tone::Plain, None);

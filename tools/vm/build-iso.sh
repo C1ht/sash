@@ -14,7 +14,7 @@ cp -r "$ROOT"/Cargo.toml "$ROOT"/Cargo.lock "$ROOT"/rust-toolchain.toml "$ROOT"/
     "$ROOT"/sash-ui "$ROOT"/sash-text "$ROOT"/sash-theme "$ROOT"/sash-shell \
     "$ROOT"/sash-settings "$ROOT"/sash-files "$ROOT"/sash-software "$ROOT"/sash-text-editor \
     "$ROOT"/sash-gallery "$ROOT"/sash-system-monitor "$ROOT"/sash-calculator "$ROOT"/sash-calendar "$ROOT"/sash-terminal "$ROOT"/sash-dm \
-    "$ROOT"/protocols "$SRC"/
+    "$ROOT"/protocols "$ROOT"/third_party "$SRC"/
 podman run --rm -v "$SRC":/src:ro,Z -v "$ISO_DIR":/out:Z docker.io/library/debian:trixie bash -c '
 set -eo pipefail
 apt-get update -qq

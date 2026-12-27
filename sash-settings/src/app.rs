@@ -459,6 +459,8 @@ pub struct SettingsApp {
     /// The drives and this computer (read when their page opens, if `reads_system`).
     pub volumes: Option<Vec<sources::Volume>>,
     pub about: Option<sources::About>,
+    /// Sash's version as shown (a test sets its own, so a release changes no picture).
+    pub version: &'static str,
     reads_system: bool,
     /// The recent-files list, whether it was just cleared (Undo is offered), and what
     /// the last Clear or Undo says.
@@ -661,6 +663,7 @@ impl SettingsApp {
             forget_network: None,
             volumes: None,
             about: None,
+            version: env!("CARGO_PKG_VERSION"),
             reads_system: false,
             recent_list: None,
             software_cache: None,

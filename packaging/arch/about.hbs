@@ -1,0 +1,15 @@
+Sash's programs contain the Rust libraries below. Each licence text is followed by the
+libraries it was found in. The Rust standard library's own notices are in
+RUST-STANDARD-LIBRARY.html beside this file.
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# start-sash: starts Sash from a terminal (owner, 2026-12-27). Installed as
+# /usr/bin/start-sash by tools/install-sash.sh; docs/development.md ("start-sash").
+#
+# - On a text console: the desktop, as data/sash.desktop starts it at a login, with the
+#   login environment sash-dm gives it. The console's own login made the session; what
+#   every session needs is started by sash-wm and the shell, not here.
+# - In a terminal of another desktop: Sash in a window (sash-wm sees the display).
+# - Anywhere else, or when Sash already runs: one line saying so, and nothing starts.
+wm=/usr/bin/sash-wm
+sh=/bin/sh
+proc=/proc
+
+stop() {
+    echo "start-sash: $1" >&2
+    exit 1
+}
+
+# A sash-wm of this user that is a desktop of its own: one started with no display. One
+# in a window had the display of the desktop around it.
+on_a_console() {
+    for dir in "$proc"/[0-9]*; do
+        [ -O "$dir" ] || continue
+        { read -r name < "$dir/comm"; } 2> /dev/null || continue
+        [ "$name" = sash-wm ] || continue
+        vars=$({ tr '\0' '\n' < "$dir/environ"; } 2> /dev/null)
+        [ -n "$vars" ] || continue
+        printf '%s\n' "$vars" | grep -Eq '^(WAYLAND_DISPLAY|DISPLAY)=.' || return 0
+    done
+    return 1
+}
+
+[ $# -eq 0 ] || stop "it takes no options. Type start-sash and nothing else."
+[ -x "$wm" ] || stop "$wm is missing. Install Sash first."
+[ -z "$SSH_CONNECTION$SSH_CLIENT$SSH_TTY" ] ||
+    stop "Sash cannot start over ssh. Log in at the computer itself."
+
+# The same signs sash-wm goes by (choose_backend): empty counts as not set.
+if [ -n "$WAYLAND_DISPLAY$DISPLAY" ]; then
+    case ":$XDG_CURRENT_DESKTOP:" in
+        *:Sash:*) stop "Sash is already running." ;;
+    esac
+    exec "$wm"
+fi
+if [ -z "$XDG_SESSION_ID" ] || [ -z "$XDG_SEAT" ] || [ -z "$XDG_VTNR" ]; then
+    stop "this is not a text console. Press Ctrl+Alt+F3, log in there and type start-sash."
+fi
+if on_a_console; then
+    stop "Sash is already running on another console. Ctrl+Alt+F1 to F12 switch between them."
+fi
+
+# A profile read below may itself end in start-sash: straight on then, never round again.
+[ -z "$SASH_STARTING" ] || exec "$wm" --backend drm
+export SASH_STARTING=1
+
+[ -S "$XDG_RUNTIME_DIR/bus" ] ||
+    echo "start-sash: there is no session bus (dbus), so sound, notifications and saved passwords may not work." >&2
+
+# A login shell that speaks sh has read the profile already. For any other it is read
+# here, then that shell's own files, in sash-dm's order (worker.rs, login_shell).
+case ${SHELL##*/} in
+    '' | bash | zsh | ksh | mksh | dash | sh) exec "$wm" --backend drm ;;
+    # shellcheck disable=SC2016
+    fish) exec "$sh" -l -c 'exec "$@"' login "$SHELL" -l -c 'exec $argv' "$wm" --backend drm ;;
+    # shellcheck disable=SC2016
+    *) exec "$sh" -l -c 'exec "$@"' login "$wm" --backend drm ;;
+esac

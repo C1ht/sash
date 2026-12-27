@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CLIENT_ONLY=(
-    sash-ui@v0.1.0
+    "sash-ui@v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" # the workspace's version
     smithay-client-toolkit@v0.21.1
     calloop-wayland-source@v0.4.1
     wayland-protocols-experimental@v20251230.0.3

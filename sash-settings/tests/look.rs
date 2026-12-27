@@ -74,6 +74,7 @@ fn fixture_icons() -> sash_ui::icon::IconLoader {
 fn defaults() -> SettingsApp {
     let mut app = SettingsApp::default().with_icon_loader(fixture_icons());
     app.account = "Alex Doe".into();
+    app.version = "0.1.0";
     for (k, v) in [
         ("appearance", "dark"),
         ("accent", "teal"),

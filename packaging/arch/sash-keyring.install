@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+post_install() {
+    if [ -f /etc/pacman.d/gnupg/pubring.gpg ]; then
+        pacman-key --populate sash
+    fi
+}
+
+post_upgrade() {
+    post_install
+}

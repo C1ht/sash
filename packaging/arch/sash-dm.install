@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Only words: a package never enables, disables, starts or stops a login service.
+post_install() {
+    echo "Sash's login screen is installed but not switched on; your login screen is unchanged."
+    echo "How to try it and switch to it:"
+    echo "  https://github.com/C1ht/sash/blob/main/docs/sash-dm.md"
+}
+
+pre_remove() {
+    case "$(readlink /etc/systemd/system/display-manager.service)" in
+        */sash-dm.service)
+            echo "WARNING: sash-dm is this computer's login screen. Enable another one before"
+            echo "you restart, or the computer starts without one."
+            ;;
+    esac
+}

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A Sash session of this user runs (owner, 2026-12-27; docs/plan.md, "Session services for
+# every login"). Installed as /usr/lib/systemd/user/sash-session.target and never enabled:
+# sash-shell starts it at the login, sash-wm stops it when the session ends.
+#
+# It brings graphical-session.target, which the portals and other desktop services belong
+# to. That one stops by itself once no session needs it (StopWhenUnneeded), so another
+# desktop of the same user keeps it.
+[Unit]
+Description=Sash session
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

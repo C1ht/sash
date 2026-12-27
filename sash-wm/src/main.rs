@@ -83,6 +83,7 @@ mod screen_reader;
 mod screenshot;
 pub mod seat;
 mod server;
+mod session_end;
 mod session_lock;
 mod session_log;
 mod settings;
@@ -290,11 +291,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         handover,
     };
 
-    let result = run(args, backend, start_time, log, inherited);
+    // Dropped after everything in `run`, which gives the display back: it waits for what the
+    // end of the session started (session_end.rs). Never nested, never for the login screen.
+    let mut session_end = (matches!(backend, Backend::Drm) && !args.greeter)
+        .then(programs::systemctl)
+        .flatten()
+        .zip(std::env::var_os("XDG_RUNTIME_DIR"))
+        .and_then(|(systemctl, dir)| session_end::SessionEnd::new(&systemctl, dir.as_ref()));
+    let result = run(args, backend, start_time, log, inherited, &mut session_end);
     if let Err(err) = &result {
         // Also returned (stderr), which a login manager may show or lose.
         tracing::error!(%err, "sash-wm ended with an error");
     }
+    drop(session_end);
     // Everything of the session is dropped by now; the last lines are written.
     drop(session_log);
     result
@@ -316,10 +325,12 @@ fn run(
     start_time: Instant,
     log: Option<session_log::Handle>,
     inherited: Inherited,
+    session_end: &mut Option<session_end::SessionEnd>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<Server> = EventLoop::try_new()?;
     // Dropped before the event loop, after everything else.
     let _ending = signals::Ending;
+    let signalled = std::rc::Rc::new(std::cell::Cell::new(false));
     // SIGTERM, SIGINT and SIGHUP (the terminal went away) end the event loop, so
     // everything is dropped in order and the session gives the display and input back.
     // They were blocked from the start (signals.rs), so one during startup is a clean,
@@ -328,9 +339,13 @@ fn run(
         .handle()
         .insert_source(
             Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP])?,
-            |event, _, server| {
-                tracing::info!(signal = ?event.signal(), "quitting");
-                server.state.loop_signal.stop();
+            {
+                let signalled = signalled.clone();
+                move |event, _, server| {
+                    signalled.set(true);
+                    tracing::info!(signal = ?event.signal(), "quitting");
+                    server.state.loop_signal.stop();
+                }
             },
         )
         .map_err(|err| err.error)?;
@@ -435,6 +450,9 @@ fn run(
             server.flush();
             stall::turn_ended();
         })?;
+    }
+    if let Some(end) = session_end {
+        end.over(server.state.fatal.is_none() && !signalled.get());
     }
     // The login screen is done: the session that starts next takes the display as it is.
     // Every other way out restores the console.

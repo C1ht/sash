@@ -5,8 +5,9 @@
 //! PipeWire's loop, fed with the frames sash-wm captures for the shell.
 //!
 //! - Connected at the shell's start to the session's PipeWire (as the user, the way
-//!   wpctl reaches it); none reachable: the shell uses [`Unavailable`] and no sharing
-//!   is offered.
+//!   wpctl reaches it), and again when an app asks to share and it was not there or went
+//!   away ([`SessionPipeWire`]: PipeWire may start after the shell, session_services.rs);
+//!   none reachable: no sharing is offered.
 //! - A cast's stream is a driving output stream of raw video, BGRA (or BGRx) at the
 //!   capture's size, a variable frame rate up to 60; PipeWire allocates its buffers
 //!   (memfd, mapped). The node id goes back through the `ready` callback (which wakes
@@ -16,8 +17,6 @@
 //!   queued at once. No buffer free: the frame is skipped. A new size renegotiates the
 //!   format.
 //! - Frames and node names are never logged; no app id reaches PipeWire.
-//!
-//! [`Unavailable`]: crate::screencast::Unavailable
 
 use std::{
     cell::RefCell,
@@ -36,6 +35,8 @@ use crate::screencast::Producer;
 
 /// How long the shell waits at its start for PipeWire to answer.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
+/// The same when an app asks to share: the shell's main loop waits (PROPOSAL).
+const AGAIN_WAIT: Duration = Duration::from_secs(1);
 /// The frame rate a cast offers at most.
 const MAX_FPS: u32 = 60;
 /// Buffers per stream: at least, preferred, at most.
@@ -68,27 +69,24 @@ type Frames = Arc<Mutex<HashMap<u64, Latest>>>;
 pub struct PipeWireProducer {
     tx: pw::channel::Sender<Cmd>,
     latest: Frames,
+    /// Ends when PipeWire goes away.
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl PipeWireProducer {
-    /// Starts the thread and connects to the session's PipeWire; None when it cannot.
-    pub fn connect() -> Option<Self> {
-        Self::connect_to(None)
-    }
-
-    /// As [`connect`](Self::connect), to the PipeWire at socket `remote` (tests: a
-    /// private daemon) or the session's.
-    pub fn connect_to(remote: Option<String>) -> Option<Self> {
+    /// Starts the thread and connects to the session's PipeWire, or the one at socket
+    /// `remote` (tests: a private daemon); None when it cannot within `wait`.
+    fn connect(remote: Option<String>, wait: Duration) -> Option<Self> {
         let (tx, rx) = pw::channel::channel::<Cmd>();
         let latest: Frames = Arc::default();
         let (ok_tx, ok_rx) = mpsc::channel();
         let frames = latest.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("sash-pipewire".into())
             .spawn(move || run(rx, frames, ok_tx, remote))
             .ok()?;
-        match ok_rx.recv_timeout(CONNECT_WAIT) {
-            Ok(true) => Some(Self { tx, latest }),
+        match ok_rx.recv_timeout(wait) {
+            Ok(true) => Some(Self { tx, latest, thread }),
             _ => {
                 let _ = tx.send(Cmd::Quit);
                 None
@@ -138,6 +136,53 @@ impl Producer for PipeWireProducer {
     fn close(&mut self, cast: u64) {
         self.latest.lock().unwrap().remove(&cast);
         let _ = self.tx.send(Cmd::Close(cast));
+    }
+}
+
+/// The session's PipeWire, whenever it is there.
+pub struct SessionPipeWire {
+    remote: Option<String>,
+    now: RefCell<Option<PipeWireProducer>>,
+}
+
+impl SessionPipeWire {
+    /// The session's, or the one at socket `remote` (tests).
+    pub fn connect(remote: Option<String>) -> Self {
+        let now = PipeWireProducer::connect(remote.clone(), CONNECT_WAIT);
+        Self {
+            remote,
+            now: RefCell::new(now),
+        }
+    }
+}
+
+impl Producer for SessionPipeWire {
+    fn open(&mut self, cast: u64, width: u32, height: u32, ready: Ready) {
+        match self.now.get_mut() {
+            Some(p) => p.open(cast, width, height, ready),
+            None => ready(None),
+        }
+    }
+
+    fn frame(&mut self, cast: u64, width: u32, height: u32, pixels: &[u8]) {
+        if let Some(p) = self.now.get_mut() {
+            p.frame(cast, width, height, pixels);
+        }
+    }
+
+    fn close(&mut self, cast: u64) {
+        if let Some(p) = self.now.get_mut() {
+            p.close(cast);
+        }
+    }
+
+    /// Asked before each share is offered: connects if there is no connection.
+    fn can_stream(&self) -> bool {
+        let mut now = self.now.borrow_mut();
+        if now.as_ref().is_none_or(|p| p.thread.is_finished()) {
+            *now = PipeWireProducer::connect(self.remote.clone(), AGAIN_WAIT);
+        }
+        now.is_some()
     }
 }
 
@@ -469,6 +514,10 @@ mod tests {
              ]\n",
         )
         .unwrap();
+        let socket = dir.join("sash-pw-test");
+        // The shell is there before PipeWire: no sharing yet.
+        let mut p = SessionPipeWire::connect(Some(socket.display().to_string()));
+        assert!(!p.can_stream());
         let mut daemon = std::process::Command::new(bin)
             .arg("-c")
             .arg(&conf)
@@ -480,15 +529,13 @@ mod tests {
             .spawn()
             .expect("pipewire started");
         let pid = daemon.id();
-        let socket = dir.join("sash-pw-test");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !socket.exists() {
             assert!(std::time::Instant::now() < deadline, "the private socket");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let result = std::panic::catch_unwind(|| {
-            let mut p = PipeWireProducer::connect_to(Some(socket.display().to_string()))
-                .expect("connected to the private daemon");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert!(p.can_stream(), "connected to the private daemon");
             let (tx, rx) = mpsc::channel();
             p.open(7, 64, 32, Box::new(move |node| tx.send(node).unwrap()));
             let node = rx.recv_timeout(Duration::from_secs(5)).expect("an answer");
@@ -496,13 +543,18 @@ mod tests {
             p.frame(7, 64, 32, &vec![9; 64 * 32 * 4]);
             p.frame(7, 32, 16, &vec![9; 32 * 16 * 4]);
             p.close(7);
-            drop(p);
-        });
+        }));
         // Killed by the PID recorded at its start.
         assert_eq!(daemon.id(), pid);
         let _ = daemon.kill();
         let _ = daemon.wait();
         let _ = std::fs::remove_dir_all(&dir);
+        // It went away: seen, and no sharing again.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while result.is_ok() && p.can_stream() {
+            assert!(std::time::Instant::now() < deadline, "seen that it is gone");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         result.unwrap();
     }
 

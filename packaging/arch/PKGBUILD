@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sash for Arch Linux: one build, sorted into packages that belong together by exact
+# version (docs/arch-packages-investigation.md). Build it with tools/build-packages.sh, in
+# a clean container: a plain makepkg uses your own settings, which may compile for your
+# processor only.
+#
+# sash-keyring, which sash-desktop then needs, is made only when packaging/arch/keyring holds
+# the owner's public key. A set without it is for trying out from a folder, never for release:
+# tools/release.sh refuses it.
+
+pkgbase=sash
+pkgname=(sash-desktop sash-core sash-text-editor sash-gallery sash-calculator sash-calendar
+         sash-terminal sash-system-monitor sash-software sash-dm)
+[[ ! -f keyring/sash.gpg ]] || pkgname+=(sash-keyring)
+pkgver=0.2.0
+pkgrel=1
+arch=(x86_64)
+url=https://github.com/C1ht/sash
+license=(Apache-2.0)
+makedepends=(cargo-about clang glib2 gst-plugins-base-libs gstreamer libinput libpipewire
+             libxkbcommon mesa pam pkgconf rustup seatd systemd-libs wayland)
+# lto: makepkg's is for C and breaks the C inside some crates. debug: no second set of
+# packages with debug information.
+options=(!lto !debug)
+# Made by tools/build-packages.sh from a commit; a signed git tag from step 4 on.
+source=("sash-$pkgver.tar")
+sha256sums=(SKIP)
+
+_lib='glibc libgcc libxkbcommon.so wayland'
+
+_env() {
+    cd "$srcdir/sash-$pkgver"
+    export CARGO_HOME=${CARGO_HOME:-$srcdir/cargo} CARGO_TARGET_DIR=$srcdir/target
+    # The pinned Rust, without the formatting tools rust-toolchain.toml also names.
+    RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+    export RUSTUP_TOOLCHAIN
+    # Any x86-64 processor, and no folder of the building computer in the programs.
+    RUSTFLAGS+=" -C target-cpu=x86-64 --remap-path-prefix=$CARGO_HOME=/cargo"
+    RUSTFLAGS+=" --remap-path-prefix=$srcdir=/sash"
+    CFLAGS+=" -ffile-prefix-map=$CARGO_HOME=/cargo -ffile-prefix-map=$srcdir=/sash"
+    CXXFLAGS+=" -ffile-prefix-map=$CARGO_HOME=/cargo -ffile-prefix-map=$srcdir=/sash"
+    export RUSTFLAGS CFLAGS CXXFLAGS
+}
+
+prepare() {
+    _env
+    # For every system: cargo-about reads the whole list of crates.
+    cargo fetch --locked
+}
+
+build() {
+    _env
+    cargo build --frozen --release --workspace --bins
+    cargo about generate --frozen --workspace --fail -c packaging/arch/about.toml \
+        -o "$srcdir/RUST-LIBRARIES.txt" packaging/arch/about.hbs
+    cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+        "$srcdir/RUST-STANDARD-LIBRARY.html"
+}
+
+# The programs named, and every licence that goes with a program.
+_programs() {
+    cd "$srcdir/sash-$pkgver"
+    local program to="$pkgdir/usr/share/licenses/$pkgname"
+    for program; do
+        install -Dm755 "$srcdir/target/release/$program" "$pkgdir/usr/bin/$program"
+    done
+    install -Dm644 -t "$to" LICENSE NOTICE sash-text/fonts/OFL-{DMSans,JetBrainsMono}.txt
+    install -Dm644 sash-ui/icons/tabler/LICENSE "$to/LICENSE-tabler-icons.txt"
+    install -Dm644 sash-shell/data/UNICODE-LICENSE.txt "$to/UNICODE-LICENSE.txt"
+    # 2 MB of notices, once: every package needs sash-core in exactly its own version.
+    if [ "$pkgname" = sash-core ]; then
+        install -Dm644 -t "$to" "$srcdir"/RUST-{LIBRARIES.txt,STANDARD-LIBRARY.html}
+    else
+        ln -s ../sash-core/RUST-{LIBRARIES.txt,STANDARD-LIBRARY.html} "$to/"
+    fi
+}
+
+# The files below a folder, into another.
+_tree() {
+    local file
+    (cd "$1" && find . -type f -print0) | while IFS= read -r -d '' file; do
+        install -Dm644 "$1/$file" "$pkgdir/$2/${file#./}"
+    done
+}
+
+package_sash-desktop() {
+    pkgdesc="The Sash desktop with all its apps"
+    depends=("sash-core=$pkgver-$pkgrel" "sash-text-editor=$pkgver-$pkgrel"
+             "sash-gallery=$pkgver-$pkgrel" "sash-calculator=$pkgver-$pkgrel"
+             "sash-calendar=$pkgver-$pkgrel" "sash-terminal=$pkgver-$pkgrel"
+             "sash-system-monitor=$pkgver-$pkgrel" "sash-software=$pkgver-$pkgrel"
+             org.freedesktop.secrets noto-fonts-emoji)
+    [[ ! -f $startdir/keyring/sash.gpg ]] || depends+=("sash-keyring=$pkgver-$pkgrel")
+    optdepends=("sash-dm: Sash's own login screen")
+    install -Dm644 "$srcdir/sash-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+package_sash-core() {
+    pkgdesc="Sash, a Wayland desktop: the compositor, the dock and launcher, Settings and Files"
+    license=(Apache-2.0 OFL-1.1 MIT Unicode-3.0)
+    # The versions of these libraries (.so) are checked by pacman: an upgrade that would
+    # leave Sash unable to start is refused until Sash is built again.
+    depends=($_lib libinput.so libpam.so libpipewire-0.3.so libseat.so libudev.so
+             accountsservice adwaita-cursors adwaita-icon-theme bash coreutils findutils grep
+             hicolor-icon-theme libglvnd mesa noto-fonts pipewire pipewire-audio
+             pipewire-pulse polkit shared-mime-info systemd ttf-dejavu tzdata wireplumber
+             xdg-desktop-portal xdg-desktop-portal-gtk xkeyboard-config xorg-xwayland)
+    optdepends=('bluez: Bluetooth'
+                'dnsmasq: the Wi-Fi hotspot'
+                'flatpak: apps from Flathub'
+                'foot: a terminal for when Sash'\''s own is missing or fails'
+                'gnome-keyring: keeps passwords (or oo7)'
+                'networkmanager: Wi-Fi, networks and VPN'
+                'noto-fonts-cjk: Chinese, Japanese and Korean text'
+                'noto-fonts-emoji: emoji and the emoji picker'
+                'oo7: keeps passwords (or gnome-keyring)'
+                'orca: the screen reader'
+                'sound-theme-freedesktop: notification sounds'
+                'udisks2: USB sticks and other drives')
+    _programs sash-wm sash-shell sash-settings sash-files
+    install -Dm755 -t "$pkgdir/usr/bin" data/start-sash
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/user" data/systemd/user/sash-session.target
+    install -Dm644 data/sash.desktop "$pkgdir/usr/share/wayland-sessions/sash.desktop"
+    install -Dm755 data/xwayland/Xwayland "$pkgdir/usr/lib/sash/xwayland/Xwayland"
+    install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" data/udev/60-sash-ddc.rules
+    install -Dm644 -t "$pkgdir/usr/lib/modules-load.d" data/modules-load/sash-i2c-dev.conf
+    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal/portals" sash-shell/data/sash.portal
+    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" sash-shell/data/sash-portals.conf
+    local units="$pkgdir/usr/lib/systemd/system"
+    install -Dm644 data/systemd/sash-slice.conf "$units/user.slice.d/50-sash.conf"
+    install -Dm644 data/systemd/sash-slice.conf "$units/user-.slice.d/50-sash.conf"
+    install -Dm644 data/systemd/sash-session.conf "$units/session-.scope.d/50-sash.conf"
+    _tree data/gtk/themes usr/share/themes
+    _tree data/icons/Sash usr/share/icons/Sash
+    install -Dm644 -t "$pkgdir/usr/share/fonts/sash" "sash-text/fonts/DMSans[opsz,wght].ttf" \
+        sash-text/fonts/OFL-DMSans.txt
+}
+
+_app() {
+    license=(Apache-2.0 OFL-1.1 MIT Unicode-3.0)
+    depends=("sash-core=$pkgver-$pkgrel" $_lib "${depends[@]}")
+    _programs "$pkgname"
+}
+
+package_sash-text-editor() {
+    pkgdesc="The Sash desktop's Text Editor"
+    _app
+}
+
+package_sash-gallery() {
+    pkgdesc="The Sash desktop's Gallery, for photos and videos"
+    depends=(glib2 gst-plugins-base gst-plugins-base-libs gst-plugins-good gstreamer)
+    optdepends=('gst-libav: more video formats')
+    _app
+}
+
+package_sash-calculator() {
+    pkgdesc="The Sash desktop's Calculator"
+    _app
+}
+
+package_sash-calendar() {
+    pkgdesc="The Sash desktop's Calendar"
+    _app
+}
+
+package_sash-terminal() {
+    pkgdesc="The Sash desktop's Terminal"
+    _app
+}
+
+package_sash-system-monitor() {
+    pkgdesc="The Sash desktop's System monitor"
+    optdepends=('nvidia-utils: the use of NVIDIA graphics cards')
+    _app
+}
+
+package_sash-software() {
+    pkgdesc="The Sash desktop's Software, an app store for Flatpak"
+    depends=(flatpak)
+    _app
+}
+
+package_sash-dm() {
+    pkgdesc="The Sash desktop's login screen (not switched on by installing it)"
+    license=(Apache-2.0 OFL-1.1 MIT Unicode-3.0)
+    depends=("sash-core=$pkgver-$pkgrel" $_lib libpam.so systemd)
+    install=sash-dm.install
+    _programs sash-dm sash-greeter
+    install -Dm644 -t "$pkgdir/usr/lib/systemd/system" data/systemd/sash-dm.service
+    install -Dm644 -t "$pkgdir/usr/lib/sysusers.d" data/sysusers.d/sash-dm.conf
+    install -Dm644 -t "$pkgdir/usr/lib/tmpfiles.d" data/tmpfiles.d/sash-dm.conf
+    install -Dm644 -t "$pkgdir/usr/lib/pam.d" data/pam.d/sash-dm data/pam.d/sash-dm-greeter
+}
+
+package_sash-keyring() {
+    pkgdesc="The key Sash's packages are signed with"
+    depends=(pacman)
+    install=sash-keyring.install
+    install -Dm644 -t "$pkgdir/usr/share/pacman/keyrings" "$startdir"/keyring/sash{.gpg,-trusted}
+    [[ ! -f $startdir/keyring/sash-revoked ]] ||
+        install -Dm644 -t "$pkgdir/usr/share/pacman/keyrings" "$startdir/keyring/sash-revoked"
+    install -Dm644 "$srcdir/sash-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

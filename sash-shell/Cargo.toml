@@ -66,4 +66,6 @@ base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 atspi-common = { version = "=0.13.0", default-features = false }
 # A stand-in logind over a socket pair (tests only).
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
+# Sending a descriptor with raw D-Bus bytes (tests/dbus_unknown_fields.rs).
+nix = { version = "0.31", default-features = false, features = ["socket", "uio", "user"] }
 proptest = "1"

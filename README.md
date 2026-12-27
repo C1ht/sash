@@ -321,14 +321,17 @@ This builds everything as you, then asks for sudo once to install it. The progra
 It also adds a "Sash" session to the login managers that read
 `/usr/share/wayland-sessions`. It never changes which login manager you use.
 
-**To try it in a window**, inside another Wayland session, after installing:
+Then choose Sash when you log in, or type this in a terminal:
 
 ```sh
-cargo run --release -p sash-wm
+start-sash
 ```
 
-**For real**, choose Sash when you log in, or run `sash-wm` from a text console
-(Ctrl+Alt+F3, log in).
+- **On a text console** (Ctrl+Alt+F3, log in) it starts the desktop.
+- **In a terminal of another desktop** it opens Sash in a window, to try it.
+
+No login manager is needed. [docs/development.md](docs/development.md#start-sash) says how to
+have your saved passwords open by themselves then.
 
 A few keys to start with (`mod` is Super, or Alt when Sash runs in a window):
 

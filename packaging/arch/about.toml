@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# cargo-about: the licence texts of the crates compiled into the programs. The list is
+# deny.toml's; only what is in the programs counts, and nothing is fetched.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+no-clearly-defined = true
+private = { ignore = true }

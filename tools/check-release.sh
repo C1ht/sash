@@ -181,7 +181,7 @@ for marker in SASH_CAPTURE_DIR sash-wm-input- "--mode takes WxH@R" \
 done
 # Control for the shell test client: it is in the test binary, and in no sash-wm
 # binary (not even a debug one).
-test_bin=$(cargo test --locked -p sash-wm --no-run --message-format=json 2> /dev/null |
+test_bin=$(cargo test --locked -p sash-wm --bin sash-wm --no-run --message-format=json 2> /dev/null |
     python3 -I -c 'import sys, json
 for line in sys.stdin:
     m = json.loads(line)

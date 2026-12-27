@@ -75,17 +75,30 @@ pub fn export(connection: &zbus::blocking::Connection, pairs: &[(String, String)
 }
 
 /// On a thread: connects to the session bus and exports the session's display (the
-/// shell's main only, and only when sash-wm runs the session).
-pub fn export_session() {
+/// shell's main only, and only when sash-wm runs the session). The connection comes back once that
+/// is done, or None: no bus.
+pub fn export_session() -> std::sync::mpsc::Receiver<Option<zbus::blocking::Connection>> {
     let pairs = pairs(std::env::vars());
+    let (done, exported) = std::sync::mpsc::channel();
+    let connect = || {
+        zbus::blocking::connection::Builder::session()?
+            .method_timeout(crate::session_services::TIMEOUT)
+            .build()
+    };
     let _ = std::thread::Builder::new()
         .name("sash-session-env".into())
-        .spawn(move || match zbus::blocking::Connection::session() {
-            Ok(connection) => {
-                export(&connection, &pairs);
+        .spawn(move || {
+            let connection = connect()
+                .inspect_err(|err| {
+                    eprintln!("sash-shell: no session bus for the display: {err}");
+                })
+                .ok();
+            if let Some(connection) = &connection {
+                export(connection, &pairs);
             }
-            Err(err) => eprintln!("sash-shell: no session bus for the display: {err}"),
+            let _ = done.send(connection);
         });
+    exported
 }
 
 #[cfg(test)]

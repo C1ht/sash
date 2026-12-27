@@ -23,6 +23,8 @@
 #   copy is never touched and nothing ever sees a half-written program. Also the
 #   session file and the desktop portal's backend files (Settings, Lockdown, Screenshot,
 #   Access, ScreenCast and FileChooser, served by sash-shell).
+# - Installs data/start-sash as /usr/bin/start-sash (owner, 2026-12-27): the command that
+#   starts Sash from a text console or in a window. Every run, also with program names.
 # - Installs the Xwayland shim (data/xwayland/Xwayland) as /usr/lib/sash/xwayland/Xwayland,
 #   so Xwayland starts with the first X11 app instead of at login.
 # - Installs the monitor brightness files (owner, 2026-12-20): data/udev/60-sash-ddc.rules
@@ -51,12 +53,17 @@
 #   (data/tmpfiles.d) and its login rules (data/pam.d), all under /usr/lib, and makes the
 #   user and the folders. It does nothing by itself: docs/sash-dm.md has the steps to try
 #   it and to switch to it.
+# - Installs data/systemd/user/sash-session.target in /usr/lib/systemd/user (owner,
+#   2026-12-27): what the shell starts at a login, for the portals and other desktop
+#   services. It is not enabled.
 # - Never enables, disables, starts, stops or restarts a login service.
 #
 # Usage: tools/install-sash.sh               build and install everything that changed
 #        tools/install-sash.sh gallery shell only those (names with or without sash-;
 #                                            builds only their crates)
 #        tools/install-sash.sh --check       only show what is installed and how old it is
+#        tools/install-sash.sh --over-packages [names]   also when Sash came from packages:
+#                                            pacman then knows nothing of what it wrote
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -92,6 +99,16 @@ fi
 
 if [ "$(id -u)" = 0 ]; then
     echo "Run this as yourself, not as root: it builds as you and asks for sudo itself." >&2
+    exit 1
+fi
+
+# Files a package owns are pacman's: the next update would undo this without a word.
+if [ "${1:-}" = --over-packages ]; then
+    shift
+elif command -v pacman > /dev/null && pacman -Qqo /usr/bin/sash-wm > /dev/null 2>&1; then
+    echo "Sash is installed from packages here. Update it with pacman -Syu, or build packages" >&2
+    echo "from this checkout (tools/build-packages.sh). To write over them all the same:" >&2
+    echo "tools/install-sash.sh --over-packages" >&2
     exit 1
 fi
 
@@ -133,7 +150,12 @@ for b in "${changed[@]}"; do
     sudo install -o root -g root -m 0755 "target/release/$b" "/usr/bin/.$b.new"
     sudo mv -f "/usr/bin/.$b.new" "/usr/bin/$b"
 done
-sudo install -o root -g root -m 0644 data/sash.desktop /usr/share/wayland-sessions/sash.desktop
+sudo install -o root -g root -m 0644 -D data/sash.desktop \
+    /usr/share/wayland-sessions/sash.desktop
+# The command that starts Sash from a terminal (owner, 2026-12-27), renamed into place like
+# the programs.
+sudo install -o root -g root -m 0755 data/start-sash /usr/bin/.start-sash.new
+sudo mv -f /usr/bin/.start-sash.new /usr/bin/start-sash
 # Xwayland on demand (owner, 2026-12-20): sash-wm starts Xwayland through this shim, which
 # hands it the X display's waiting socket. Without it sash-wm starts Xwayland at login.
 sudo install -o root -g root -m 0755 -D data/xwayland/Xwayland /usr/lib/sash/xwayland/Xwayland
@@ -181,6 +203,10 @@ for one in "${smooth[@]}"; do
     cmp -s "$from" "$to" || units_changed=1
     sudo install -o root -g root -m 0644 -D "$from" "$to"
 done
+# What a session of Sash is to the user's systemd (owner, 2026-12-27): never enabled, the
+# shell starts it at the login. A systemd that runs already finds it by itself.
+sudo install -o root -g root -m 0644 -D data/systemd/user/sash-session.target \
+    /usr/lib/systemd/user/sash-session.target
 if [ "$units_changed" = 1 ]; then
     # Reads the new file; starts and stops nothing.
     sudo systemctl daemon-reload

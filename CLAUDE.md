@@ -64,8 +64,25 @@ change this file without the owner's approval.
   repository; no access log. At most one release a week but for major bugs and security. Tests of
   installing and updating in a virtual machine are allowed. Steps in that document's order, a
   stop after each.
-- The advisory RUSTSEC-2026-0724 (zbus 5) is allowed in deny.toml for now (owner, 2026-12-27); it
-  is fixed before anyone else installs Sash.
+- Packages, as built: `packaging/arch`, only through `tools/build-packages.sh OUTDIR [COMMIT]`
+  (rootless podman, pinned image and snapshot), never makepkg on the host.
+  `tools/check-packages.sh DIR` must pass before a release. A new installed file goes into
+  tools/install-sash.sh and the PKGBUILD, or on `LEFT_OUT` in packages.py with a reason. The
+  version is in Cargo.toml and `pkgver` only. Install scripts never enable, start or stop anything.
+- Before a release also the test on a new Arch (`tools/vm/arch-iso.sh`, `tools/vm/arch.py`), with a
+  throwaway key. `tools/release.sh` and `tools/release-key.sh` are run by the owner only
+  (docs/release.md); the upload login is in `~/.config/sash-release`, never here.
+- `tools/get-sash.sh` (owner, 2026-12-27) installs Sash on Arch in one command, fetched from GitHub's
+  main, never from the packages' server: the key's fingerprint is in it, the address is its argument.
+  It installs oo7 without asking, never gnome-keyring, and leaves a keyring service already there
+  alone. The packages' web address stands in the root README.md only (owner); change it there first
+  when it changes.
+- `tools/switch-to-packages.sh` moves a computer from tools/install-sash.sh to the packages and
+  back; install-sash.sh refuses while they are installed, unless `--over-packages`.
+- zbus is Sash's own copy of 5.19.0 with a fix for RUSTSEC-2026-0724 (owner, 2026-12-27):
+  third_party/zbus, for the whole tree; third_party/README.md says what was changed. It goes when a
+  fixed zbus 5 exists or AccessKit has moved to 6.9. cargo-deny does not check it: look at
+  rustsec.org for zbus before each release.
 
 ## Names
 
@@ -74,6 +91,8 @@ change this file without the owner's approval.
   sash-system-monitor, sash-calculator, sash-calendar, sash-terminal (owner, 2026-12-26),
   sash-dm (owner, 2026-12-23),
   sash-greeter (a binary of sash-shell; owner, 2026-12-16).
+- `start-sash` (owner, 2026-12-27) is the command that starts Sash from a text console: a script,
+  no options, the one exception to sash-<role>. Details: docs/plan.md ("start-sash").
 - Binary names are sash-<role> (owner, after M16); what the user sees is
   the plain name (the dock, the launcher, Settings).
 - First-party apps get plain, unbranded names: Settings, Files,
@@ -1230,6 +1249,13 @@ change this file without the owner's approval.
 - tools/install-sash.sh installs its files and enables nothing. Claude never runs sash-dm and
   never enables, disables, starts or stops a login service. Tests use fakes: never the real
   PAM, logind, a terminal or a display. A new build is taken at the computer's next start.
+
+## Session services (owner, 2026-12-27)
+
+- At every login of a session sash-wm runs (never nested, the greeter or tests) the shell starts
+  `sash-session.target`, PipeWire and the installed Secret Service, each only if not there; nothing
+  is replaced or enabled. sash-wm stops the target when the user's last Sash session ends, waiting
+  at most 2 s. Details: docs/plan.md ("Session services for every login").
 
 ## Updating while the session runs (owner, 2026-12-16)
 

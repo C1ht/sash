@@ -51,6 +51,41 @@ The backend is chosen from the environment: nested (winit) when `WAYLAND_DISPLAY
 The mode is the panel's native resolution at its highest refresh rate, each candidate
 checked with a test commit first (rules in CLAUDE.md).
 
+### start-sash
+
+`start-sash` (data/start-sash, a shell script; installed as `/usr/bin/start-sash` by
+`tools/install-sash.sh`) starts the installed Sash from a terminal. It takes no options.
+
+| Typed | What happens |
+| --- | --- |
+| on a text console | `/usr/bin/sash-wm --backend drm`, as `data/sash.desktop` does at a login |
+| in another desktop | Sash in a window |
+| inside Sash, or on a console while this user's Sash runs on another | it says so, exit 1 |
+| over ssh, with no console, or with sash-wm missing | it says so, exit 1 |
+
+It starts no services itself: sash-wm, the shell, D-Bus and systemd do that the same way after
+every login (docs/plan.md, "start-sash").
+
+**Saved passwords.** The keyring opens by itself only when the login hands it the password, and
+on a text console only `/etc/pam.d/login` can do that. Without it nothing is lost: the keyring
+starts locked and Sash asks for its password when an app first needs it. To have it open by
+itself, add these lines to `/etc/pam.d/login` as root, each after the other lines of its kind.
+Keep a root shell open until a login on another console has worked. For oo7:
+
+```text
+-auth     optional  pam_oo7.so
+-session  optional  pam_oo7.so auto_start
+```
+
+For GNOME Keyring, the same two with `pam_gnome_keyring.so`. Use only the one that is installed.
+Login managers whose own file includes `login` (ly and sash-dm do) then run the module twice;
+that has not been tried.
+
+The keyring service itself needs nothing: Sash starts the installed one at the login if it does
+not run yet (docs/plan.md, "Session services for every login").
+
+## Keyboard layout and displays
+
 The keyboard layout follows `XKB_DEFAULT_LAYOUT`, `XKB_DEFAULT_VARIANT`,
 `XKB_DEFAULT_OPTIONS` (and the other `XKB_DEFAULT_*`); nothing is read from system
 configuration. `tools/drm-probe.py [--all-modes]` lists DRM devices, connectors,

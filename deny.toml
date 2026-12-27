@@ -8,13 +8,12 @@ all-features = true
 # (RUSTSEC-2026-0196) and an unsound Matrix*::swap_columns (RUSTSEC-2026-0197), which
 # Sash never calls. cargo-deny 0.22.3 with this configuration encounters neither
 # (checked 2026-12-14), so the old ignore of 0196 matched nothing and was removed.
-ignore = [
-    # zbus 5.19.0: one message with an unknown header field can cut a program off from
-    # D-Bus until it restarts. Patched only in 6.9.0; accesskit_unix needs zbus 5.
-    # Allowed for now (owner, 2026-12-27), to be removed with the move to a patched zbus,
-    # before other people install Sash.
-    { id = "RUSTSEC-2026-0724", reason = "no patched zbus 5; waits for the move to zbus 6.9" },
-]
+#
+# zbus is not checked here: cargo-deny matches advisories against crates from crates.io
+# only, and Sash uses a changed copy (third_party/README.md). RUSTSEC-2026-0724, open in
+# zbus 5.19.0, is fixed in that copy (owner, 2026-12-27). A later advisory about zbus would
+# not be reported either: look at rustsec.org/packages/zbus.html before each release.
+ignore = []
 
 [licenses]
 allow = [

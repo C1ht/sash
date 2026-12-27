@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Where Sash's Arch packages are built (docs/arch-packages-investigation.md, part 4).
+# Everything is pinned: Arch's own image by digest, its packages by the day of the Arch
+# Linux Archive (pacman checks their signatures), Rust by its release manifest.
+# To move to a newer Arch, change the digest and SNAPSHOT together.
+FROM ghcr.io/archlinux/archlinux@sha256:d102cfba75dd1761f26586e604200ae35019981b79452744c7b2285b17b5db9c
+ARG SNAPSHOT=2026/12/27
+RUN echo "Server = https://archive.archlinux.org/repos/$SNAPSHOT/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist \
+    && pacman -Syyuu --noconfirm --needed --disable-sandbox \
+        rustup clang pkgconf cargo-about namcap pacman-contrib \
+        glib2 gst-plugins-base-libs gstreamer libinput libpipewire libxkbcommon mesa pam seatd \
+        systemd-libs wayland \
+    && rm -rf /var/cache/pacman/pkg/*
+# The toolchain of rust-toolchain.toml (tools/build-packages.sh checks they agree). rustup
+# checks each part against this manifest.
+ARG RUST=1.99.1
+ARG RUST_MANIFEST=fb152be80975c194aa5fc684b2aec3a6e14e2b855efe2faa4e5f8ae6e590f463
+ENV RUSTUP_HOME=/opt/rustup
+RUN curl -sSf -o /tmp/rust.toml "https://static.rust-lang.org/dist/channel-rust-$RUST.toml" \
+    && echo "$RUST_MANIFEST  /tmp/rust.toml" | sha256sum -c - && rm /tmp/rust.toml \
+    && CARGO_HOME=/tmp/cargo rustup toolchain install "$RUST" --profile minimal && rm -rf /tmp/cargo
+RUN useradd --uid 1000 --create-home builder && install -d -o builder /build
+USER builder
+WORKDIR /build

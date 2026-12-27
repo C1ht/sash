@@ -5,8 +5,8 @@
 
 use std::time::{Duration, Instant};
 
-/// A private dbus-daemon (its own socket in a scratch directory, no service
-/// directories: nothing is ever started by activation; never the session's bus),
+/// A private dbus-daemon (its own socket in a scratch directory, no real
+/// service directories: nothing is ever started by activation; never the session's bus),
 /// killed by the pid this test started.
 pub struct PrivateBus {
     child: std::process::Child,
@@ -16,6 +16,12 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     pub fn start() -> Option<Self> {
+        Self::start_offering(&[])
+    }
+
+    /// As `start`, a bus that says it can start `names` by itself. (It cannot: the
+    /// program for them only fails.)
+    pub fn start_offering(names: &[&str]) -> Option<Self> {
         let daemon = std::path::Path::new("/usr/bin/dbus-daemon");
         if !daemon.exists() {
             eprintln!("skipped: dbus-daemon not installed");
@@ -26,7 +32,12 @@ impl PrivateBus {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("sash-bus-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let services = dir.join("services");
+        std::fs::create_dir_all(&services).unwrap();
+        for name in names {
+            let text = format!("[D-BUS Service]\nName={name}\nExec=/bin/false\n");
+            std::fs::write(services.join(format!("{name}.service")), text).unwrap();
+        }
         let socket = dir.join("bus");
         let config = dir.join("bus.conf");
         std::fs::write(
@@ -35,9 +46,11 @@ impl PrivateBus {
                 "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
                  \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
                  <busconfig><type>session</type><listen>unix:path={}</listen>\
+                 <servicedir>{}</servicedir>\
                  <auth>EXTERNAL</auth><policy context=\"default\">\
                  <allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
-                socket.display()
+                socket.display(),
+                services.display()
             ),
         )
         .unwrap();

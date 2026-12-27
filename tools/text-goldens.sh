@@ -34,7 +34,7 @@ trap 'rm -rf -- "$SRC"' EXIT
 # Every workspace crate (sash-wm's test dev-dependencies name the apps), the spec the
 # theme reads (docs/), the data files and protocol XML crates include.
 cp -r "$ROOT"/Cargo.toml "$ROOT"/Cargo.lock "$ROOT"/rust-toolchain.toml "$ROOT"/sash-* \
-    "$ROOT"/docs "$ROOT"/data "$ROOT"/protocols "$SRC"/
+    "$ROOT"/docs "$ROOT"/data "$ROOT"/protocols "$ROOT"/third_party "$SRC"/
 mounts=(-v "$SRC":/src:Z -v "$CACHE":/cache:Z)
 [ -n "$report" ] && mounts+=(-v "$report":/report:Z)
 podman run --rm "${mounts[@]}" -e BLESS="$bless" -e LONG="$long" -e BENCH="$bench" \

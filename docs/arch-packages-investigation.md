@@ -71,9 +71,10 @@ absolute path [V]; the package split of a few data files is [I].
 
 | Package | Depends on | Optional |
 |---|---|---|
-| `sash-core` | glibc, libgcc, wayland, libxkbcommon, mesa, libglvnd, libinput, seatd, systemd-libs, systemd, pam, libpipewire, pipewire, pipewire-audio, wireplumber, xorg-xwayland, polkit, xdg-desktop-portal, xdg-desktop-portal-gtk, accountsservice, adwaita-cursors, adwaita-icon-theme, hicolor-icon-theme, shared-mime-info, xkeyboard-config, tzdata, coreutils, findutils, noto-fonts, ttf-dejavu | noto-fonts-cjk, noto-fonts-emoji, sound-theme-freedesktop, networkmanager, dnsmasq (hotspot), bluez, udisks2 (drives), oo7 or gnome-keyring, orca, foot (backup terminal), flatpak, pacman-contrib (looks for updates) |
+| `sash-core` | glibc, libgcc, wayland, libxkbcommon, mesa, libglvnd, libinput, seatd, systemd-libs, systemd, pam, libpipewire, pipewire, pipewire-audio, pipewire-pulse, wireplumber, xorg-xwayland, polkit, xdg-desktop-portal, xdg-desktop-portal-gtk, accountsservice, adwaita-cursors, adwaita-icon-theme, hicolor-icon-theme, shared-mime-info, xkeyboard-config, tzdata, coreutils, findutils, noto-fonts, ttf-dejavu | noto-fonts-cjk, noto-fonts-emoji, sound-theme-freedesktop, networkmanager, dnsmasq (hotspot), bluez, udisks2 (drives), oo7 or gnome-keyring, orca, foot (backup terminal), flatpak, pacman-contrib (looks for updates) |
 | `sash-gallery` | `sash-core`, gstreamer, gst-plugins-base-libs, gst-plugins-base, gst-plugins-good, glib2 | gst-libav (more formats) |
 | `sash-software` | `sash-core`, flatpak | |
+| `sash-desktop` | `sash-core` and every app, `org.freedesktop.secrets` (any keyring), noto-fonts-emoji | `sash-dm` |
 | `sash-system-monitor` | `sash-core` | nvidia-utils |
 | The other apps | `sash-core` | |
 | `sash-dm` | `sash-core`, pam, systemd | |
@@ -344,8 +345,10 @@ sudo pacman-key --finger <fingerprint>      # compare it with the README
 sudo pacman-key --lsign-key <fingerprint>
 ```
 
-Then they add the `[sash]` section and run `sudo pacman -Syu sash-desktop`. `sash-keyring` brings
-later changes. An install script piped from the web is not offered.
+Then they add the `[sash]` section and run `sudo pacman -Syu sash-desktop oo7`. Who
+already has another keyring leaves `oo7` out and keeps it (named, because pacman's own choice
+among the four is a poor one). `sash-keyring` brings later changes. `tools/get-sash.sh` does
+all of it (owner, 2026-12-27): fetched from GitHub, never from the packages' server.
 
 ## 6. The Updates page
 
@@ -429,8 +432,9 @@ The files are there already and no package owns them, so pacman stops with "exis
 [V, with a test package]; the paths have **no slash at the front**, with one it does not work [V].
 
 ```sh
-# Example. The owner runs it; the exact list comes from the packages themselves.
-sudo pacman -U --overwrite 'usr/bin/sash-*,usr/lib/sash/*,usr/share/themes/Sash*,...' ./*.pkg.tar.zst
+tools/switch-to-packages.sh DIR             # shows the files, changes nothing
+tools/switch-to-packages.sh --install DIR   # a copy of them, then the packages (sudo)
+tools/switch-to-packages.sh --back          # the packages away, the files from before back
 ```
 
 1. Save work. Keep a text terminal logged in (Ctrl+Alt+F3), and the last installed programs copied.
@@ -439,9 +443,9 @@ sudo pacman -U --overwrite 'usr/bin/sash-*,usr/lib/sash/*,usr/share/themes/Sash*
 4. `pacman -Qkk` on the Sash packages, and a list of `sash` files that no package owns: at least
    `/etc/ananicy.d/sash.rules`, to keep or remove.
 
-Back again: remove the packages from the text terminal, then run `tools/install-sash.sh`.
+Back again: `--back`, from the text terminal.
 
-After this the script must **refuse** when a package owns `/usr/bin/sash-wm`, unless told
+After this tools/install-sash.sh **refuses** when a package owns `/usr/bin/sash-wm`, unless told
 `--over-packages`. The owner will still want to try new builds: the simplest way is to build
 packages from the working tree with a higher number and install those.
 
@@ -470,6 +474,10 @@ restarts. Unlocking uses PAM and should still work [I].
 Recommended: a dated exception in `deny.toml` now, so the checks can pass for work on the owner's
 computer; before strangers, 5.19.1 if it exists, else the patch. Either needs the owner's yes.
 The move to version 6 is its own work, when AccessKit has moved.
+
+Done (owner, 2026-12-27): the patch, in `third_party/zbus`, for the whole tree. What it covers and
+when to remove it: `third_party/README.md`; how it was tested: docs/plan.md ("zbus 5.19.0 with a
+fix of our own").
 
 ### The rest
 

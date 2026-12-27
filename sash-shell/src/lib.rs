@@ -43,6 +43,7 @@ pub mod screencast;
 pub mod screenshot;
 pub mod screenshot_tool;
 pub mod session_env;
+pub mod session_services;
 pub mod shell;
 #[cfg(test)]
 #[path = "../../sash-ui/tests/support/sliding.rs"]

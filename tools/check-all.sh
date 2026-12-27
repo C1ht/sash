@@ -4,8 +4,8 @@
 # Every local check before a tag (owner, after M15): fmt; clippy and tests in the three
 # configurations (debug, release, the debug-record feature); cargo deny; the crate
 # boundaries (tools/check-deps.sh, owner M17); the release
-# check (with the glibc floor of the trixie build); check-clients; similarity against the
-# pinned references. Ends with a summary: passed, skipped and failed per step. Exit 1 if
+# check (with the glibc floor of the trixie build); check-clients; the
+# installer's key (tools/check-installer.sh); similarity against the pinned references. Ends with a summary: passed, skipped and failed per step. Exit 1 if
 # any step failed. Not included (they need the VM or the trixie container):
 # tools/vm/build-iso.sh, tools/vm/scenario.py, tools/vm/login.py, tools/text-goldens.sh.
 #
@@ -30,6 +30,8 @@ step() {
         summary+=("passed   $name"$'\n'"$(detail)")
     else
         summary+=("FAILED   $name"$'\n'"$(detail)")
+        # Every test program runs, so what failed may stand far above the end.
+        grep -E '^test .* FAILED|panicked at' "$LOG/out"
         tail -30 "$LOG/out"
     fi
 }
@@ -52,12 +54,13 @@ step "fmt" cargo fmt --all --check
 for config in "" "--release" "--features sash-wm/debug-record"; do
     label=${config:-debug}
     step "clippy $label" cargo clippy --locked --workspace $config --all-targets -- -D warnings
-    step "test $label" cargo test --locked --workspace $config
+    step "test $label" cargo test --locked --workspace $config --no-fail-fast
 done
 step "cargo deny" cargo deny check
 step "crate boundaries" tools/check-deps.sh
 step "release check" tools/check-release.sh
 step "check-clients" tools/check-clients.sh
+step "check-installer" tools/check-installer.sh
 if [ -x "$SIM/venv/bin/python" ] && [ -d "$SIM/ref/smallvil" ]; then
     echo "== similarity"
     if "$SIM/venv/bin/python" -I tools/similarity/summary.py sash-wm/src "$SIM/ref" 25 30 6 \
