@@ -51,7 +51,10 @@ fn golden(name: &str, pixels: &[u8], w: u32, h: u32) {
 }
 
 fn draw(app: &mut SettingsApp) -> Vec<u8> {
-    let (w, h) = WINDOW;
+    draw_sized(app, WINDOW)
+}
+
+fn draw_sized(app: &mut SettingsApp, (w, h): (u32, u32)) -> Vec<u8> {
     app.set_size((w, h));
     let mut pixels = vec![0u8; (w * h * 4) as usize];
     let mut canvas =
@@ -1378,6 +1381,252 @@ fn storage_updates_and_about() {
     app.open_for_tests(Page::Updates);
     let _ = draw(&mut app);
     assert!(texts(&app).iter().any(|t| t == "Updates were not checked"));
+}
+
+/// A computer with Arch, where Settings updates the system.
+fn arch_app(change: impl FnOnce(&mut sash_settings::system_update::MadeUp)) -> SettingsApp {
+    let mut system = sash_settings::system_update::MadeUp::sample();
+    change(&mut system);
+    let mut app = sample().with_system_update(Box::new(system), false);
+    app.open_for_tests(Page::Updates);
+    app
+}
+
+/// "Update everything": what is waiting, the list, and the button's own path.
+#[test]
+fn updating_the_system() {
+    use sash_settings::{disk::Open, system_update::MadeUp};
+    let (w, h) = WINDOW;
+    let made = MadeUp::sample();
+    let mut app = sample().with_system_update(Box::new(made.clone()), false);
+    app.open_for_tests(Page::Updates);
+    golden("settings-updates-arch-dark-x1", &draw(&mut app), w, h);
+    let said = texts(&app);
+    for t in ["12 updates are ready", "4 packages"] {
+        assert!(said.iter().any(|x| x == t), "{t}: {said:?}");
+    }
+    assert!(said.iter().any(|t| t.starts_with("340 MB to download")));
+    press_named(&mut app, "Show the list of packages");
+    assert_eq!(focus_name(&app), "Hide the list of packages");
+    app.ui.redraw_all();
+    golden("settings-updates-arch-list-dark-x1", &draw(&mut app), w, h);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+
+    assert_eq!(
+        press_named(&mut app, "Open Arch's news in the browser").open,
+        Some(Open::Web("https://archlinux.org/news/"))
+    );
+    press_named(&mut app, "Update everything");
+    let _ = draw(&mut app);
+    assert!(texts(&app).iter().any(|t| t == "Updating…"));
+    assert!(named(&app, "Update everything").is_none(), "not twice");
+    assert_eq!(*made.log.lock().unwrap(), ["look", "start"]);
+}
+
+/// Each thing that can be, in a person's words, with no button that does nothing.
+#[test]
+fn what_the_system_update_says() {
+    use sash_settings::system_update::{
+        Fault, Finish, Here, Look, Phase, Started, State, Waiting, Way,
+    };
+    let (w, h) = WINDOW;
+    let none = || Look::Waiting(Waiting::default());
+    let says = |app: &mut SettingsApp, words: &[&str], button: bool| {
+        let _ = draw(app);
+        let said = texts(app);
+        for t in words {
+            assert!(said.iter().any(|x| x == t), "{t}: {said:?}");
+        }
+        assert_eq!(
+            named(app, "Update everything").is_some(),
+            button,
+            "{words:?}"
+        );
+        assert!(
+            app.ui.issues().is_empty(),
+            "{words:?}: {:?}",
+            app.ui.issues()
+        );
+    };
+    let lines: Vec<String> = ["upgrading example-codecs...", "upgrading example-fonts..."]
+        .map(String::from)
+        .to_vec();
+
+    let mut app = arch_app(|s| {
+        s.run.state = State::Running(Phase::Installing { done: 2, total: 12 });
+        s.run.lines = lines.clone();
+    });
+    says(
+        &mut app,
+        &["Updating…", "Installing 2 of 12", "Keep the computer on"],
+        false,
+    );
+    press_named(&mut app, "Show details");
+    app.ui.redraw_all();
+    golden(
+        "settings-updates-arch-running-dark-x1",
+        &draw(&mut app),
+        w,
+        h,
+    );
+
+    let mut app = arch_app(|s| {
+        s.look = none();
+        s.run.state = State::Done;
+        s.run.finish = Finish::Restart;
+        s.run.beside = vec!["/etc/made-up.conf.pacnew".into()];
+    });
+    app.values.insert("appearance".into(), "light".into());
+    app.apply_settings_for_tests();
+    app.ui.redraw_all();
+    golden("settings-updates-arch-done-light-x1", &draw(&mut app), w, h);
+    says(
+        &mut app,
+        &[
+            "The system is up to date",
+            "Restart to finish",
+            "1 settings file has a new version",
+        ],
+        false,
+    );
+
+    let mut app = arch_app(|s| {
+        s.look = none();
+        s.run.finish = Finish::LogOut;
+    });
+    says(&mut app, &["Log out to finish"], false);
+
+    let mut app = arch_app(|s| {
+        s.run.state = State::Failed {
+            why: Fault::Space,
+            halfway: false,
+        };
+        s.run.lines = lines.clone();
+    });
+    says(
+        &mut app,
+        &["There is not enough free space", "What pacman says"],
+        true,
+    );
+    app.ui.redraw_all();
+    golden(
+        "settings-updates-arch-failed-dark-x1",
+        &draw(&mut app),
+        w,
+        h,
+    );
+    let mut app = arch_app(|s| {
+        s.run.state = State::Failed {
+            why: Fault::Other,
+            halfway: true,
+        }
+    });
+    says(&mut app, &["The update stopped halfway"], true);
+    // Put right in a terminal since: nothing to say.
+    let mut app = arch_app(|s| {
+        s.look = none();
+        s.run.state = State::Failed {
+            why: Fault::Other,
+            halfway: true,
+        };
+    });
+    says(&mut app, &["The system is up to date"], false);
+    assert!(!texts(&app).iter().any(|t| t.contains("halfway")));
+
+    // The newer check's word stands alone, but for an update that stopped halfway.
+    for halfway in [false, true] {
+        let mut app = arch_app(|s| {
+            s.look = Look::Fault(Fault::Depends);
+            s.run.state = State::Failed {
+                why: Fault::Conflict,
+                halfway,
+            };
+            s.run.lines = lines.clone();
+        });
+        says(
+            &mut app,
+            &["Something installed does not fit the updates"],
+            false,
+        );
+        let said = texts(&app);
+        let has = |t: &str| said.iter().any(|x| x == t);
+        assert!(!has("Two packages do not go together"));
+        assert_eq!(has("The update stopped halfway"), halfway);
+        assert_eq!(has("What pacman says"), halfway);
+    }
+
+    for (started, words) in [
+        (Started::Refused, "Nothing was updated"),
+        (Started::NoPrompt, "The password could not be asked for"),
+        (Started::TooSlow, "The password took too long"),
+        (Started::Locked, "Another program is installing software"),
+        (Started::Failed, "The update did not start"),
+    ] {
+        let mut app = arch_app(|s| s.start = started);
+        press_named(&mut app, "Update everything");
+        says(&mut app, &[words, "12 updates are ready"], true);
+    }
+
+    for (why, words) in [
+        (Fault::NoNetwork, "There is no network"),
+        (
+            Fault::Server(vec!["sash".into()]),
+            "A server does not answer",
+        ),
+        (Fault::Conflict, "Two packages do not go together"),
+        (
+            Fault::Depends,
+            "Something installed does not fit the updates",
+        ),
+        (Fault::Sash, "Sash has to be updated first"),
+        (Fault::HeldBack, "A package you hold back is needed"),
+        (Fault::Other, "The system could not be updated"),
+    ] {
+        let server = matches!(why, Fault::Server(_));
+        let mut app = arch_app(|s| s.look = Look::Fault(why));
+        says(&mut app, &[words], false);
+        if server {
+            app.ui.redraw_all();
+            golden(
+                "settings-updates-arch-server-dark-x1",
+                &draw(&mut app),
+                w,
+                h,
+            );
+        }
+    }
+
+    // From tools/install-sash.sh: the rest of the system can still be updated.
+    let mut app = arch_app(|s| s.here.packaged = false);
+    says(&mut app, &["Sash was installed from its source"], true);
+    let mut app = arch_app(|s| s.here.way = Way::NoCheck);
+    says(
+        &mut app,
+        &["pacman-contrib or fakeroot is not installed"],
+        false,
+    );
+    let mut app = arch_app(|s| s.here.way = Way::NoUnit);
+    says(&mut app, &["The system is updated in the terminal"], false);
+    // No pacman: the page as it was.
+    let mut app = arch_app(|s| {
+        s.here = Here {
+            way: Way::Other,
+            packaged: false,
+        }
+    });
+    says(
+        &mut app,
+        &["2 updates are ready", "System updates come from apt"],
+        false,
+    );
+
+    // Narrow: nothing is drawn over anything else.
+    let mut app = arch_app(|_| {});
+    press_named(&mut app, "Show the list of packages");
+    app.ui.redraw_all();
+    let narrow = draw_sized(&mut app, (480, 700));
+    golden("settings-updates-arch-480x700-dark-x1", &narrow, 480, 700);
+    assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
 }
 
 /// Clearing recent files moves the list aside; Undo brings it back; leaving the page

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# "Update everything" in Settings > Updates (docs/arch-packages-investigation.md, part 6).
+# Started only by that button, or by hand; never enabled. One fixed command: nothing the
+# caller says reaches it. systemd has polkit ask for an administrator's password.
+#
+# What is printed goes to /run/sash-update/output (the folder: data/tmpfiles.d), which
+# Settings reads; in English, whatever the system's language, so that it can.
+
+[Unit]
+Description=Update everything (Settings > Updates)
+Documentation=man:pacman(8)
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C.UTF-8
+ExecStart=/usr/bin/systemd-inhibit --what=shutdown:sleep --who=Sash "--why=Installing updates" /usr/bin/pacman -Syu --noconfirm --noprogressbar
+StandardInput=null
+StandardOutput=truncate:/run/sash-update/output
+StandardError=inherit
+# If it has to stop after all, pacman finishes the package it is at.
+KillSignal=SIGINT
+TimeoutStopSec=5min

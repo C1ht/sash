@@ -574,10 +574,7 @@ pub fn flatpak_updates(program: &Path, var: impl Fn(&str) -> Option<OsString>) -
             "--columns=application,name,download-size",
         ])
         .env_clear()
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .current_dir("/");
     for name in [
         "HOME",
         "XDG_DATA_HOME",
@@ -589,8 +586,8 @@ pub fn flatpak_updates(program: &Path, var: impl Fn(&str) -> Option<OsString>) -
         }
     }
     command.env("PATH", "/usr/bin:/bin").env("LANG", "C.UTF-8");
-    let mut child = match command.spawn() {
-        Ok(c) => c,
+    let ran = match run(&mut command, FLATPAK_TIMEOUT) {
+        Ok(ran) => ran,
         Err(e)
             if matches!(
                 e.kind(),
@@ -601,38 +598,68 @@ pub fn flatpak_updates(program: &Path, var: impl Fn(&str) -> Option<OsString>) -
         }
         Err(_) => return AppUpdates::Failed,
     };
+    if ran.code == Some(0) {
+        AppUpdates::List(parse_updates(&ran.out))
+    } else if looks_offline(&ran.err) {
+        AppUpdates::Offline
+    } else {
+        AppUpdates::Failed
+    }
+}
+
+/// What a program said. No Debug: it is client text.
+pub(crate) struct Ran {
+    /// None: a signal ended it.
+    pub code: Option<i32>,
+    pub out: String,
+    pub err: String,
+}
+
+/// Runs `command` with stdin closed and both outputs capped, in a group of its own; the
+/// whole group is killed after `timeout`.
+pub(crate) fn run(command: &mut Command, timeout: Duration) -> std::io::Result<Ran> {
+    use std::os::unix::process::CommandExt;
     fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            if let Some(p) = pipe {
-                let _ = p.take(MAX_OUTPUT).read_to_end(&mut out);
+            if let Some(mut p) = pipe {
+                let _ = p.by_ref().take(MAX_OUTPUT).read_to_end(&mut out);
+                // The rest is let go, so the program never waits for a reader.
+                let _ = std::io::copy(&mut p, &mut std::io::sink());
             }
             out
         })
     }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let deadline = Instant::now() + FLATPAK_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             _ => {
-                let _ = child.kill();
+                // Not waited for yet, so the number is still this child's.
+                let group = nix::unistd::Pid::from_raw(child.id() as i32);
+                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
                 let _ = child.wait();
-                return AppUpdates::Failed;
+                return Err(std::io::ErrorKind::TimedOut.into());
             }
         }
     };
-    let out = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
-    let err = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
-    if status.success() {
-        AppUpdates::List(parse_updates(&out))
-    } else if looks_offline(&err) {
-        AppUpdates::Offline
-    } else {
-        AppUpdates::Failed
-    }
+    let text = |t: std::thread::JoinHandle<Vec<u8>>| {
+        String::from_utf8_lossy(&t.join().unwrap_or_default()).into_owned()
+    };
+    Ok(Ran {
+        code: status.code(),
+        out: text(stdout),
+        err: text(stderr),
+    })
 }
 
 /// The package manager under `root` and, for apt, whether unattended-upgrades runs

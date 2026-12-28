@@ -185,7 +185,7 @@ impl Jobs {
 }
 
 /// The local time of day now ("14:05" or "2:05 PM"), for "Checked at".
-fn now_hm() -> String {
+pub(super) fn now_hm() -> String {
     sash_ui::clock::now().map(|t| t.time()).unwrap_or_default()
 }
 

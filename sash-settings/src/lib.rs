@@ -9,4 +9,5 @@ pub mod disk;
 pub mod pick;
 pub mod probe;
 pub mod sources;
+pub mod system_update;
 pub mod treemap;
