@@ -77,6 +77,18 @@ change this file without the owner's approval.
   It installs oo7 without asking, never gnome-keyring, and leaves a keyring service already there
   alone. The packages' web address stands in the root README.md only (owner); change it there first
   when it changes.
+  After installing it starts `polkit-agent-helper.socket` once when that is installed and not running
+  (owner, 2026-12-28), never enables it, and says to restart when that fails; the packages' install
+  scripts and tools/install-sash.sh still start nothing.
+- Update everything (owner, 2026-12-28): Settings > Updates starts `sash-update.service` (one fixed
+  `pacman -Syu --noconfirm`, never enabled) through polkit; nothing the caller says reaches it. No
+  update of Sash alone, no check in the background, no Cancel. It looks with `checkupdates` when the
+  page opens, at most once an hour (PROPOSAL). A conflict, or a package that no longer fits, stops it
+  with nothing changed; a replacement is shown first. pacman's output and package names are client
+  text. `sash-core` depends on pacman-contrib and fakeroot for it; paccache.timer stays off. Tests use
+  stand-ins, never the host's pacman, polkit or systemd. Details: docs/plan.md ("Update everything in
+  Settings").
+- Before a release also `tools/vm/arch.py`'s runs "settings", "updated" and "firewall".
 - `tools/switch-to-packages.sh` moves a computer from tools/install-sash.sh to the packages and
   back; install-sash.sh refuses while they are installed, unless `--over-packages`.
 - zbus is Sash's own copy of 5.19.0 with a fix for RUSTSEC-2026-0724 (owner, 2026-12-27):
@@ -1335,7 +1347,7 @@ change this file without the owner's approval.
   a Wi-Fi hotspot and VPN on/off with WireGuard import (user-owned connections), read-only
   disk encryption and firewall status, the user list with your own name and picture,
   Updates (Flatpak updates and a read-only system line). Shown as "Not available": firewall
-  on/off, adding users, screen recording. Left out: crash reports, "ask for the password".
+  on/off (superseded, owner 2026-12-28: "The firewall switch"), adding users, screen recording. Left out: crash reports, "ask for the password".
   "Lock when the computer goes to sleep" shows as always (Sash always locks first).
 - New keys on the closed list: `privacy.recent_files` (off hides and clears Recent in the
   launcher and Files, with Undo) and global camera, location and microphone switches
@@ -1538,8 +1550,27 @@ change this file without the owner's approval.
 - Editing keybinds: the VT switch, quit and the recovery terminal stay fixed (and
   mod+F11 in debug builds).
 
+## The firewall switch (owner, 2026-12-28)
+
+- docs/firewall-investigation.md, steps 1 to 3 built. Settings > Privacy and security > Firewall
+  switches ufw or firewalld where the computer has one, Sash's own rules only where there is
+  neither; never two. Off until the person turns it on. A person's own nftables or iptables rules
+  are never touched and give no switch.
+- systemd is asked over D-Bus (`sash-settings/src/systemd.rs`, shared with "Update everything"), on
+  fixed names only: ufw, firewalld, sash-firewall and sash-ufw (`ufw --force enable`, never
+  enabled). One password a press. The row shows what systemd says, a restart included.
+- Sash's rules: `data/firewall/firewall.nft`, one table, never "flush ruleset"; SSH is blocked too
+  and the row says so. Firewall state, rules and addresses are never logged.
+- Tests never touch the host's firewall: a stand-in systemd, and the Arch guest
+  (`tools/vm/arch.py`, runs "firewall-rules" and "firewall").
+- The Wi-Fi hotspot does not work while ufw is on; Settings says so. Rules for it in the person's
+  ufw (asked first) and exceptions (LocalSend, Steam, SSH) are a later step. Details: docs/plan.md
+  ("The firewall switch").
+
 ## Lock screen customization (owner, 2026-12-15)
 
+- The lock and login screens have the accent chosen in Settings (on the login screen the chosen
+  person's), always its dark value; the clock view has nothing in it (owner, 2026-12-28).
 - docs/lock-screen-customization-investigation.md, with the owner's answers. Presets
   (a lock wallpaper, "also the desktop wallpaper", widgets) are made, edited, used and
   deleted only in Settings (a Lock screen page with live previews); a new preset
@@ -3773,6 +3804,8 @@ change this file without the owner's approval.
   - No hidden controls.
   - Confirmations only for destructive actions.
   - Undo instead of dialogs.
+- A picture with theme colours in it is made again in the same step as the theme change;
+  `sash-shell/tests/live_look.rs` compares a live change with a fresh start (2026-12-28).
 - A page built again between a press and its release keeps the click when the same control is
   still in the same place (sash-ui; 2026-12-26).
 - DM Sans has no tabular figures: a value that changes by itself with something beside it
