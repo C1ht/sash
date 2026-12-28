@@ -503,6 +503,8 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   "Password for" 13/400 secondary; whose password as buttons (the chosen one 12%, the accent
   until 2026-12-27; at most 4); the password field with dots; the helper's messages 13/400; Cancel and
   Authenticate (accent) at the end of the last row.
+  Too late (2026-12-28), PROPOSAL: under "Asked by" only "The system waits 25 seconds for a password.
+  That time has passed, so nothing was changed. Close this and try again." 13/400 and Close (plain).
 - Keyring dialog (secret service K1, 2026-12-22), PROPOSAL: the authentication prompt's
   overlay and card (377 wide, padding 21, radius 21, rows 13 apart, the chrome surface).
   The keyring service's title 21/600 in at most 2 lines, its message in the label style

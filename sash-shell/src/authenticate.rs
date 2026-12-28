@@ -63,7 +63,13 @@ pub struct Shown {
     pub note: Option<(ClientText, bool)>,
     /// Sent, waiting for the helper's answer.
     pub busy: bool,
+    /// Whoever asked has stopped waiting: no field any more, only the way out.
+    pub late: bool,
 }
+
+/// PROPOSAL.
+const LATE: &str = "The system waits 25 seconds for a password. That time has passed, so \
+nothing was changed. Close this and try again.";
 
 /// What a press asks for.
 #[derive(Clone, PartialEq, Eq)]
@@ -149,6 +155,7 @@ impl Prompt {
         } else {
             target.and_then(|t| self.targets.iter().find(|(_, x)| *x == t).map(|(n, _)| *n))
         };
+        // Too late: on nothing, so Enter after a password still being typed closes nothing.
         self.ui.set_focus(again.or(self.field));
     }
 
@@ -197,6 +204,22 @@ impl Prompt {
                     .level(TextLevel::Secondary)
                     .width(Size::Flex(1)),
             );
+        }
+        if self.shown.late {
+            let lines = self.ui.add(card, Node::column().width(Size::Flex(1)));
+            let late = ClientText::from(LATE);
+            for line in self.ui.wrap(&late, TextStyle::SMALL, width, MESSAGE_LINES) {
+                let line = Node::label(line)
+                    .text_style(TextStyle::SMALL)
+                    .width(Size::Flex(1));
+                self.ui.add(lines, line);
+            }
+            let row = Node::row().width(Size::Flex(1)).align(Align::Center);
+            let buttons = self.ui.add(card, row);
+            self.ui.add(buttons, Node::spacer().height(Size::Fixed(1)));
+            let close = controls::add_button(&mut self.ui, buttons, "Close", Tone::Plain, None);
+            self.targets.push((close, Target::Cancel));
+            return;
         }
         let identities = self.shown.identities.clone();
         if identities.len() > 1 {

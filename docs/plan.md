@@ -9044,6 +9044,33 @@ yet: no key, no server.
 - Tests: sash-settings' `firewall` (a stand-in systemd on a private bus, made-up files), `look` and
   `network`; in the Arch guest `tools/vm/arch.py`, runs "firewall-rules" and "firewall".
   Seen there: one password for each press; cancelled, wrong or later than 25 s changes nothing.
-- Arch locks an account for ten minutes after three wrong passwords, and a password prompt that is
-  cancelled counts as one (seen in the guest: one wrong and two cancelled). True of every prompt of
-  Sash's polkit agent, not only this one; not changed here.
+- Arch locks an account for ten minutes after three wrong passwords, and a cancelled password prompt
+  counted as one: fixed in "A password prompt nobody answers".
+
+## A password prompt nobody answers (owner, 2026-12-28), as built
+
+- The fault: polkit's helper ran PAM from the moment the prompt opened. When the prompt closed, PAM
+  got no answer, called that a failure, and pam_faillock counted a wrong password; three lock the
+  account for ten minutes. The helper that systemd starts runs as root, so it cannot be stopped.
+  Before polkit 127 Sash killed its own helper, so there only the shell ending counted.
+- Now the agent (sash-shell/src/polkit) shows the field itself and starts the helper with the first
+  answer. Cancel, Escape, an app or the shell that ends, the 25 s, another user picked: PAM never
+  hears of them. Each password is one conversation and is counted as before, the empty one too.
+- The password goes only to a hidden question with "password" in it; any other question of PAM's
+  (a code, a name) is shown in PAM's words, and the password waits for its own.
+- A password handed over is looked at to the end, also when the prompt closes meanwhile: the helper
+  Sash started itself (before polkit 127) is no longer killed then.
+- PAM's words now come with the answer ("10 minutes left to unlock") and are not written over by
+  "That did not work".
+- systemd's services wait 25 s for polkit and tell nobody when they stop, so polkit sends no
+  CancelAuthentication. When the process that asked is systemd's (its name in /proc), the agent ends
+  the request itself after 24 s and the prompt says so, with Close only (PROPOSAL). It does not
+  vanish: the rest of a password would be typed into the window below.
+  Settings then says "the password was not given" instead of naming the 25 seconds.
+- Known limits: a module that acts before it asks (a fingerprint reader, a security key) starts only
+  when Authenticate is pressed; Cancel at a second question, after a password was given, still counts.
+- The lock screen starts PAM only with a password that is not empty, and sash-dm ends an attempt
+  nobody answered before PAM can count it: both were right. Settings' "Show all files" asks through
+  the same agent.
+- Tests: sash-shell's `polkit` and `look`; in the Arch guest `tools/vm/arch.py`, run "prompt", which
+  prints what pam_faillock counts for each way a prompt can end.

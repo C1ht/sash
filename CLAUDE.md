@@ -1526,6 +1526,11 @@ change this file without the owner's approval.
   closed list: a 24-hour clock, night light, screen-off and sleep timers (their keys
   and values proposed when built).
 - The polkit agent is investigated (a trust question, report first) after S3.
+- A password prompt nobody answers never counts as a wrong password (owner, 2026-12-28): polkit's
+  helper starts with the first answer, never with the prompt; a password handed over is always
+  checked to the end. Sash never resets faillock. A request from systemd ends after 24 s and the
+  prompt says so (PROPOSAL). Test: `tools/vm/arch.py`, run "prompt". Details: docs/plan.md ("A
+  password prompt nobody answers").
 - The polkit agent (built 2026-12-14, docs/plan.md "P1"; verified by the owner against
   the real polkitd 128, 2026-12-19): it follows polkitd restarting (the Authority's owner
   is watched; what was pending is cancelled and the new owner is registered with).

@@ -13,6 +13,14 @@
 //! - The password never goes to polkitd through the agent: it is written to
 //!   polkit-agent-helper-1 (a socket or a spawned program, see `helper`), which runs
 //!   PAM and answers polkitd itself.
+//! - The helper is started with the first answer, never before: PAM counts a
+//!   conversation that ends without one as a wrong password (pam_faillock locks the
+//!   account at three), and a helper started by its socket runs as root, out of reach.
+//!   So the field shown first is the agent's own, and what is typed there waits for the
+//!   helper's question. Every password still goes through PAM, and one that was handed
+//!   over is always looked at to the end.
+//! - systemd's services wait 25 s for polkit and do not tell it when they stop: such a
+//!   request ends by itself then ([`Event::TooLate`]).
 //! - Only polkitd may call the agent: on a bus, calls from any other sender than the
 //!   Authority's owner are answered Failed.
 //! - One "sash-polkit" thread owns every request and helper conversation; the UI
@@ -34,10 +42,10 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use sash_text::ClientText;
@@ -57,6 +65,11 @@ pub const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 pub const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 /// Calls to polkitd give up after this.
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a request of systemd's is served: a little less than the 25 s it waits, so a
+/// password taken at the last moment is still looked at in time.
+const PATIENCE: Duration = Duration::from_secs(24);
+/// What the field says before the helper has asked: PAM's own words.
+const QUESTION: &str = "Password: ";
 
 /// A user who may answer a request.
 #[derive(Clone, PartialEq)]
@@ -110,13 +123,14 @@ pub enum Event {
         text: ClientText,
         error: bool,
     },
-    /// Wrong password: the request stays; a fresh helper conversation has started for
-    /// the same identity (a new Prompt follows).
+    /// Wrong password: the request stays for the same identity (a new Prompt follows).
     Failed { id: u64 },
     /// Succeeded: polkitd was answered; the UI closes it.
     Done { id: u64 },
     /// polkitd cancelled it, or it ended otherwise (no helper could be started).
     Cancelled { id: u64 },
+    /// Whoever asked has stopped waiting; polkitd was answered.
+    TooLate { id: u64 },
 }
 
 impl Event {
@@ -127,7 +141,8 @@ impl Event {
             | Event::Message { id, .. }
             | Event::Failed { id }
             | Event::Done { id }
-            | Event::Cancelled { id } => *id,
+            | Event::Cancelled { id }
+            | Event::TooLate { id } => *id,
         }
     }
 }
@@ -149,6 +164,7 @@ impl std::fmt::Debug for Event {
             Event::Failed { id } => f.debug_struct("Failed").field("id", id).finish(),
             Event::Done { id } => f.debug_struct("Done").field("id", id).finish(),
             Event::Cancelled { id } => f.debug_struct("Cancelled").field("id", id).finish(),
+            Event::TooLate { id } => f.debug_struct("TooLate").field("id", id).finish(),
         }
     }
 }
@@ -422,6 +438,7 @@ struct Env {
     comm: Box<dyn Fn(u32) -> Option<Vec<u8>> + Send>,
     me: Option<u32>,
     locale: String,
+    patience: Duration,
 }
 
 impl Env {
@@ -432,6 +449,7 @@ impl Env {
             comm: Box::new(users::read_comm),
             me: users::current_uid(),
             locale: users::locale(&|k| std::env::var(k).ok()),
+            patience: PATIENCE,
         }
     }
 }
@@ -815,10 +833,42 @@ struct Pending {
     /// The current helper conversation and its generation (lines from older ones
     /// are ignored).
     session: Option<(u64, helper::Session)>,
-    /// Whether an answer was written in the current conversation: only then does a
-    /// failure start a new one (a helper that cannot run never loops).
+    /// The password typed before the helper asked for it.
+    held: Option<Secret>,
+    /// Whether an answer was written in the current conversation: only then is a
+    /// failure a wrong password, else the helper could not run.
     responded: bool,
+    /// When systemd, which asked, stops waiting.
+    until: Option<Instant>,
+    /// It has, while a password was being looked at.
+    late: bool,
     reply: oneshot::Sender<Answer>,
+}
+
+impl Pending {
+    fn respond(&mut self, secret: &Secret) {
+        if let Some((_, session)) = self.session.as_mut() {
+            // A failed write ends the conversation: its reader reports it.
+            let _ = session.respond(secret.bytes());
+            self.responded = true;
+        }
+    }
+
+    /// Ends the conversation (if any) and forgets a password not handed over.
+    fn close(&mut self) {
+        self.held = None;
+        if let Some((_, session)) = self.session.take() {
+            session.close(self.responded);
+        }
+        self.responded = false;
+    }
+}
+
+/// PAM's modules ask in English here: the helper has no locale.
+fn asks_for_a_password(question: &[u8]) -> bool {
+    question
+        .windows(8)
+        .any(|w| w.eq_ignore_ascii_case(b"password"))
 }
 
 struct Worker {
@@ -843,9 +893,19 @@ struct Worker {
 impl Worker {
     fn run(mut self, rx: Receiver<Input>) {
         let mut queued = Vec::new();
-        for input in rx {
-            let stop = matches!(input, Input::Shutdown);
-            self.handle(input, &mut queued);
+        loop {
+            let input = match self.pending.values().filter_map(|p| p.until).min() {
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(until) => rx.recv_timeout(until.saturating_duration_since(Instant::now())),
+            };
+            let stop = matches!(
+                input,
+                Ok(Input::Shutdown) | Err(RecvTimeoutError::Disconnected)
+            );
+            if let Ok(input) = input {
+                self.handle(input, &mut queued);
+            }
+            self.too_late(&mut queued);
             if !queued.is_empty() {
                 self.events.lock().unwrap().append(&mut queued);
                 (self.wake)();
@@ -880,25 +940,25 @@ impl Worker {
                     return;
                 }
                 p.uid = uid;
-                self.restart(id, out);
+                self.ask(id, out);
             }
             Input::Command(Command::Respond { id, secret }) => {
                 let Some(p) = self.pending.get_mut(&id) else {
                     return;
                 };
                 if !secret.is_sendable() {
-                    // Never sent: as a wrong answer, with a fresh conversation.
+                    // Never sent: as a wrong answer.
                     drop(secret);
                     out.push(Event::Failed { id });
-                    self.restart(id, out);
+                    self.ask(id, out);
                     return;
                 }
-                if let Some((_, session)) = p.session.as_mut() {
-                    // A failed write ends the conversation: its reader reports it.
-                    let _ = session.respond(secret.bytes());
-                    p.responded = true;
+                if p.session.is_some() {
+                    p.respond(&secret);
+                } else {
+                    p.held = Some(secret);
+                    self.start(id, out);
                 }
-                drop(secret);
             }
             Input::Command(Command::Cancel { id }) => {
                 if self.pending.contains_key(&id) {
@@ -933,12 +993,21 @@ impl Worker {
             reply.send(Answer::Failed);
             return;
         };
+        if !self.mode.is_there() {
+            // Said before anybody types a password for nothing.
+            reply.send(Answer::Failed);
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let pid = request
             .details
             .get("polkit.subject-pid")
             .map(String::as_str);
+        let systemd = users::is_systemd(
+            request.details.get("polkit.caller-pid").map(String::as_str),
+            &*self.env.comm,
+        );
         out.push(Event::Begin(Request {
             id,
             message: ClientText::from(request.message.as_str()),
@@ -959,26 +1028,63 @@ impl Worker {
                 users: found,
                 uid,
                 session: None,
+                held: None,
                 responded: false,
+                until: systemd.then(|| Instant::now() + self.env.patience),
+                late: false,
                 reply,
             },
         );
-        self.restart(id, out);
+        self.ask(id, out);
     }
 
-    /// Closes the request's conversation (if any) and starts a new one for its
-    /// current identity. No helper: the request ends (Failed to polkitd, Cancelled
-    /// to the UI).
-    fn restart(&mut self, id: u64, out: &mut Vec<Event>) {
+    /// Asks for the password with no helper running: nothing is counted until there is
+    /// an answer.
+    fn ask(&mut self, id: u64, out: &mut Vec<Event>) {
+        let Some(p) = self.pending.get_mut(&id) else {
+            return;
+        };
+        p.close();
+        out.push(Event::Prompt {
+            id,
+            text: ClientText::from(QUESTION),
+            echo: false,
+        });
+    }
+
+    /// Ends what systemd no longer waits for. A password being looked at is left to its
+    /// end; a wrong one ends here after it.
+    fn too_late(&mut self, out: &mut Vec<Event>) {
+        let now = Instant::now();
+        let late: Vec<u64> = self
+            .pending
+            .iter_mut()
+            .filter(|(_, p)| p.until.is_some_and(|u| u <= now))
+            .filter_map(|(id, p)| {
+                if p.responded || p.held.is_some() {
+                    // Seen to when the helper has answered.
+                    p.until = None;
+                    p.late = true;
+                    return None;
+                }
+                Some(*id)
+            })
+            .collect();
+        for id in late {
+            self.end(id, Answer::Cancelled);
+            out.push(Event::TooLate { id });
+        }
+    }
+
+    /// Starts the helper for the request's current identity, with the password it will
+    /// ask for in hand. No helper: the request ends (Failed to polkitd, Cancelled to the
+    /// UI).
+    fn start(&mut self, id: u64, out: &mut Vec<Event>) {
         let generation = self.next_generation;
         self.next_generation += 1;
         let Some(p) = self.pending.get_mut(&id) else {
             return;
         };
-        if let Some((_, old)) = p.session.take() {
-            old.close();
-        }
-        p.responded = false;
         let user = p
             .users
             .iter()
@@ -1009,11 +1115,21 @@ impl Worker {
             return;
         }
         match line {
-            helper::Line::Prompt { text, echo } => out.push(Event::Prompt {
-                id,
-                text: ClientText::new(&text),
-                echo,
-            }),
+            helper::Line::Prompt { text, echo } => {
+                // What was typed as a password goes to nothing but a question for one.
+                if !echo
+                    && asks_for_a_password(&text)
+                    && let Some(secret) = p.held.take()
+                {
+                    p.respond(&secret);
+                    return;
+                }
+                out.push(Event::Prompt {
+                    id,
+                    text: ClientText::new(&text),
+                    echo,
+                });
+            }
             helper::Line::Message { text, error } => out.push(Event::Message {
                 id,
                 text: ClientText::new(&text),
@@ -1029,9 +1145,12 @@ impl Worker {
             }
             helper::Line::Failure => {
                 drop(p.session.take());
-                if p.responded {
+                if p.late {
+                    self.end(id, Answer::Cancelled);
+                    out.push(Event::TooLate { id });
+                } else if p.responded {
                     out.push(Event::Failed { id });
-                    self.restart(id, out);
+                    self.ask(id, out);
                 } else {
                     self.end(id, Answer::Failed);
                     out.push(Event::Cancelled { id });
@@ -1040,7 +1159,6 @@ impl Worker {
         }
     }
 
-    /// Removes the request, closes its conversation and answers polkitd.
     /// polkitd went away (its requests are gone with it) or came back (registered
     /// with again, answering only its new owner).
     fn authority_owner(&mut self, owner: Option<String>, out: &mut Vec<Event>) {
@@ -1077,11 +1195,10 @@ impl Worker {
         }
     }
 
+    /// Removes the request, closes its conversation and answers polkitd.
     fn end(&mut self, id: u64, answer: Answer) {
-        if let Some(p) = self.pending.remove(&id) {
-            if let Some((_, session)) = p.session {
-                session.close();
-            }
+        if let Some(mut p) = self.pending.remove(&id) {
+            p.close();
             p.reply.send(answer);
         }
     }

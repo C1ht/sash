@@ -1430,6 +1430,7 @@ fn the_authentication_prompt() {
             true,
         )),
         busy: false,
+        late: false,
     };
     let mut prompt = Prompt::new(Theme::dark(), shown.clone());
     let (w, h) = (900u32, 600u32);
@@ -1488,6 +1489,38 @@ fn the_authentication_prompt() {
         .ui
         .key(sash_ui::Key::Escape, std::time::Duration::ZERO);
     assert_eq!(prompt.handle(), [Pressed::Cancel]);
+
+    // Too late, with half a password typed: the field goes, and the rest of the password
+    // and its Enter do nothing.
+    prompt.update(shown.clone());
+    prompt.ui.type_text("made-up", std::time::Duration::ZERO);
+    let late = Shown {
+        late: true,
+        ..shown
+    };
+    prompt.update(late);
+    assert_eq!(prompt.ui.focused(), None);
+    prompt.ui.type_text("-secret", std::time::Duration::ZERO);
+    prompt
+        .ui
+        .key(sash_ui::Key::Enter, std::time::Duration::ZERO);
+    assert_eq!(prompt.handle(), []);
+    let (pixels, pw, ph) = draw(&mut prompt, 1.0);
+    assert!(prompt.ui.issues().is_empty(), "{:?}", prompt.ui.issues());
+    golden("authentication-late-light-x1", &pixels, pw, ph);
+    prompt.ui.set_theme(Theme::dark());
+    let (pixels, pw, ph) = draw(&mut prompt, 1.0);
+    golden("authentication-late-dark-x1", &pixels, pw, ph);
+    // By keyboard: Tab, then Enter; or Escape.
+    for keys in [
+        &[sash_ui::Key::Tab, sash_ui::Key::Enter][..],
+        &[sash_ui::Key::Escape],
+    ] {
+        for key in keys {
+            prompt.ui.key(*key, std::time::Duration::ZERO);
+        }
+        assert_eq!(prompt.handle(), [Pressed::Cancel]);
+    }
 }
 
 /// The volume and brightness indicator (the owner's mockup 23): its states stacked in

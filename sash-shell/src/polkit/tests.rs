@@ -257,9 +257,15 @@ fn made_up_env(me: Option<u32>, locale: &str) -> Env {
     Env {
         passwd: Box::new(|| PASSWD.to_owned()),
         group: Box::new(|| GROUP.to_owned()),
-        comm: Box::new(|pid| (pid == 4242).then(|| b"made-up-tool\n".to_vec())),
+        comm: Box::new(|pid| match pid {
+            4242 => Some(b"made-up-tool\n".to_vec()),
+            1 => Some(b"systemd\n".to_vec()),
+            77 => Some(b"systemd-hostnam\n".to_vec()),
+            _ => None,
+        }),
         me,
         locale: locale.to_owned(),
+        patience: PATIENCE,
     }
 }
 
@@ -318,6 +324,15 @@ impl Ui {
 /// An agent on one end of a socket pair (no registration) and the client playing
 /// polkitd on the other.
 fn pair(mode: helper::Mode, me: Option<u32>) -> (Ui, zbus::blocking::Connection) {
+    patient_pair(mode, me, PATIENCE)
+}
+
+/// The same, with a request of systemd's served for `patience`.
+fn patient_pair(
+    mode: helper::Mode,
+    me: Option<u32>,
+    patience: Duration,
+) -> (Ui, zbus::blocking::Connection) {
     let (a, b) = UnixStream::pair().unwrap();
     let guid = zbus::Guid::generate();
     let server = std::thread::spawn(move || {
@@ -340,7 +355,10 @@ fn pair(mode: helper::Mode, me: Option<u32>) -> (Ui, zbus::blocking::Connection)
         None,
         mode,
         "made-up-session".into(),
-        made_up_env(me, "en_US.UTF-8"),
+        Env {
+            patience,
+            ..made_up_env(me, "en_US.UTF-8")
+        },
         Box::new(move || {
             let _ = tx.send(());
         }),
@@ -393,11 +411,26 @@ fn begin(
     message: &str,
     identities: Identities,
 ) -> std::thread::JoinHandle<Option<String>> {
+    begin_for(client, destination, cookie, message, identities, "4243")
+}
+
+/// The same, asked for by the process `caller`.
+fn begin_for(
+    client: &zbus::blocking::Connection,
+    destination: Option<String>,
+    cookie: &str,
+    message: &str,
+    identities: Identities,
+    caller: &'static str,
+) -> std::thread::JoinHandle<Option<String>> {
     let client = client.clone();
     let cookie = cookie.to_owned();
     let message = message.to_owned();
     std::thread::spawn(move || {
-        let details = HashMap::from([("polkit.subject-pid", "4242")]);
+        let details = HashMap::from([
+            ("polkit.subject-pid", "4242"),
+            ("polkit.caller-pid", caller),
+        ]);
         let r = client.call_method(
             destination.as_deref(),
             PATH,
@@ -544,25 +577,26 @@ fn socket_mode_success_answers_begin_only_after_success() {
     assert!(request.identities[3].name == ClientText::from("root"));
 
     ui.wait("the prompt", is_prompt);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!call.is_finished(), "Begin waits for the helper's verdict");
+    assert_eq!(helper.conversations(), 0, "none before there is an answer");
+    ui.agent.send(Command::Respond {
+        id: 1,
+        secret: Secret::from("made-up-pass".to_owned()),
+    });
     let info = ui.wait("the info", |e| {
         matches!(e, Event::Message { error: false, .. })
     });
     assert!(
         matches!(info, Event::Message { text, .. } if text == ClientText::from("conversation 1"))
     );
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!call.is_finished(), "Begin waits for the helper's verdict");
-    ui.agent.send(Command::Respond {
-        id: 1,
-        secret: Secret::from("made-up-pass".to_owned()),
-    });
     ui.wait("Done", |e| matches!(e, Event::Done { id: 1 }));
     assert_eq!(call.join().unwrap(), None, "an empty reply on success");
     assert_eq!(helper.conversations(), 1);
 }
 
 #[test]
-fn failure_starts_a_new_conversation_then_success() {
+fn each_password_is_one_conversation() {
     let helper = checking_helper("testuser-ada", "made-up-cookie-2", "made-up-right");
     let (mut ui, client) = pair(helper.mode(), Some(4001));
     let call = begin(&client, None, "made-up-cookie-2", "m", vec![user(4001)]);
@@ -578,12 +612,10 @@ fn failure_starts_a_new_conversation_then_success() {
         matches!(error, Event::Message { text, .. } if text == ClientText::from("Sorry, try again."))
     );
     ui.wait("Failed", |e| matches!(e, Event::Failed { id: 1 }));
-    ui.wait(
-        "the second conversation",
-        |e| matches!(e, Event::Message { text, .. } if *text == ClientText::from("conversation 2")),
-    );
     ui.wait("the second prompt", is_prompt);
     assert!(!call.is_finished(), "a wrong password keeps the request");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(helper.conversations(), 1, "one password, one conversation");
     ui.agent.send(Command::Respond {
         id: 1,
         secret: Secret::from("made-up-right".to_owned()),
@@ -605,33 +637,184 @@ fn failure_starts_a_new_conversation_then_success() {
     assert_eq!(kinds, ["begin", "prompt", "failed", "prompt", "done"]);
 }
 
-#[test]
-fn a_user_cancel_answers_cancelled_and_closes_the_helper() {
-    let (closed_tx, closed) = mpsc::channel();
-    let closed_tx = Mutex::new(closed_tx);
+/// What pam_faillock would count: conversations, and those that ended with no answer.
+fn counting_helper() -> (SocketHelper, Arc<Mutex<usize>>) {
+    let unanswered = Arc::new(Mutex::new(0));
+    let count = unanswered.clone();
     let helper = SocketHelper::start(Arc::new(move |_, next, out| {
         next();
         next();
         out.write_all(b"PAM_PROMPT_ECHO_OFF Password: \n").unwrap();
-        // Nothing comes: the agent closed the conversation.
-        let after = next();
-        let _ = closed_tx.lock().unwrap().send(after.is_none());
+        if next().is_none() {
+            *count.lock().unwrap() += 1;
+        }
+        let _ = out.write_all(b"FAILURE\n");
     }));
-    let (mut ui, client) = pair(helper.mode(), None);
-    let call = begin(&client, None, "made-up-cookie-3", "m", vec![user(4002)]);
-    ui.wait("the prompt", is_prompt);
+    (helper, unanswered)
+}
+
+/// However a prompt nobody answered ends, PAM never hears of it.
+#[test]
+fn a_prompt_nobody_answers_starts_no_helper() {
+    let (helper, unanswered) = counting_helper();
+    let who = || vec![user(4001), user(4002)];
+    let patience = Duration::from_millis(600);
+    let (mut ui, client) = patient_pair(helper.mode(), None, patience);
+    let shows = |ui: &mut Ui, id: u64| {
+        ui.wait(
+            "a prompt",
+            |e| matches!(e, Event::Prompt { id: i, .. } if *i == id),
+        );
+    };
+    // Cancel and Escape.
+    let call = begin(&client, None, "made-up-cookie-c1", "m", who());
+    shows(&mut ui, 1);
     ui.agent.send(Command::Cancel { id: 1 });
     assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
-    assert_eq!(
-        closed.recv_timeout(Duration::from_secs(5)),
-        Ok(true),
-        "the helper saw the end"
-    );
     // A command for the ended request does nothing.
     ui.agent.send(Command::Respond {
         id: 1,
         secret: Secret::from("x".to_owned()),
     });
+    // The app goes: polkitd says so.
+    let call = begin(&client, None, "made-up-cookie-c2", "m", who());
+    shows(&mut ui, 2);
+    assert_eq!(cancel(&client, "made-up-cookie-c2"), None);
+    assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    // Another user picked, then nothing.
+    let call = begin(&client, None, "made-up-cookie-c3", "m", who());
+    shows(&mut ui, 3);
+    ui.agent.send(Command::Choose { id: 3, uid: 4002 });
+    ui.agent.send(Command::Cancel { id: 3 });
+    assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    // systemd stops waiting.
+    let call = begin_for(&client, None, "made-up-cookie-c4", "m", who(), "1");
+    assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    ui.wait("too late", |e| matches!(e, Event::TooLate { id: 4 }));
+    // The shell ends.
+    let call = begin(&client, None, "made-up-cookie-c5", "m", who());
+    shows(&mut ui, 5);
+    drop(ui);
+    assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        (helper.conversations(), *unanswered.lock().unwrap()),
+        (0, 0)
+    );
+}
+
+/// Passwords are counted as before: each one, the empty one too, and closing the prompt
+/// after a wrong one adds nothing.
+#[test]
+fn every_password_is_looked_at_once() {
+    let (helper, unanswered) = counting_helper();
+    let (mut ui, client) = pair(helper.mode(), None);
+    let call = begin(&client, None, "made-up-cookie-e", "m", vec![user(4001)]);
+    for (n, password) in ["made-up-wrong", "", "made-up-wrong"].iter().enumerate() {
+        ui.seen.clear();
+        if n == 0 {
+            ui.wait("the prompt", is_prompt);
+        }
+        ui.agent.send(Command::Respond {
+            id: 1,
+            secret: Secret::from((*password).to_owned()),
+        });
+        ui.wait("Failed", |e| matches!(e, Event::Failed { id: 1 }));
+        assert_eq!(helper.conversations(), n + 1);
+    }
+    ui.agent.send(Command::Cancel { id: 1 });
+    assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        (helper.conversations(), *unanswered.lock().unwrap()),
+        (3, 0)
+    );
+}
+
+/// Only systemd's requests run out, by the name of the process that asked; a password
+/// being looked at when the time is up is looked at to the end.
+#[test]
+fn only_systemd_stops_waiting() {
+    let helper = SocketHelper::start(Arc::new(|_, next, out| {
+        next();
+        next();
+        out.write_all(b"PAM_PROMPT_ECHO_OFF Password: \n").unwrap();
+        let right = next().as_deref() == Some("made-up-right");
+        std::thread::sleep(Duration::from_millis(900));
+        let _ = out.write_all(if right { b"SUCCESS\n" } else { b"FAILURE\n" });
+    }));
+    let patience = Duration::from_millis(500);
+    let (mut ui, client) = patient_pair(helper.mode(), None, patience);
+    let respond = |ui: &Ui, id: u64, password: &str| {
+        ui.agent.send(Command::Respond {
+            id,
+            secret: Secret::from(password.to_owned()),
+        });
+    };
+    let ask = |cookie: &str, pid: &'static str| {
+        begin_for(&client, None, cookie, "m", vec![user(4001)], pid)
+    };
+    let app = ask("made-up-cookie-s1", "4242");
+    ui.wait("the app's", |e| matches!(e, Event::Prompt { id: 1, .. }));
+    let right = ask("made-up-cookie-s2", "77");
+    ui.wait("a right one", |e| matches!(e, Event::Prompt { id: 2, .. }));
+    respond(&ui, 2, "made-up-right");
+    let wrong = ask("made-up-cookie-s3", "1");
+    ui.wait("a wrong one", |e| matches!(e, Event::Prompt { id: 3, .. }));
+    respond(&ui, 3, "made-up-wrong");
+    ui.wait("Done", |e| matches!(e, Event::Done { id: 2 }));
+    assert_eq!(right.join().unwrap(), None);
+    ui.wait("too late", |e| matches!(e, Event::TooLate { id: 3 }));
+    assert_eq!(wrong.join().unwrap().as_deref(), Some(CANCELLED));
+    let late = |e: &Event| matches!(e, Event::TooLate { id } if *id != 3);
+    assert!(!ui.seen.iter().any(late));
+    assert!(!app.is_finished(), "an app waits for as long as it takes");
+    ui.agent.send(Command::Cancel { id: 1 });
+    app.join().unwrap();
+}
+
+/// The password goes to the question for one, and to no other; other questions are asked
+/// in the helper's words.
+#[test]
+fn a_password_answers_only_the_question_for_one() {
+    let (heard_tx, heard) = mpsc::channel();
+    let heard_tx = Mutex::new(heard_tx);
+    let helper = SocketHelper::start(Arc::new(move |_, next, out| {
+        next();
+        next();
+        for question in [
+            "OFF One-time code: ",
+            "ON Colour: ",
+            "OFF PASSWORD for ada: ",
+        ] {
+            writeln!(out, "PAM_PROMPT_ECHO_{question}").unwrap();
+            let _ = heard_tx.lock().unwrap().send(next());
+        }
+        out.write_all(b"SUCCESS\n").unwrap();
+    }));
+    let (mut ui, client) = pair(helper.mode(), None);
+    let call = begin(&client, None, "made-up-cookie-o", "m", vec![user(4001)]);
+    ui.wait("the prompt", is_prompt);
+    let respond = |ui: &Ui, answer: &str| {
+        ui.agent.send(Command::Respond {
+            id: 1,
+            secret: Secret::from(answer.to_owned()),
+        });
+    };
+    respond(&ui, "made-up-pass");
+    ui.wait(
+        "the code's question",
+        |e| matches!(e, Event::Prompt { text, .. } if *text == ClientText::from("One-time code: ")),
+    );
+    respond(&ui, "123456");
+    ui.wait("the colour's", |e| {
+        matches!(e, Event::Prompt { echo: true, .. })
+    });
+    respond(&ui, "teal");
+    ui.wait("Done", |e| matches!(e, Event::Done { id: 1 }));
+    assert_eq!(call.join().unwrap(), None);
+    let heard: Vec<_> = heard.try_iter().flatten().collect();
+    assert_eq!(heard, ["123456", "teal", "made-up-pass"]);
 }
 
 #[test]
@@ -652,7 +835,7 @@ fn cancel_authentication_is_answered_while_begin_waits() {
 
 #[test]
 fn a_ninth_request_and_bad_cookies_are_answered_failed() {
-    // A helper that prompts and then waits until the agent closes it.
+    // A helper that prompts and then waits until the agent closes it: never started here.
     let helper = SocketHelper::start(Arc::new(|_, next, out| {
         next();
         next();
@@ -679,8 +862,6 @@ fn a_ninth_request_and_bad_cookies_are_answered_failed() {
     }
     let ninth = begin(&client, None, "made-up-cookie-q9", "m", vec![user(4001)]);
     assert_eq!(ninth.join().unwrap().as_deref(), Some(FAILED));
-    let before = helper.conversations();
-    assert_eq!(before, MAX_REQUESTS);
     // Bad cookies never reach a helper.
     let long = "c".repeat(MAX_LINE + 1);
     // (A NUL cannot travel in a D-Bus string; the worker refuses it all the same.)
@@ -691,7 +872,7 @@ fn a_ninth_request_and_bad_cookies_are_answered_failed() {
     // A duplicate cookie and identities with no known user: Failed too.
     let dup = begin(&client, None, "made-up-cookie-q0", "m", vec![user(4001)]);
     assert_eq!(dup.join().unwrap().as_deref(), Some(FAILED));
-    assert_eq!(helper.conversations(), before);
+    assert_eq!(helper.conversations(), 0);
     assert!(!calls.iter().any(|c| c.is_finished()));
     // Dropping the agent cancels every pending request.
     drop(ui);
@@ -703,11 +884,23 @@ fn a_ninth_request_and_bad_cookies_are_answered_failed() {
 #[test]
 fn unknown_identities_and_a_missing_helper_end_the_request() {
     let dir = Scratch::new("missing");
-    let (mut ui, client) = pair(helper::Mode::Socket(dir.0.join("no-such-socket")), None);
+    let (ui, client) = pair(helper::Mode::Socket(dir.0.join("no-such-socket")), None);
     let none = begin(&client, None, "made-up-cookie-5", "m", vec![user(31337)]);
     assert_eq!(none.join().unwrap().as_deref(), Some(FAILED));
-    // A known user, but no helper: Begin, then Cancelled to the UI, Failed to polkitd.
+    // A known user, but no helper: nothing is shown.
     let call = begin(&client, None, "made-up-cookie-6", "m", vec![user(4001)]);
+    assert_eq!(call.join().unwrap().as_deref(), Some(FAILED));
+    assert!(ui.agent.take().is_empty());
+    // One that is gone, or ends before it asks, once there is a password: Cancelled to the
+    // UI, Failed to polkitd.
+    let helper = SocketHelper::start(Arc::new(|_, _, _| {}));
+    let (mut ui, client) = pair(helper.mode(), None);
+    let call = begin(&client, None, "made-up-cookie-6", "m", vec![user(4001)]);
+    ui.wait("the prompt", is_prompt);
+    ui.agent.send(Command::Respond {
+        id: 1,
+        secret: Secret::from("made-up-pass".to_owned()),
+    });
     assert_eq!(call.join().unwrap().as_deref(), Some(FAILED));
     ui.wait("Cancelled", |e| matches!(e, Event::Cancelled { id: 1 }));
 }
@@ -732,27 +925,28 @@ fn choose_switches_identity_and_a_line_break_is_never_sent() {
     let (mut ui, client) = pair(helper.mode(), Some(4001));
     let call = begin(&client, None, "made-up-cookie-7", "m", vec![group(4100)]);
     ui.wait("the prompt", is_prompt);
-    assert_eq!(
-        users_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-        "testuser-ada"
-    );
     // Not one of the identities: nothing happens.
     ui.agent.send(Command::Choose { id: 1, uid: 0 });
     ui.agent.send(Command::Choose { id: 1, uid: 4002 });
-    assert_eq!(
-        users_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-        "testuser-bo"
-    );
-    assert!(users_rx.recv_timeout(Duration::from_millis(200)).is_err());
+    ui.wait("the prompt again", is_prompt);
     ui.agent.send(Command::Respond {
         id: 1,
         secret: Secret::from("half\nline".to_owned()),
     });
     ui.wait("Failed", |e| matches!(e, Event::Failed { id: 1 }));
-    // A fresh conversation for the same identity.
+    assert!(users_rx.try_recv().is_err(), "no helper for it");
+    // A real answer: the helper is started for the user chosen.
+    ui.agent.send(Command::Respond {
+        id: 1,
+        secret: Secret::from("made-up-pass".to_owned()),
+    });
     assert_eq!(
         users_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         "testuser-bo"
+    );
+    assert_eq!(
+        answers_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "made-up-pass"
     );
     ui.agent.send(Command::Cancel { id: 1 });
     assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
@@ -817,12 +1011,50 @@ if [ "$answer" = "made-up-pass" ]; then echo SUCCESS; else echo FAILURE; fi
     });
     ui.wait("Done", |e| matches!(e, Event::Done { id: 1 }));
     assert_eq!(call.join().unwrap(), None);
+}
 
-    // A user cancel kills the helper this agent started.
-    let call = begin(&client, None, "made-up-cookie-8", "m", vec![user(4002)]);
-    ui.wait("the prompt", |e| matches!(e, Event::Prompt { id: 2, .. }));
-    ui.agent.send(Command::Cancel { id: 2 });
+/// A password handed over is looked at to the end, however fast the prompt is closed: the
+/// helper this agent started is not killed then.
+#[test]
+fn closing_the_prompt_does_not_stop_the_look_at_a_password() {
+    let dir = Scratch::new("counted");
+    let (seen, counted) = (dir.0.join("seen"), dir.0.join("counted"));
+    let path = script(
+        &dir,
+        &format!(
+            r#"#!/bin/sh
+[ "$1" = "--probe" ] && exit 0
+read -r cookie
+echo "PAM_PROMPT_ECHO_OFF Password: "
+read -r answer
+: > "{}"
+/usr/bin/sleep 0.4
+: > "{}"
+echo FAILURE
+"#,
+            seen.display(),
+            counted.display()
+        ),
+    );
+    let (mut ui, client) = pair(helper::Mode::Spawn(path), Some(4002));
+    let call = begin(&client, None, "made-up-cookie-k", "m", vec![user(4002)]);
+    ui.wait("the prompt", is_prompt);
+    ui.agent.send(Command::Respond {
+        id: 1,
+        secret: Secret::from("made-up-wrong".to_owned()),
+    });
+    let there = |file: &std::path::Path| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        file.exists()
+    };
+    assert!(there(&seen));
+    ui.agent.send(Command::Cancel { id: 1 });
     assert_eq!(call.join().unwrap().as_deref(), Some(CANCELLED));
+    assert!(!counted.exists());
+    assert!(there(&counted), "killed before it was counted");
 }
 
 #[test]

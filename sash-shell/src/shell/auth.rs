@@ -102,11 +102,25 @@ impl Shell {
                 }
                 AgentEvent::Failed { id } => {
                     if let Some(s) = self.shown_mut(id) {
-                        s.note = Some((ClientText::from("That did not work. Try again."), true));
+                        // PAM's own words say more ("10 minutes left to unlock").
+                        s.note.get_or_insert_with(|| {
+                            (ClientText::from("That did not work. Try again."), true)
+                        });
                         s.busy = false;
                     }
                 }
-                AgentEvent::Done { id } | AgentEvent::Cancelled { id } => {
+                // Only what was seen is spoken of; it stays until it is closed, so what is
+                // still being typed goes to no window below.
+                AgentEvent::TooLate { id }
+                    if self.auth.surface.as_ref().is_some_and(|s| s.id == id) =>
+                {
+                    if let Some(s) = self.shown_mut(id) {
+                        s.late = true;
+                    }
+                }
+                AgentEvent::Done { id }
+                | AgentEvent::TooLate { id }
+                | AgentEvent::Cancelled { id } => {
                     self.auth.requests.retain(|(r, _)| *r != id);
                 }
             }
