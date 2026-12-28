@@ -480,6 +480,13 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   - Updates: the hero a group row 34 higher than a row with a 44 tile (radius 13, the
     accent at 22%, the Updates glyph in the accent), the title 17/600, Check again
     (plain) and Update all (accent); app rows with the app's icon at 29.
+    On Arch (PROPOSAL, 2026-12-28, no mockup yet): the same top is about the system, its accent
+    button "Update everything", there only while something is waiting; on a page under 480 wide the
+    two buttons stand under the words. Under it rows without a heading: how the update goes or
+    went, and what is left to do (title, and whole lines under it), and "What pacman says" with
+    Show details (the last 13 lines, secondary). Then "The system": Sash with its versions,
+    Everything else with Show list, Arch's news with Open; "Every package" while the list shows
+    (at most 144 rows, "And N more"); "Apps from Software" with Update all as a plain button.
   - About: the Sash card a group row 55 higher than a row, padding 0 21, gap 21, the
     word "sash" 34/600, the version 13/500, Copy details a plain button.
   - Keyboard and mouse: step settings (repeat delay, repeat rate, pointer speed) as

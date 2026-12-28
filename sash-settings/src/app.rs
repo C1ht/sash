@@ -758,6 +758,8 @@ impl SettingsApp {
         self.jobs.start(move || waker.wake(jobs::WAKE));
         let waker = ctl.waker();
         self.start_maps(std::sync::Arc::new(move || waker.wake(storage_map::WAKE)));
+        let waker = ctl.waker();
+        self.start_system_update(move || waker.wake(updates::WAKE));
         // Your name and picture for the account card.
         if self.jobs.offered() {
             self.ask(jobs::Ask::People);
@@ -1886,6 +1888,12 @@ impl App for SettingsApp {
                 self.map_woken();
                 self.flush(ctl);
             }
+            Event::Woken { tag: updates::WAKE } => {
+                if self.take_system_updates() && self.page == Page::Updates {
+                    self.rebuild();
+                }
+                self.flush(ctl);
+            }
             Event::Setting { key, value } => self.setting_arrived(key, value),
             Event::SettingRefused { key, .. }
                 if key.starts_with("monitor.") && key.ends_with(".try") =>
@@ -2040,7 +2048,8 @@ pub fn system() -> SettingsApp {
         .with_wallpaper_picks(crate::pick::Picks::session_file())
         .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
         .with_disks(Box::new(crate::disk::Session::default()))
-        .with_probe(Box::new(crate::probe::SystemProbe::new()));
+        .with_probe(Box::new(crate::probe::SystemProbe::new()))
+        .with_system_update(Box::new(crate::system_update::Arch::system()), true);
     app.jobs.worker_only();
     app.account = account_name();
     app.rebuild();

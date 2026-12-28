@@ -116,6 +116,7 @@ package_sash-core() {
                 'noto-fonts-emoji: emoji and the emoji picker'
                 'oo7: keeps passwords (or gnome-keyring)'
                 'orca: the screen reader'
+                'pacman-contrib: updating the system from Settings (with fakeroot)'
                 'sound-theme-freedesktop: notification sounds'
                 'udisks2: USB sticks and other drives')
     _programs sash-wm sash-shell sash-settings sash-files
@@ -128,6 +129,8 @@ package_sash-core() {
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal/portals" sash-shell/data/sash.portal
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" sash-shell/data/sash-portals.conf
     local units="$pkgdir/usr/lib/systemd/system"
+    install -Dm644 -t "$units" data/systemd/sash-update.service
+    install -Dm644 -t "$pkgdir/usr/lib/tmpfiles.d" data/tmpfiles.d/sash-update.conf
     install -Dm644 data/systemd/sash-slice.conf "$units/user.slice.d/50-sash.conf"
     install -Dm644 data/systemd/sash-slice.conf "$units/user-.slice.d/50-sash.conf"
     install -Dm644 data/systemd/sash-session.conf "$units/session-.scope.d/50-sash.conf"

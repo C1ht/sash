@@ -58,6 +58,8 @@
 # - Installs data/systemd/user/sash-session.target in /usr/lib/systemd/user (owner,
 #   2026-12-27): what the shell starts at a login, for the portals and other desktop
 #   services. It is not enabled.
+# - On Arch, installs data/systemd/sash-update.service and its folder (data/tmpfiles.d):
+#   what "Update everything" in Settings > Updates starts. It is not enabled.
 # - Never enables, disables, starts, stops or restarts a login service.
 #
 # Usage: tools/install-sash.sh               build and install everything that changed
@@ -196,6 +198,15 @@ for service in sash-dm sash-dm-greeter; do
 done
 sudo systemd-sysusers /usr/lib/sysusers.d/sash-dm.conf
 sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/sash-dm.conf
+# "Update everything" in Settings > Updates, on Arch: a unit only that button starts.
+if [ -x /usr/bin/pacman ]; then
+    to=/usr/lib/systemd/system/sash-update.service
+    cmp -s data/systemd/sash-update.service "$to" || units_changed=1
+    sudo install -o root -g root -m 0644 -D data/systemd/sash-update.service "$to"
+    sudo install -o root -g root -m 0644 -D data/tmpfiles.d/sash-update.conf \
+        /usr/lib/tmpfiles.d/sash-update.conf
+    sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/sash-update.conf
+fi
 # "Keep the desktop smooth" (owner, 2026-12-23): a little memory the kernel leaves the login
 # session. The groups above it need it too. New sessions get it at the next login.
 smooth=(user.slice.d:slice user-.slice.d:slice session-.scope.d:session)

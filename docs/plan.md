@@ -8905,3 +8905,51 @@ yet: no key, no server.
   `the_default_picture_is_for_who_shares_none`, Settings' `the_default_tile_follows_the_appearance`
   and `the_defaults_can_be_chosen_for_good`, and sash-shell's `default_picture` (the shipped files;
   SASH_LOOK_OUT writes the login screen on them and prints the contrast of its texts).
+
+## Update everything in Settings (owner, 2026-12-28), as built
+
+- docs/arch-packages-investigation.md, part 6 and step 5. Settings > Updates on Arch updates the
+  whole system, Sash with it. `sash-settings/src/system_update.rs` asks and reads (no root code, no
+  new crate); `app/updates.rs` is the page. There is no update of Sash alone, no check in the
+  background and no Cancel.
+- Looking: `checkupdates` (pacman-contrib, optional for sash-core, and fakeroot, which
+  pacman-contrib only suggests) when the page opens, at most once
+  an hour, and with Check again, into `~/.cache/sash/updates` (0700). The system's lists are never
+  touched. Then `pacman -Sup` on that copy: the list, its size, what is new and what takes another
+  package's place, and whether something installed would no longer fit.
+- Updating: `StartUnit` on the system bus, for `sash-update.service` only, with polkit allowed to
+  ask. The unit (data/systemd, never enabled) runs one fixed `pacman -Syu --noconfirm`. It prints
+  in English to /run/sash-update/output; that folder comes from data/tmpfiles.d, because systemd
+  opens the output before it makes a unit's own RuntimeDirectory. If the unit has to stop, pacman
+  gets SIGINT and finishes the package it is at.
+- Settings follows the unit's state and that file twice a second, only while the page shows. A
+  Settings opened later finds the update where it is, or how it ended (until the next start of the
+  computer).
+- pacman's questions, with `--noconfirm`: a conflict and a package that no longer fits are answered
+  No, and pacman stops before it changes anything. Settings knows the second beforehand and then
+  offers no button. A conflict it learns from the update itself (`pacman --print` leaves conflicts
+  with installed packages out), so it is said after the password; nothing was changed then. A replacement is answered Yes, Arch's own default; the list names
+  what goes. A package held back in pacman.conf that something else needs would be Yes too: such
+  an update is not offered. A new key is fetched, but trusted only if the system's keys vouch for
+  it. Several providers: the first, as pacman proposes.
+- An update that would break Sash (a library it was not built for) is said as "Sash has to be updated
+  first", to wait a day or two.
+- Another pacman's lock is found before the password is asked for, and never removed.
+- "Restart to finish": the running kernel's modules are gone, or a kernel, systemd, glibc, dbus,
+  microcode or graphics driver was among the packages. "Log out to finish": the running sash-wm was
+  replaced on the disk, also by an update in a terminal.
+- Sash from tools/install-sash.sh: said so, and the button updates the rest. No pacman: the page as
+  before. No unit, or no pacman-contrib or fakeroot: what to type, and no button.
+- The password prompt needs an account polkit counts as an administrator (group `wheel` on Arch),
+  and polkit from before the last start of the computer (its helper socket starts then). Settings is
+  a unit of the user's systemd, so polkit looks for the prompt in the user's first login: with an
+  older login open elsewhere nobody is asked, and Settings says so. systemd waits 25 s for the
+  password, then the start is forgotten: said too. The prompt stays open; a password typed there
+  late is remembered, so pressing the button again starts at once.
+- Known limits: the prompt has systemd's own words; polkit remembers the password a few minutes;
+  pacman's text is read, so a new pacman may word something this does not know (then "The system
+  could not be updated", with the details); a mirror that failed before another answered may be
+  named as well when the lists cannot be fetched.
+- Tests: sash-settings' `system_update` (stand-in programs in a scratch folder, a stand-in systemd
+  on a private bus) and `look` (`updating_the_system`, `what_the_system_update_says`, seven
+  goldens); in the Arch guest `tools/vm/arch.py`, run "settings".

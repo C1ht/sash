@@ -915,6 +915,160 @@ def switch():
     works(script, "install-sash.sh works again")
 
 
+# "Update everything" in Settings, alone on the display; "Check again" while there is no other.
+EVERYTHING, AGAIN = (1307, 197), (1328, 197)
+
+
+def settings_update():
+    """The button's own path, and what the page says when something is in the way."""
+    unit = "systemctl show sash-update -p ActiveState --value"
+
+    def asked():
+        """polkit's helper runs for as long as the prompt waits for a password."""
+        return run("systemctl list-units --no-legend --plain --state=activating,active "
+                   "'polkit-agent-helper@*.service'")
+
+    def updates(name, wait=8):
+        run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
+        time.sleep(1)
+        vm.keys("meta_l", "spc")
+        time.sleep(1.5)
+        vm.type_text("updates")
+        time.sleep(1.5)
+        vm.type_text("\n")
+        time.sleep(wait)
+        shot(name)
+
+    def press(name):
+        """The button, and the password where it is asked for (polkit remembers it a while)."""
+        click(*EVERYTHING)
+        time.sleep(3)
+        shot(name)
+        if run(unit) != "activating" and asked():
+            vm.type_text(f"{WHO}\n")
+
+    # As an ordinary computer is: the person in wheel, polkit there since the start, and the
+    # desktop's login the first one (the serial line's is older: a login beside it makes logind
+    # choose again).
+    run(f"usermod -aG wheel {WHO}")
+    vm.write("systemctl reboot\n")
+    log_in_on_the_serial_line()
+    run("mkdir -p /mnt/sash && mount -o ro /dev/sr0 /mnt/sash")
+    repository = "systemd-run --unit=serve-sash python3 -m http.server -d /srv/sash 8090"
+    run(repository)
+    start_sash()
+    check("the desktop after a restart", desktop("20-restarted"))
+    updates("21-missing")
+    check("nothing starts by itself", run(unit) == "inactive")
+    works(f"{PACMAN} -S pacman-contrib fakeroot binutils debugedit", "what the page asks for")
+    offer("next")
+    click(*AGAIN)
+    time.sleep(10)
+    shot("22-ready")
+    press("23-nobody-to-ask")
+    check("with an older login nobody can be asked, and nothing starts",
+          run(unit) == "inactive" and not asked())
+    vm.keys("ctrl", "alt", "f4")
+    time.sleep(3)
+    for word in (WHO, WHO, "exit"):
+        vm.type_text(word + "\n")
+        time.sleep(2)
+    vm.keys("ctrl", "alt", "f3")
+    time.sleep(3)
+
+    click(*EVERYTHING)
+    check("the password is asked for", until(asked, 10))
+    time.sleep(1)
+    shot("24-password")
+    vm.keys("esc")
+    time.sleep(2)
+    shot("25-cancelled")
+    check("cancelled: nothing starts", run(unit) == "inactive")
+    run("touch /var/lib/pacman/db.lck")
+    click(*EVERYTHING)
+    time.sleep(2)
+    shot("26-locked")
+    check("another pacman: no password, nothing starts",
+          run(unit) == "inactive" and not asked())
+    run("rm /var/lib/pacman/db.lck; systemctl stop serve-sash")
+    click(*EVERYTHING)
+    time.sleep(32)
+    shot("27-too-slow")
+    check("no password in 25 s: nothing starts", run(unit) == "inactive")
+    vm.type_text(f"{WHO}\n")
+    time.sleep(3)
+    check("nor when it comes late", run(unit) == "inactive")
+    # polkit remembers it now: no second question.
+    click(*EVERYTHING)
+    check("the server gone: the update fails", until(lambda: run(unit) == "failed", 60))
+    time.sleep(2)
+    shot("28-failed")
+    updates("29-server-down", 15)
+    check("and changes nothing", run("pacman -Q sash-core") == "sash-core 0.2.1-1", "")
+    run(repository)
+
+    run("mkdir -p /etc/pacman.d/hooks; printf '[Trigger]\\nOperation = Upgrade\\nType = Package\\n"
+        "Target = sash-core\\n[Action]\\nWhen = PreTransaction\\nExec = /usr/bin/sleep 25\\n' "
+        "> /etc/pacman.d/hooks/pause.hook")
+    updates("30-ready")
+    shell = pid("sash-shell")
+    press("31-password")
+    check("the update runs", until(lambda: run(unit) == "activating", 10))
+    updates("32-opened-again", 4)
+    check("also with Settings closed", run(unit) == "activating")
+    check("it holds off sleep and shutdown", "Installing updates" in run(
+        "systemd-inhibit --list --no-pager"))
+    check("it ends well", until(lambda: run(unit) == "inactive", 90))
+    time.sleep(9)
+    shot("33-done")
+    check("Sash is the new version", run("pacman -Q sash-core") == "sash-core 0.2.2-1")
+    check("the shell started again by itself", pid("sash-shell") not in (None, "", shell))
+    run("rm /etc/pacman.d/hooks/pause.hook")
+
+    # pacman's questions, with packages made here.
+    run(r"""cat > /tmp/toys <<'END'
+set -e
+make() {
+    mkdir -p /tmp/toy/$1-$2 && cd /tmp/toy/$1-$2
+    printf "pkgname=$1\npkgver=$2\npkgrel=1\narch=(any)\n$3\npackage() { install -d \$pkgdir/usr/share/$1; }\n" > PKGBUILD
+    PKGDEST=/tmp/$4 makepkg -df > /dev/null 2>&1
+}
+mkdir -p /tmp/now /tmp/conflict /tmp/replaces /tmp/depends
+make toy-a 1 "" now; make toy-b 1 "" now; make toy-c 1 "depends=(toy-a=1)" now
+make toy-a 2 "conflicts=(toy-b)" conflict
+make toy-n 5 "replaces=(toy-b)\nconflicts=(toy-b)" replaces
+make toy-a 2 "" depends
+for r in conflict replaces depends; do repo-add -q /tmp/$r/toy.db.tar.gz /tmp/$r/*.pkg.tar.zst; done
+END
+true""")
+    run(f"runuser -u {WHO} -- bash /tmp/toys", 170)
+    run(f"{PACMAN} -U /tmp/now/toy-[ab]*; printf '[toy]\\nSigLevel = Never\\n"
+        "Server = file:///tmp/toys-now\\n' >> /etc/pacman.conf")
+    toys = "pacman -Q | grep ^toy | paste -sd' '"
+
+    def toy(folder, name):
+        run(f"rm -rf /tmp/toys-now /home/{WHO}/.cache/sash/updates/fetched; "
+            f"cp -r /tmp/{folder} /tmp/toys-now")
+        updates(name)
+
+    toy("conflict", "40-conflict")
+    press("41-password")
+    check("a conflict stops the update", until(lambda: run(unit) == "failed", 60))
+    time.sleep(2)
+    shot("42-conflict-said")
+    check("and changes nothing", run(toys) == "toy-a 1-1 toy-b 1-1", run(toys))
+    toy("replaces", "43-replaces")
+    click(1338, 502)
+    time.sleep(1)
+    shot("44-replaces-list")
+    run(f"{PACMAN} -U /tmp/now/toy-c*")
+    toy("depends", "45-no-longer-fits")
+    click(*EVERYTHING)
+    time.sleep(2)
+    check("what no longer fits is not offered", run(unit) == "failed"
+          and run(toys) == "toy-a 1-1 toy-b 1-1 toy-c 1-1", run(toys))
+
+
 # Each on a computer of its own.
 RUNS = {
     "new": (install, browser, first_start, new_look, keyring, remove),
@@ -923,6 +1077,7 @@ RUNS = {
     "kept": (install_before, first_start, choices, update_with_choices, kept_after),
     "light": (install, light_login),
     "switch": (switch,),
+    "settings": (install_before, first_start, settings_update),
 }
 # It follows a movement of 233 ms: with nothing beside it, at the end.
 ALONE = ("light",)

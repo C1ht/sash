@@ -177,6 +177,8 @@ pub enum Open {
     Properties(PathBuf),
     /// An app, by its id.
     App(String),
+    /// A page of Sash's own choosing, in the browser.
+    Web(&'static str),
 }
 
 impl std::fmt::Debug for Open {
@@ -186,6 +188,7 @@ impl std::fmt::Debug for Open {
             Open::InFiles(_) => "InFiles",
             Open::Properties(_) => "Properties",
             Open::App(_) => "App",
+            Open::Web(_) => "Web",
         })
     }
 }
@@ -325,6 +328,14 @@ impl Backend for Session {
                 let apps = self.apps();
                 if let Some(i) = apps.for_app_id(id) {
                     sash_ui::apps::launch_with(&apps.entries[i], &[], token);
+                }
+            }
+            Open::Web(address) => {
+                let lists = sash_ui::recent_files::mimeapps_lists();
+                let apps = self.apps();
+                let browser = "x-scheme-handler/https";
+                if let Some(i) = sash_ui::recent_files::default_app(apps, browser, &lists) {
+                    sash_ui::apps::launch_with(&apps.entries[i], &[address], token);
                 }
             }
         }
