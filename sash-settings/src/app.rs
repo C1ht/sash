@@ -42,6 +42,7 @@ mod bluetooth;
 mod datetime;
 mod desktop;
 mod displays;
+mod firewall;
 mod jobs;
 mod keyboard;
 mod lock;
@@ -760,6 +761,8 @@ impl SettingsApp {
         self.start_maps(std::sync::Arc::new(move || waker.wake(storage_map::WAKE)));
         let waker = ctl.waker();
         self.start_system_update(move || waker.wake(updates::WAKE));
+        let waker = ctl.waker();
+        self.start_firewall(move || waker.wake(firewall::WAKE));
         // Your name and picture for the account card.
         if self.jobs.offered() {
             self.ask(jobs::Ask::People);
@@ -1894,6 +1897,14 @@ impl App for SettingsApp {
                 }
                 self.flush(ctl);
             }
+            Event::Woken {
+                tag: firewall::WAKE,
+            } => {
+                if self.take_firewall() && self.shows_firewall() {
+                    self.rebuild();
+                }
+                self.flush(ctl);
+            }
             Event::Setting { key, value } => self.setting_arrived(key, value),
             Event::SettingRefused { key, .. }
                 if key.starts_with("monitor.") && key.ends_with(".try") =>
@@ -2049,7 +2060,8 @@ pub fn system() -> SettingsApp {
         .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
         .with_disks(Box::new(crate::disk::Session::default()))
         .with_probe(Box::new(crate::probe::SystemProbe::new()))
-        .with_system_update(Box::new(crate::system_update::Arch::system()), true);
+        .with_system_update(Box::new(crate::system_update::Arch::system()), true)
+        .with_firewall(Box::new(crate::firewall::System::new()), true);
     app.jobs.worker_only();
     app.account = account_name();
     app.rebuild();

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sash's own firewall rules (/usr/lib/sash/firewall.nft), for a computer with no other
+# firewall. Enabled and started only by the switch in Settings > Privacy, or by hand; no
+# install script does. Fixed commands: nothing the caller says reaches them.
+#
+# When the computer starts it steps aside for a firewall that starts too, so that there are
+# never two: firewalld, a person's own rules, or ufw once ufw itself is turned on.
+
+[Unit]
+Description=Sash's firewall (Settings > Privacy)
+Documentation=man:nft(8)
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target ufw.service firewalld.service nftables.service iptables.service ip6tables.service
+Conflicts=shutdown.target
+DefaultDependencies=no
+ConditionPathExists=!/etc/systemd/system/multi-user.target.wants/firewalld.service
+ConditionPathExists=!/etc/systemd/system/multi-user.target.wants/nftables.service
+ConditionPathExists=!/etc/systemd/system/multi-user.target.wants/iptables.service
+ConditionPathExists=!/etc/systemd/system/multi-user.target.wants/ip6tables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/bin/sh -c '! { test -e /etc/systemd/system/multi-user.target.wants/ufw.service && grep -qi "^ENABLED=.\\?yes" /etc/ufw/ufw.conf; }'
+ExecStart=/usr/bin/nft -f /usr/lib/sash/firewall.nft
+ExecStop=/usr/bin/nft destroy table inet sash_firewall
+
+[Install]
+WantedBy=multi-user.target

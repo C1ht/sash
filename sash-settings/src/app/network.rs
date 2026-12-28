@@ -816,6 +816,9 @@ impl SettingsApp {
         if let Some(text) = self.own.network.hotspot_note {
             self.note_below(column, text);
         }
+        if spot.support == HotspotSupport::Ready && self.own.firewall.in_the_hotspots_way() {
+            self.note_below(column, UFW_AND_HOTSPOT);
+        }
     }
 
     /// The network in use: signal, security, speed, addresses; Disconnect and Forget.
@@ -1082,6 +1085,12 @@ impl SettingsApp {
     }
 }
 
+/// ufw drops what a phone asks this computer for: an address and names. NetworkManager's own
+/// "accept" does not overrule it (docs/firewall-investigation.md, part 5).
+const UFW_AND_HOTSPOT: &str = "The firewall, ufw, is on and may keep devices on the hotspot from \
+     getting an address. Allow the hotspot in ufw, or switch the firewall off in Privacy and \
+     security while you share.";
+
 /// Why the hotspot cannot run.
 fn hotspot_reason(support: HotspotSupport) -> &'static str {
     match support {
@@ -1120,6 +1129,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 fn enter(app: &mut SettingsApp, _from: Page, _out: &mut Reaction) {
     app.own.network.vpn_note = None;
     app.own.network.hotspot_note = None;
+    app.own.firewall.look();
 }
 
 /// Another page opened: dialogs and menus of this one are forgotten.

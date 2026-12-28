@@ -10,6 +10,11 @@ Marks: **[S]** read in a source or package, listed at the end. **[I]** follows f
 sources, not tried. Nothing was switched, started or tried, and no firewall state of any real
 computer is in this document.
 
+> **Built (2026-12-28), the owner said yes to all five questions:** steps 1 to 3. What was tried
+> and where it differs from this document: docs/plan.md, "The firewall switch, as built". The two
+> differences: an ufw that is installed but not turned on is used too (part 6 says Sash's rules),
+> and Settings asks systemd over D-Bus instead of running `systemctl`.
+
 ## The short answer
 
 One switch, three possible firewalls behind it:

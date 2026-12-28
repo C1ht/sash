@@ -6,8 +6,10 @@
 pub mod app;
 pub mod count;
 pub mod disk;
+pub mod firewall;
 pub mod pick;
 pub mod probe;
 pub mod sources;
 pub mod system_update;
+pub mod systemd;
 pub mod treemap;

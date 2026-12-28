@@ -1,33 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What Settings' Privacy and security page reads over D-Bus (docs/privacy-updates-
-//! investigation.md, sections 1 and 2; docs/system-settings-investigation.md,
-//! "1. Firewall"):
-//!
-//! - the desktop portal's permission store (`org.freedesktop.impl.portal.
-//!   PermissionStore` on the session bus): which Flatpak apps were allowed Location
-//!   (table `location`, id `location`), the Camera (`devices`/`camera`) or the
-//!   Microphone (`devices`/`microphone`). Only apps that asked through the portal are
-//!   there; apps outside Flatpak are never restricted by it;
-//! - whether a firewall service runs (systemd's units on the system bus, read only).
+//! investigation.md, sections 1 and 2): the desktop portal's permission store
+//! (`org.freedesktop.impl.portal.PermissionStore` on the session bus): which Flatpak apps
+//! were allowed Location (table `location`, id `location`), the Camera
+//! (`devices`/`camera`) or the Microphone (`devices`/`microphone`). Only apps that asked
+//! through the portal are there; apps outside Flatpak are never restricted by it.
 //!
 //! App ids are client text: never logged or recorded. Settings calls this on a worker
 //! thread; tests use stand-ins and private buses, never the owner's buses.
 
 use std::{collections::HashMap, time::Duration};
 
-use zbus::{
-    blocking::Connection,
-    zvariant::{OwnedObjectPath, OwnedValue},
-};
+use zbus::{blocking::Connection, zvariant::OwnedValue};
 
 const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
-const SYSTEMD: &str = "org.freedesktop.systemd1";
-const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
-const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
-const SYSTEMD_UNIT: &str = "org.freedesktop.systemd1.Unit";
-const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// At most this many apps are listed per permission.
 pub const MAX_APPS: usize = 256;
@@ -163,49 +151,6 @@ impl Permissions for PermissionStore {
             Err(_) => None,
         }
     }
-}
-
-/// Whether each named systemd unit is active (None: systemd cannot be asked). A unit
-/// systemd has not loaded is not active.
-pub fn units_active(bus: Option<&Connection>, units: &[&str]) -> Option<Vec<bool>> {
-    let owned;
-    let bus = match bus {
-        Some(b) => b,
-        None => {
-            owned = zbus::blocking::connection::Builder::system()
-                .and_then(|b| b.method_timeout(TIMEOUT).build())
-                .ok()?;
-            &owned
-        }
-    };
-    let mut out = Vec::new();
-    for unit in units {
-        let path: Option<OwnedObjectPath> = bus
-            .call_method(
-                Some(SYSTEMD),
-                SYSTEMD_PATH,
-                Some(SYSTEMD_MANAGER),
-                "GetUnit",
-                &(*unit,),
-            )
-            .ok()
-            .and_then(|r| r.body().deserialize().ok());
-        let active = path.is_some_and(|p| {
-            bus.call_method(
-                Some(SYSTEMD),
-                p.as_str(),
-                Some(PROPERTIES),
-                "Get",
-                &(SYSTEMD_UNIT, "ActiveState"),
-            )
-            .ok()
-            .and_then(|r| r.body().deserialize::<OwnedValue>().ok())
-            .and_then(|v| String::try_from(v).ok())
-            .is_some_and(|s| s == "active")
-        });
-        out.push(active);
-    }
-    Some(out)
 }
 
 #[cfg(test)]

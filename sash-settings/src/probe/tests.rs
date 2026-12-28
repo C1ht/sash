@@ -176,23 +176,6 @@ fn loops_and_missing_trees_never_hang() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-#[test]
-fn the_firewall_from_units_and_ufw() {
-    assert!(ufw_enabled("# comment\nENABLED=yes\nLOGLEVEL=low\n"));
-    assert!(!ufw_enabled("ENABLED=no\n"));
-    assert_eq!(firewall(Some([true, false]), None), Firewall::Firewalld);
-    assert_eq!(
-        firewall(Some([false, true]), Some("ENABLED=yes")),
-        Firewall::Ufw
-    );
-    assert_eq!(firewall(Some([false, true]), None), Firewall::Nftables);
-    assert_eq!(
-        firewall(Some([false, false]), Some("ENABLED=no")),
-        Firewall::Off
-    );
-    assert_eq!(firewall(None, None), Firewall::Unknown);
-}
-
 const INPUT: &str = "\
 I: Bus=0019 Vendor=0000 Product=0001 Version=0000
 N: Name=\"Power Button\"

@@ -487,6 +487,10 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
     Show details (the last 13 lines, secondary). Then "The system": Sash with its versions,
     Everything else with Show list, Arch's news with Open; "Every package" while the list shows
     (at most 144 rows, "And N more"); "Apps from Software" with Update all as a plain button.
+  - Privacy and security, "Firewall" (PROPOSAL, 2026-12-28, no mockup yet): a row with a title,
+    whole lines of 13/400 secondary under it that keep 76 free at the end, and a switch there;
+    no switch where it could do nothing. While a press is on its way the switch is disabled. Why a
+    press did not work: a note row under it.
   - About: the Sash card a group row 55 higher than a row, padding 0 21, gap 21, the
     word "sash" 34/600, the version 13/500, Copy details a plain button.
   - Keyboard and mouse: step settings (repeat delay, repeat rate, pointer speed) as

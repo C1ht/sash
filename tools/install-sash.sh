@@ -60,6 +60,9 @@
 #   services. It is not enabled.
 # - On Arch, installs data/systemd/sash-update.service and its folder (data/tmpfiles.d):
 #   what "Update everything" in Settings > Updates starts. It is not enabled.
+# - Installs what the firewall switch in Settings > Privacy starts: two services
+#   (data/systemd/sash-firewall.service, sash-ufw.service) and Sash's own rules
+#   (data/firewall). Neither is enabled or started here. Sash's rules need nftables.
 # - Never enables, disables, starts, stops or restarts a login service.
 #
 # Usage: tools/install-sash.sh               build and install everything that changed
@@ -207,6 +210,13 @@ if [ -x /usr/bin/pacman ]; then
         /usr/lib/tmpfiles.d/sash-update.conf
     sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/sash-update.conf
 fi
+# The firewall switch in Settings > Privacy: only that switch enables or starts them.
+for unit in sash-firewall.service sash-ufw.service; do
+    to=/usr/lib/systemd/system/$unit
+    cmp -s "data/systemd/$unit" "$to" || units_changed=1
+    sudo install -o root -g root -m 0644 -D "data/systemd/$unit" "$to"
+done
+sudo install -o root -g root -m 0644 -D data/firewall/firewall.nft /usr/lib/sash/firewall.nft
 # "Keep the desktop smooth" (owner, 2026-12-23): a little memory the kernel leaves the login
 # session. The groups above it need it too. New sessions get it at the next login.
 smooth=(user.slice.d:slice user-.slice.d:slice session-.scope.d:session)

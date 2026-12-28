@@ -16,7 +16,7 @@
 //! - Screen recording (owner, 2026-12-17): nothing to switch; apps ask every time
 //!   (Sash's picker) and the dock shows what is shared, with Stop (docs/plan.md,
 //!   "Screen sharing").
-//! - Disk encryption and the firewall are read only (crate::probe).
+//! - Disk encryption is read only (crate::probe); the firewall's row is firewall.rs's.
 //! - "Remember recently opened files", `privacy.recent_files`: off hides Recent in the
 //!   launcher and Files and clears the list once, with Undo (Undo also turns it back
 //!   on). Clearing moves the list aside (system.rs), so Undo can put it back.
@@ -31,7 +31,7 @@ use sash_shell::emoji::store::{Cleared, Store};
 use sash_ui::controls::{self, Push, Tone};
 
 use super::jobs::Ask;
-use crate::probe::{Encryption, Firewall, Grant, Resource};
+use crate::probe::{Encryption, Grant, Resource};
 
 /// The sub-pages (Target::Sub): one per resource.
 const SUB_LOCATION: u16 = 1;
@@ -211,24 +211,7 @@ impl SettingsApp {
             value.into(),
             check,
         );
-        let value = match protection.map(|p| p.firewall) {
-            Some(Firewall::Firewalld) => "On (firewalld)",
-            Some(Firewall::Ufw) => "On (ufw)",
-            Some(Firewall::Nftables) => "On (nftables)",
-            Some(Firewall::Off) => "No firewall running",
-            Some(Firewall::Unknown) => "Unknown",
-            None => "…",
-        };
-        self.status_row(
-            group,
-            "Firewall",
-            "Switching it is not available: it needs an administrator",
-            value.into(),
-            matches!(
-                protection.map(|p| p.firewall),
-                Some(Firewall::Firewalld | Firewall::Ufw | Firewall::Nftables)
-            ),
-        );
+        self.firewall_row(group);
         let remember = self.allowed(RECENT_FILES);
         let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
@@ -463,7 +446,7 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     find("Microphone", "mic permission record"),
     find("Screen recording", "capture share"),
     find("Disk encryption", "luks"),
-    find("Firewall", "network protection"),
+    find("Firewall", "network protection block connections ports ufw firewalld ssh"),
     find("Remember recently opened files", "recent history"),
     find("Recent files", "history clear"),
     find(EMOJI_ROW, "emoji picker recent history clear smileys characters"),
@@ -482,6 +465,8 @@ pub(super) enum Action {
     /// The emoji picker's Recent.
     ClearEmoji,
     UndoEmoji,
+    /// The firewall's switch.
+    Firewall,
     /// Open Software at a listed app (its place in the list shown).
     OpenApp(usize),
 }
@@ -489,6 +474,10 @@ pub(super) enum Action {
 /// Acts on one of the page's own controls; true: the page is built again.
 pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> bool {
     match action {
+        Action::Firewall => {
+            app.turn_firewall();
+            true
+        }
         Action::Switch(key) => {
             let value = if app.allowed(key) { "off" } else { "on" };
             app.set(key, value.to_owned(), out);
@@ -573,6 +562,7 @@ pub(super) struct State {
 fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
     app.own.privacy.turned_off = false;
     app.own.privacy.emoji_cleared = None;
+    app.own.firewall.look();
     if app.jobs.offered() {
         app.ask(Ask::Grants);
         app.ask(Ask::Protection);

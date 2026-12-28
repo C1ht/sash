@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sash's own firewall: the switch in Settings > Privacy on a computer with no other
+# (docs/firewall-investigation.md; loaded and removed by sash-firewall.service).
+# Connections from outside are dropped, over IPv4 and IPv6, SSH too. One table of our own:
+# every other table is left alone. Nothing is passed on or held back between networks here,
+# so the hotspot, virtual machines and containers keep their own rules for that.
+
+destroy table inet sash_firewall
+
+table inet sash_firewall {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # Answers to what this computer asked for, and the computer itself.
+        ct state established,related accept
+        iif lo accept
+        ct state invalid drop
+
+        # Ping, and what IPv6 cannot work without (neighbours, routers).
+        meta l4proto { icmp, ipv6-icmp } accept
+        ip protocol igmp accept
+
+        # This computer's address from the network.
+        udp sport 67 udp dport 68 accept
+        ip6 saddr fe80::/10 udp dport 546 accept
+
+        # Printers and other devices by name (mDNS), only what was sent to everyone.
+        ip daddr 224.0.0.251 udp dport 5353 accept
+        ip6 daddr ff02::fb udp dport 5353 accept
+
+        # Addresses and names for those behind this computer: NetworkManager's hotspot,
+        # libvirt's virtual machines, containers.
+        udp dport 67 accept
+        ip saddr 10.42.0.0/16 meta l4proto { tcp, udp } th dport 53 accept
+        iifname { "virbr*", "podman*", "docker0", "br-*" } meta l4proto { tcp, udp } th dport 53 accept
+    }
+}

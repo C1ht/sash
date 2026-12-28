@@ -207,7 +207,10 @@ pub const PAGES: &[Page] = &[
             ("Microphone", "mic permission record"),
             ("Screen recording", "capture share"),
             ("Disk encryption", "luks"),
-            ("Firewall", "network protection"),
+            (
+                "Firewall",
+                "network protection block connections ports ufw firewalld ssh",
+            ),
             ("Remember recently opened files", "recent history"),
             ("Recent files", "history clear"),
         ],

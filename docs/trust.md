@@ -127,6 +127,12 @@ Therefore:
 - When a session sash-wm runs ends, it runs /usr/bin/systemctl (root-owned, checked like the
   list; a clean environment, no connection, fixed arguments) to stop the user's
   sash-session.target (owner, 2026-12-27; sash-wm/src/session_end.rs).
+- The firewall switch (owner, 2026-12-28): Settings asks systemd, on the system bus, to enable and
+  start or disable and stop one of three fixed names (ufw.service, firewalld.service,
+  sash-firewall.service), and to start sash-ufw.service. polkit asks for the password through Sash's
+  agent. No code of Sash's runs as root: the units run fixed commands of nft and ufw, and nothing
+  Settings says beyond the name reaches them. A program of the user's could ask for the same, and
+  would meet the same prompt (docs/firewall-investigation.md, part 4).
 - More than one copy (owner, 2026-12-16): every app above but Settings may run as
   several processes, each with its own privileged connection of the app's role (the
   same small role; nothing more is granted to a second copy). The start_* requests
