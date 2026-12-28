@@ -8905,3 +8905,24 @@ yet: no key, no server.
   `the_default_picture_is_for_who_shares_none`, Settings' `the_default_tile_follows_the_appearance`
   and `the_defaults_can_be_chosen_for_good`, and sash-shell's `default_picture` (the shipped files;
   SASH_LOOK_OUT writes the login screen on them and prints the contrast of its texts).
+
+## The accent on the lock and login screens, and a look chosen live (owner, 2026-12-28), as built
+
+- The accent was shared with the login screen and checked there already, but every `LockScreen` was
+  made with the dark theme's default accent, on the lock screen too: both were always teal.
+  `LockScreen::set_accent` now gives it the chosen one, always the dark value: the lock screen when
+  it locks and when the setting changes while it is locked, the login screen for the person chosen
+  and again when another is picked, the other displays' clocks and the picture that rises off the
+  desktop as well. None shared, or one there is no such thing as: teal.
+- What is drawn in it is in docs/design.md ("LOCK SCREEN"). The clock view has nothing in the
+  accent, so nothing changes colour from the login screen to the desktop.
+- The dock's network, sound and power picture has the theme's colours in it and was made again only
+  when the clock turned; `Dock::set_theme` makes it at once. A menu or a name open over the dock
+  when the look changes closes, as the volume indicator does; the emoji picker's skin tones and
+  label too, and its text follows the font's size.
+- Tests: sash-shell's `live_look` (six changes, four things open: every pixel as in a shell that
+  started with the look), `the_accent_follows_the_setting`, `the_accent_is_the_chosen_persons`,
+  `every_accent_is_drawn_and_can_be_read` (words 4.5:1, the ring 3:1 on the glass and the plain
+  colours, for every accent), and tools/vm/login.py's `the_accent`.
+- Known limits: over a picture the ring's contrast is not known. The questions that cover the whole
+  screen, the screenshot card and the switchers keep the look they opened in.

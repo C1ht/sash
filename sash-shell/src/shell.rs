@@ -1868,7 +1868,8 @@ impl Shell {
                 .docks
                 .iter_mut()
                 .map(|d| &mut d.dock.ui)
-                .chain([&mut self.launcher.ui]);
+                .chain([&mut self.launcher.ui])
+                .chain(self.emoji.as_mut().map(|open| &mut open.picker.ui));
             for ui in uis {
                 if font_new {
                     ui.text_changed();
@@ -1961,10 +1962,11 @@ impl Shell {
                 ctl.damage_all(surface);
             }
         }
+        let look_new = theme != self.theme || icons_new || font_new;
         if theme != self.theme {
             self.theme = theme;
             for slot in &mut self.docks {
-                slot.dock.ui.set_theme(theme);
+                slot.dock.set_theme(theme);
             }
             self.launcher.ui.set_theme(theme);
             if let Some(surface) = self.launcher_surface {
@@ -1973,8 +1975,13 @@ impl Shell {
             if let Some(surface) = self.wallpaper_surface {
                 ctl.damage_all(surface);
             }
-            // The lock's stand-in picture follows the theme.
-            self.damage_lock(ctl);
+            // The lock's stand-in picture and its accent follow the theme.
+            self.restyle_lock(ctl);
+        }
+        if look_new && (self.menu.is_some() || self.peek_surface().is_some()) {
+            // The menu that is open, and the windows and names shown over the dock, were
+            // made in the old look.
+            self.close_menu(ctl);
         }
         self.restyle_tray(ctl);
         self.restyle_banners(ctl);

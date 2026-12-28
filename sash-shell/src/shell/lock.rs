@@ -473,7 +473,8 @@ impl Shell {
             return;
         };
         if !self.lock_clocks.contains_key(&surface) {
-            let view = LockScreen::clock_view(self.loader.clone(), self.clock_shown(), look);
+            let mut view = LockScreen::clock_view(self.loader.clone(), self.clock_shown(), look);
+            view.set_accent(self.accent());
             self.lock_clocks.insert(surface, view);
         }
         if let Some(view) = self.lock_clocks.get_mut(&surface) {
@@ -646,6 +647,7 @@ impl Shell {
                 .as_ref()
                 .map_or(Look::standard(), Preset::look),
         );
+        screen.set_accent(self.accent());
         screen.set_own_picture(self.lock.picture.clone());
         self.check_account_picture();
         screen.set_animated(self.animations());
@@ -749,6 +751,25 @@ impl Shell {
             ctl.damage_all(surface);
         }
         self.refresh_lock_clocks(ctl);
+    }
+
+    /// The accent chosen in Settings.
+    pub(super) fn accent(&self) -> sash_theme::Accent {
+        crate::login_look::accent_of(self.settings.get("accent").map(String::as_str))
+    }
+
+    /// The accent may be new while it is locked: the screen shows it at once.
+    pub(super) fn restyle_lock(&mut self, ctl: &mut Ctl) {
+        let accent = self.accent();
+        for view in self
+            .lock
+            .screen
+            .iter_mut()
+            .chain(self.lock_clocks.values_mut())
+        {
+            view.set_accent(accent);
+        }
+        self.damage_lock(ctl);
     }
 
     /// The lock screen and the other monitors' clocks are drawn again.
@@ -1026,6 +1047,39 @@ mod tests {
         shell.lock_finished();
         assert!(!held(&shell));
         assert!(!shell.lock.sleep_waiting);
+    }
+
+    /// The lock screen has the accent chosen in Settings, in its dark value, from its first
+    /// picture on and when it changes while the screen is locked.
+    #[test]
+    fn the_accent_follows_the_setting() {
+        use sash_theme::{Accent, Mode};
+        use sash_ui::app::{App, Event};
+        let mut shell = Shell::new(Apps::from_entries(Vec::new()), None);
+        let mut ctl = Ctl::detached();
+        ctl.set_lock_for_tests();
+        let choose = |shell: &mut Shell, ctl: &mut Ctl, appearance: &str, accent: &str| {
+            for (key, value) in [("appearance", appearance), ("accent", accent)] {
+                let (key, value) = (key.to_owned(), value.to_owned());
+                shell.event(Event::Setting { key, value }, ctl);
+            }
+            shell.event(Event::SettingsDone, ctl);
+        };
+        let accent = |s: &LockScreen| {
+            *s.ui.theme().tokens == *sash_theme::Theme::with_accent(Mode::Dark, Accent::Blue)
+        };
+        choose(&mut shell, &mut ctl, "light", "blue");
+        shell.lock_now(&mut ctl);
+        shell.lock_clock_configured(77, (800, 600), &mut ctl);
+        assert!(accent(shell.lock.screen.as_ref().unwrap()));
+        assert!(accent(&shell.lock_clocks[&77]));
+        choose(&mut shell, &mut ctl, "light", "pink");
+        for s in shell.lock.screen.iter().chain(shell.lock_clocks.values()) {
+            let want = sash_theme::Theme::with_accent(Mode::Dark, Accent::Pink);
+            assert_eq!(s.ui.theme().tokens, want);
+        }
+        choose(&mut shell, &mut ctl, "dark", "blue");
+        assert!(accent(shell.lock.screen.as_ref().unwrap()));
     }
 
     /// The other monitors' clocks (owner, 2026-12-20): the minute turning redraws

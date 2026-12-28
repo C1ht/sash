@@ -9,8 +9,8 @@
 //! - the lock preset's `places` (or the old row's `widgets`) with the world clock's
 //!   cities, `clock` and `date`, written as the preset writes them. Never its picture's
 //!   path, its folder, or what notifications show;
-//! - settings by their own keys (`shared_key`): the appearance and accent (the stand-in
-//!   picture's colours), the interface font's size, the 24-hour clock and animations,
+//! - settings by their own keys (`shared_key`): the appearance (the stand-in picture's
+//!   colours) and the accent (those and what the lock screen draws in it), the interface font's size, the 24-hour clock and animations,
 //!   which the login screen applies to itself; night light, the cursor's size, the
 //!   pointer, key repeat and per display its scale, orientation and place, which it asks
 //!   sash-wm for.
@@ -211,6 +211,11 @@ impl LoginLook {
         theme_of(self.get("appearance"), self.get("accent"))
     }
 
+    /// The accent of the user's lock screen; none shared, or no such one: the default.
+    pub fn accent(&self) -> sash_theme::Accent {
+        accent_of(self.get("accent"))
+    }
+
     /// The file's text; empty when there is nothing to share.
     pub fn text(&self) -> String {
         let value = self.preset.value();
@@ -278,10 +283,14 @@ pub fn theme_of(appearance: Option<&str>, accent: Option<&str>) -> sash_ui::them
         Some("light") => sash_theme::Mode::Light,
         _ => sash_theme::Mode::Dark,
     };
-    let accent = accent
+    sash_ui::theme::Theme::with(mode, accent_of(accent))
+}
+
+/// The accent as the setting says it.
+pub fn accent_of(value: Option<&str>) -> sash_theme::Accent {
+    value
         .and_then(sash_theme::Accent::from_key)
-        .unwrap_or_default();
-    sash_ui::theme::Theme::with(mode, accent)
+        .unwrap_or_default()
 }
 
 /// Shares `text` (a `LoginLook::text`) as `uid`'s; empty takes the file away. On a

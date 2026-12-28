@@ -192,7 +192,7 @@ impl Shell {
     pub(super) fn restyle_emoji(&mut self, ctl: &mut Ctl) {
         let glass = self.glass();
         if let Some(open) = &mut self.emoji {
-            open.picker.ui.set_theme(self.theme);
+            open.picker.set_theme(self.theme);
             open.picker.ui.set_glass(glass);
             let surface = open.surface;
             ctl.damage_all(surface);

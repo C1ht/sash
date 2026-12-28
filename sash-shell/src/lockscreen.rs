@@ -569,7 +569,8 @@ impl LockScreen {
             .width(Size::Flex(1))
             .height(Size::Flex(1))
             .align(Align::Center);
-        // The lock screen is the same in both appearances: white text on the wallpaper.
+        // The same in both appearances: white text on the wallpaper. The accent is the
+        // user's (`set_accent`).
         let mut ui = Ui::new(root, Theme::dark(), Surface::Page);
         ui.set_overlay();
         let mut screen = Self {
@@ -904,6 +905,12 @@ impl LockScreen {
             .filter(|w| self.can_show(w.kind, &mut music))
             .copied()
             .collect()
+    }
+
+    /// The user's accent, in its dark value whatever the appearance is (the default until
+    /// it is said): the focus ring, the field's caret, and the button that is meant.
+    pub fn set_accent(&mut self, accent: tokens::Accent) {
+        self.ui.set_theme(Theme::with(tokens::Mode::Dark, accent));
     }
 
     /// Whether changes of view are animated (off at first).

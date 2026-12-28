@@ -175,10 +175,12 @@ impl Greeter {
         };
         let shown = self.clock_shown();
         let (loader, look) = (self.loader.clone(), self.look.preset.look());
-        self.clocks
+        let view = self
+            .clocks
             .entry(surface)
-            .or_insert_with(|| LockScreen::clock_view(loader, shown, look))
-            .configure(size);
+            .or_insert_with(|| LockScreen::clock_view(loader, shown, look));
+        view.set_accent(self.look.accent());
+        view.configure(size);
         ctl.damage_all(surface);
     }
 

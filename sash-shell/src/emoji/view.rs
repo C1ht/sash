@@ -731,6 +731,15 @@ impl Picker {
         });
     }
 
+    /// The look changed: what lies over the emoji was made in the old one, and goes.
+    pub fn set_theme(&mut self, theme: Theme) {
+        if *self.ui.theme() != theme {
+            self.close_strip();
+            self.hide_label();
+            self.ui.set_theme(theme);
+        }
+    }
+
     fn close_strip(&mut self) {
         if let Some(strip) = self.strip.take() {
             self.ui.remove(strip.node);

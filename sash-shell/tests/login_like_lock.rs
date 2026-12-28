@@ -58,7 +58,7 @@ enum Picture {
     Colour,
 }
 
-const CASES: [Case; 6] = [
+const CASES: [Case; 7] = [
     Case {
         name: "nothing-chosen",
         preset: "desktop=on",
@@ -70,6 +70,12 @@ const CASES: [Case; 6] = [
         preset: "date=off",
         settings: &[("appearance", "light"), ("accent", "blue")],
         picture: Picture::None,
+    },
+    Case {
+        name: "purple-accent",
+        preset: "desktop=on",
+        settings: &[("accent", "purple")],
+        picture: Picture::Drawn,
     },
     Case {
         name: "widgets-top",
@@ -166,6 +172,7 @@ fn lock_views(
             .find(|(k, _)| *k == key)
             .map(|(_, v)| *v)
     };
+    s.set_accent(login_look::accent_of(get("accent")));
     let theme = login_look::theme_of(get("appearance"), get("accent"));
     let (from, to) = sash_shell::wallpaper::stand_in(theme.tokens);
     let draw = |s: &mut LockScreen| {

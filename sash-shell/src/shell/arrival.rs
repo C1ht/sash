@@ -141,7 +141,8 @@ impl Shell {
         arriving.paper = Some(paper);
         for output in outputs {
             let look = arriving.look.preset.look();
-            let view = LockScreen::clock_view(self.loader.clone(), Shown::clock(), look);
+            let mut view = LockScreen::clock_view(self.loader.clone(), Shown::clock(), look);
+            view.set_accent(arriving.look.accent());
             let surface = ctl.create_layer(arrival_spec(output));
             arriving.views.insert(surface, view);
         }

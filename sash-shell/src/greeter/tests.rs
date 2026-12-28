@@ -483,6 +483,71 @@ fn the_chosen_users_keyboard_layout_is_used() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The accent is the chosen person's, from what their shell shares, and changes with who is
+/// picked; none shared, or one there is no such thing as, is the default. Always the dark
+/// value: the login screen is dark in either appearance.
+#[test]
+fn the_accent_is_the_chosen_persons() {
+    use sash_theme::{Accent, Mode as Look};
+    let root = memory_dir("accent");
+    let uid = crate::login_background::own_uid().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let start = |look: &str| {
+        crate::login_look::share(&root, uid, look).unwrap();
+        let mut people = accounts();
+        people[0].uid = uid;
+        people[1].uid = uid.wrapping_add(1);
+        let mut g = Greeter::new(people, sessions(), None, None)
+            .with_animations(false)
+            .with_backgrounds(Some(root.clone()));
+        let mut ctl = Ctl::detached();
+        g.start(&mut ctl);
+        lay_out(&mut g, &mut ctl, (1024, 640));
+        (g, ctl)
+    };
+    let accent = |g: &Greeter| g.screen.as_ref().unwrap().ui.theme().tokens.accent;
+    let drawn = |g: &mut Greeter, accent: Accent| {
+        let mut pixels = vec![0; 1024 * 640 * 4];
+        let all = Rect::new(0, 0, 1024, 640);
+        g.draw_screen(&mut Canvas::new(&mut pixels, 1024, 640, all).unwrap());
+        let [r, gr, b, _] = accent.color(Look::Dark).rgba8();
+        pixels.chunks(4).filter(|p| p[..3] == [r, gr, b]).count()
+    };
+    let (mut g, mut ctl) = start("appearance=light\naccent=blue\n");
+    assert_eq!(accent(&g), Accent::Blue.color(Look::Dark));
+    give(&mut g, &mut ctl, Input::Text("w".into()));
+    assert!(
+        drawn(&mut g, Accent::Blue) > 100,
+        "the ring round the field"
+    );
+    assert_eq!(drawn(&mut g, Accent::Teal), 0);
+    let pick = |g: &mut Greeter, ctl: &mut Ctl, name: &str| {
+        press(g, ctl, "User");
+        let id = choice(g, name);
+        g.screen.as_mut().unwrap().ui.set_focus(Some(id));
+        give(g, ctl, Input::Key(Key::Enter));
+    };
+    pick(&mut g, &mut ctl, "bob");
+    assert_eq!(accent(&g), Accent::Teal.color(Look::Dark), "none shared");
+    assert!(drawn(&mut g, Accent::Teal) > 100);
+    assert_eq!(drawn(&mut g, Accent::Blue), 0);
+    pick(&mut g, &mut ctl, "Alice Example");
+    assert_eq!(accent(&g), Accent::Blue.color(Look::Dark), "back to theirs");
+    // A file from before the accent was shared, and values that are none. (Not the clock's
+    // form: that is the process's, and other tests draw a clock.)
+    for look in [
+        "cursor.size=36\n",
+        "accent=no-such\n",
+        "accent=\n",
+        "accent=#FF0000\n",
+    ] {
+        let (g, _) = start(look);
+        assert_eq!(accent(&g), Accent::Teal.color(Look::Dark), "{look:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// sash-dm going away: nothing more can log in, and the greeter leaves without having
 /// started anything (it exits with an error).
 #[test]

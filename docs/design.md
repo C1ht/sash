@@ -1677,6 +1677,10 @@ and the rest hide, any key or click shows them again):
   the newest apps first), "N new notification(s)" and the newest's time; the icon only
   by theme name, never a notification's own picture; no cards with Do not disturb.
 - Same in both appearances (white text on the wallpaper).
+- The accent is the one chosen in Settings, in its dark value in both appearances (owner,
+  2026-12-28). Drawn in it, here and on the login screen: the ring round what has the keyboard
+  (the password field, a button), the field's caret, the button that is meant (Restart, Power
+  off), and the login screen's chosen person and session. All else is white on glass.
 - The media card (owner, 2026-12-14, the export with the media card; CLAUDE.md, "The
   media card"), 8 under the notification cards (or alone), the 55 space under it, in
   both views:
@@ -1750,7 +1754,7 @@ own.
 
 - What it is drawn from: the user's lock preset (the widgets in their places, the world
   clock's cities, the clock's place, the date or not), their picture as the lock screen
-  draws it (blurred, a plain colour, or the file), the appearance and accent (the stand-in
+  draws it (blurred, a plain colour, or the file), their accent, the appearance (the stand-in
   gradient without a picture), the 24-hour clock and the interface font's size, all as
   their shell shares them in /var/lib/sash/greeter/<uid>/. Nothing shared: the lock
   screen with nothing chosen.

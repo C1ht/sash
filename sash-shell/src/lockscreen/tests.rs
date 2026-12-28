@@ -291,6 +291,68 @@ fn login_screen() -> LockScreen {
     login
 }
 
+/// Each accent is drawn in its dark value and nothing of the default is left, on the lock
+/// and the login screen: the ring round the field, the button that is meant, the person
+/// chosen. Its words keep 4.5:1; the ring 3:1 on the glass and every plain colour the lock
+/// screen may have.
+#[test]
+fn every_accent_is_drawn_and_can_be_read() {
+    use tokens::{Accent, Mode as Appearance, contrast};
+    let count = |s: &mut LockScreen, accent: Accent| {
+        let (w, h) = (1280u32, 800u32);
+        s.configure((w, h));
+        s.ui.advance(Duration::from_secs(9));
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let mut c = Canvas::new(&mut pixels, w, h, Rect::new(0, 0, w as i32, h as i32)).unwrap();
+        let grey = sash_ui::Color {
+            r: 40,
+            g: 40,
+            b: 40,
+            a: 255,
+        };
+        s.draw(&mut c, Wallpaper::StandIn(grey, grey));
+        let [r, g, b, _] = accent.color(Appearance::Dark).rgba8();
+        pixels.chunks(4).filter(|p| p[..3] == [r, g, b]).count()
+    };
+    let glass = tokens::Color::hex(tokens::LOCK_GLASS.rgb);
+    for accent in Accent::ALL {
+        let mut lock = screen(Mode::Active);
+        lock.set_accent(accent);
+        assert!(
+            count(&mut lock, accent) > 100,
+            "{accent:?}: the field's ring"
+        );
+        press(&mut lock, "Restart");
+        assert_eq!(lock.mode(), Mode::Confirm(Power::Restart));
+        assert!(count(&mut lock, accent) > 1000, "{accent:?}: Restart");
+        let mut login = login_screen();
+        login.set_accent(accent);
+        press(&mut login, "User");
+        assert_eq!(login.mode(), Mode::Users);
+        assert!(count(&mut login, accent) > 1000, "{accent:?}: the person");
+        if accent != Accent::Teal {
+            for s in [&mut lock, &mut login] {
+                assert_eq!(count(s, Accent::Teal), 0, "{accent:?}: teal is left");
+            }
+        }
+        let t = *lock.ui.theme().tokens;
+        assert_eq!(t.mode, Appearance::Dark);
+        assert!(contrast(t.on_accent, t.accent) >= 4.5, "{accent:?}: words");
+        for (what, under) in [
+            ("the glass", glass),
+            ("dark", tokens::LOCK_COLOUR_DARK),
+            ("graphite", tokens::LOCK_COLOUR_GRAPHITE),
+            ("teal", tokens::LOCK_COLOUR_TEAL),
+            ("blue", tokens::LOCK_COLOUR_BLUE),
+            ("plum", tokens::LOCK_COLOUR_PLUM),
+            ("ember", tokens::LOCK_COLOUR_EMBER),
+        ] {
+            let ratio = contrast(t.accent, under);
+            assert!(ratio >= 3.0, "{accent:?} on {what}: {ratio:.2}");
+        }
+    }
+}
+
 /// Escape empties the field on the screen too, at once (found in the test guest,
 /// 2026-12-26: the dots and the caret stayed until something else was drawn), and no
 /// other key leaves anything old behind.

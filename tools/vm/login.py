@@ -29,6 +29,8 @@ WORK = os.path.join(vmlib.CACHE, "login")
 DISK = os.path.join(vmlib.CACHE, "guest", "guest.qcow2")
 # The two halves of alice's picture, and where to look for them (1920 x 1200).
 LEFT, RIGHT = (150, 40, 90), (40, 90, 150)
+# The accents sash-theme draws in the dark look: hers, and the default (his).
+PURPLE, TEAL = (0xA7, 0x8B, 0xFA), (0x5E, 0xC4, 0xBE)
 SPOTS = ((300, 600), (1600, 600))
 TRY = "sash-dm-try"
 SERVICE = "sash-dm"
@@ -260,7 +262,8 @@ def set_up():
     picture("/home/alice/picture.png", "alice")
     run("install -d -o alice -g alice -m 700 /home/alice/.local /home/alice/.local/state "
         "/home/alice/.local/state/sash; "
-        "echo wallpaper=/home/alice/picture.png > /home/alice/.local/state/sash/settings; "
+        "printf 'wallpaper=/home/alice/picture.png\\naccent=purple\\n' "
+        "> /home/alice/.local/state/sash/settings; "
         "chown alice: /home/alice/.local/state/sash/settings")
 
 
@@ -564,6 +567,45 @@ def another_person():
     log_out("bob", "the other person logs out")
 
 
+def the_accent():
+    """The login screen has the chosen person's accent, the lock screen the user's own."""
+    def drawn(colour, picture):
+        data = picture[2]
+        return sum(near(data[i:i + 3], colour, 2) for i in range(0, len(data), 3))
+
+    def screen(title, colour, other):
+        now = until(lambda: (p := look()) and drawn(colour, p) > 100 and p, 5) or look()
+        shot(f"accent-{title.replace(' ', '-')}")
+        check(f"the accent: {title}", drawn(colour, now) > 100 and drawn(other, now) == 0,
+              f"{drawn(colour, now)} pixels in it, {drawn(other, now)} in the other")
+
+    log_in("alice", 7, "with an accent of her own")
+    # What she shares is written a moment after the settings came.
+    time.sleep(3)
+    vm.keys("meta_l", "l")
+    time.sleep(2)
+    vm.keys("spc")
+    screen("the lock screen", PURPLE, TEAL)
+    vm.type_text("pwalice\n")
+    time.sleep(2)
+    log_out("alice", "logging out with an accent")
+    time.sleep(1.5)
+    vm.keys("spc")
+    screen("her login screen", PURPLE, TEAL)
+    click(140, 1161)
+    time.sleep(0.7)
+    shot("accent-people")
+    click(193, 1161)
+    screen("the other person", TEAL, PURPLE)
+    click(140, 1161)
+    time.sleep(0.7)
+    click(193, 1161)
+    time.sleep(0.7)
+    shot("accent-people-again")
+    # To the clock again, as the next part finds it.
+    vm.keys("esc")
+
+
 def quick_switch():
     """Another console right after the password: the person stays there."""
     type_password("pwbob")
@@ -671,8 +713,8 @@ def main():
                 globals()[part]()
             journals("journal-by-hand.txt")
             return
-        for part in (self_check, by_hand, the_reserve, the_slide, the_plain_way, none_free, another_person,
-                     quick_switch, stopping, safety_timer, killed):
+        for part in (self_check, by_hand, the_reserve, the_slide, the_accent, the_plain_way,
+                     none_free, another_person, quick_switch, stopping, safety_timer, killed):
             print(f"== {part.__name__}", flush=True)
             part()
         journals("journal-by-hand.txt")

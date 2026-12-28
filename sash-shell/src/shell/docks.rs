@@ -70,6 +70,22 @@ impl Shell {
         self.docks.iter().map(|d| (d.output, d.surface)).collect()
     }
 
+    /// What is open beside the tray's popup, its surface and its size now: the main dock,
+    /// the launcher (sized by the compositor) and quick settings or the clock panel (tests).
+    pub fn panels_for_tests(&self) -> Vec<(&'static str, SurfaceId, (u32, u32))> {
+        let dock = self.docks[0]
+            .surface
+            .map(|s| ("dock", s, self.docks[0].size));
+        let launcher = self.launcher_surface.filter(|_| self.launcher_shown());
+        let popover = self
+            .popover_surface
+            .map(|s| ("popover", s, self.popover_size));
+        dock.into_iter()
+            .chain(launcher.map(|s| ("launcher", s, (0, 0))))
+            .chain(popover)
+            .collect()
+    }
+
     /// The connector of dock `k`'s monitor, when told (tests).
     pub fn dock_connector_for_tests(&self, k: usize) -> Option<String> {
         let output = self.docks.get(k)?.output?;

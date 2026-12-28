@@ -1032,6 +1032,11 @@ impl Ctl {
         (self.text_editor_bound, self.files_bound) = (true, true);
     }
 
+    /// A detached Ctl can lock the session (apps' tests).
+    pub fn set_lock_for_tests(&mut self) {
+        self.lock_bound = true;
+    }
+
     /// A detached Ctl's `surface` is on a display of `scale` (apps' tests).
     pub fn set_scale_for_tests(&mut self, surface: SurfaceId, scale: f64) {
         self.scales.insert(surface, scale);

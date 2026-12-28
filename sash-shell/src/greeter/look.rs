@@ -129,6 +129,7 @@ impl Greeter {
             self.look.preset.look(),
         );
         screen.set_preset(&self.look.preset);
+        screen.set_accent(self.look.accent());
         screen
     }
 
@@ -173,6 +174,8 @@ impl Greeter {
         let animated = self.animations();
         if let Some(screen) = &mut self.screen {
             screen.set_preset(&self.look.preset);
+            // Theirs also when nothing else of the look is new.
+            screen.set_accent(self.look.accent());
             screen.set_animated(animated);
         }
         self.remake_clocks(ctl);

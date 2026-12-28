@@ -1160,6 +1160,13 @@ impl Dock {
         self.sync_lit();
     }
 
+    /// The look changed: the status button's picture has the theme's colours in it, the
+    /// rest is drawn in the new ones by itself.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.ui.set_theme(theme);
+        self.sync_status();
+    }
+
     /// The status button's picture (drawn again only when the state or the theme's
     /// colours changed) and its name.
     fn sync_status(&mut self) {
