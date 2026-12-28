@@ -1070,7 +1070,7 @@ true""")
 
 
 # The firewall's switch on its page, opened by a search, alone on the display.
-SWITCH = (1377, 640)
+SWITCH = (1360, 699)
 # The firewall switch: another computer on the network, and a phone on the hotspot, are network
 # namespaces of the guest at the end of a virtual cable.
 COMPUTER = r"""import socket, struct, threading, time
@@ -1344,8 +1344,9 @@ def firewall_switch():
         shot(name)
 
     def forget():
-        """polkit asks again: its yes was for a Settings that is gone."""
-        run("systemctl restart polkit")
+        """polkit asks again, and Arch's count of wrong passwords (three, cancelled ones too, and
+        the account waits ten minutes) starts from nothing."""
+        run(f"systemctl restart polkit; faillock --user {WHO} --reset")
         time.sleep(3)
 
     def press(name, on):
@@ -1429,6 +1430,11 @@ def firewall_switch():
           and "ENABLED=yes" in run("cat /etc/ufw/ufw.conf"))
     blocked("ufw switched on")
     run("systemctl enable --now sash-firewall")
+    check("Sash's rules stay out while ufw is on", unit("sash-firewall") == ["enabled", "inactive"])
+    # Both, as when ufw is turned on by hand after Sash's.
+    run("systemctl stop ufw; systemctl disable ufw; systemctl start sash-firewall; "
+        "systemctl enable --now ufw")
+    check("two on", unit("sash-firewall") == unit("ufw") == ["enabled", "active"])
     privacy("73-two")
     forget()
     press("74-one-of-two-off", False)
@@ -1501,8 +1507,9 @@ def removed_while_on():
     run("systemctl disable --now sash-firewall")
     out, status = vm.run(text, 300)
     check("then it removes Sash", status == 0 and not run("pacman -Qq | grep ^sash"), out[-200:])
-    check("nothing of the firewall is left", not run(
-        "find /etc/systemd /usr/lib/sash -name '*firewall*'; nft list tables | grep sash"))
+    left = run("find /etc/systemd /usr/lib/sash -name '*firewall*' 2> /dev/null; "
+               "nft list tables | grep sash")
+    check("nothing of the firewall is left", not left, left)
 
 
 # Each on a computer of its own.

@@ -9019,3 +9019,7 @@ yet: no key, no server.
   Arch's links (multi-user.target).
 - Tests: sash-settings' `firewall` (a stand-in systemd on a private bus, made-up files), `look` and
   `network`; in the Arch guest `tools/vm/arch.py`, runs "firewall-rules" and "firewall".
+  Seen there: one password for each press; cancelled, wrong or later than 25 s changes nothing.
+- Arch locks an account for ten minutes after three wrong passwords, and a password prompt that is
+  cancelled counts as one (seen in the guest: one wrong and two cancelled). True of every prompt of
+  Sash's polkit agent, not only this one; not changed here.

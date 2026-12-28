@@ -4,7 +4,7 @@
 
 Settings > Privacy has a Firewall row that only shows a state. This is how it can become a
 working switch, "Blocks connections you did not start", on Arch and systems based on it. It
-follows docs/system-settings-investigation.md, section 1 (Debian 13, read-only). No code yet.
+follows docs/system-settings-investigation.md, section 1 (Debian 13, read-only).
 
 Marks: **[S]** read in a source or package, listed at the end. **[I]** follows from those
 sources, not tried. Nothing was switched, started or tried, and no firewall state of any real
