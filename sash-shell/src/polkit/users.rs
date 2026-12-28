@@ -153,6 +153,14 @@ pub fn requester(
     (!trimmed.is_empty()).then(|| sash_text::ClientText::new(trimmed))
 }
 
+/// Whether the process that asked polkit is systemd or one of its services, by its name:
+/// they wait for the answer for a limited time only.
+pub fn is_systemd(pid: Option<&str>, read: &dyn Fn(u32) -> Option<Vec<u8>>) -> bool {
+    pid.and_then(|p| p.parse().ok())
+        .and_then(read)
+        .is_some_and(|comm| comm.starts_with(b"systemd"))
+}
+
 /// Reads `/proc/<pid>/comm` (the real system; tests inject their own reader).
 pub fn read_comm(pid: u32) -> Option<Vec<u8>> {
     use std::io::Read;

@@ -63,6 +63,17 @@ pub enum Mode {
     Spawn(PathBuf),
 }
 
+impl Mode {
+    /// Whether there is a helper to start.
+    pub fn is_there(&self) -> bool {
+        match self {
+            Mode::Auto => Path::new(SOCKET).exists() || Path::new(PROGRAM).exists(),
+            #[cfg(test)]
+            Mode::Socket(path) | Mode::Spawn(path) => path.exists(),
+        }
+    }
+}
+
 /// Parses one line (without its newline).
 pub fn parse(line: &[u8]) -> Line {
     let text = |prefix: &[u8]| line.strip_prefix(prefix).map(compress);
@@ -256,7 +267,7 @@ impl Session {
                 writer: Box::new(stdin),
                 closer: Closer::Child(child.clone()),
             };
-            session.close();
+            session.close(false);
             if spawned.is_err() {
                 reap(&child);
             }
@@ -280,12 +291,14 @@ impl Session {
 
     /// Ends the conversation: the socket is shut down, or the helper this agent
     /// started is killed (by its own handle, never by name); its reader thread then
-    /// reaps it.
-    pub fn close(self) {
+    /// reaps it. One that was `answered` is not killed: PAM looks at that password to
+    /// the end, so a wrong one is counted however fast the prompt was closed.
+    pub fn close(self, answered: bool) {
         match &self.closer {
             Closer::Socket(s) => {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             }
+            Closer::Child(_) if answered => {}
             Closer::Child(child) => {
                 let _ = child.lock().unwrap().kill();
             }

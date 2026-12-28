@@ -928,10 +928,25 @@ HELPER = "systemctl is-active polkit-agent-helper.socket"
 UNIT = "systemctl show sash-update -p ActiveState --value"
 
 
+def corner():
+    """The wallpaper in the gap at the top left, where no window is."""
+    w, _, pixels = picture()
+    return sum(pixels[3 * (5 * w + 5):][:3])
+
+
+bright = 0
+
+
+def nobody_asks():
+    """Remembers what the corner looks like with no prompt over the desktop."""
+    global bright
+    bright = corner()
+
+
 def asked():
-    """polkit's helper runs for as long as the prompt waits for a password."""
-    return run("systemctl list-units --no-legend --plain --state=activating,active "
-               "'polkit-agent-helper@*.service'")
+    """The password prompt shows: it dims the whole display. (polkit's helper runs only while
+    a password is looked at.)"""
+    return corner() < 0.8 * bright
 
 
 def updates(name, wait=8):
@@ -944,6 +959,7 @@ def updates(name, wait=8):
     time.sleep(1.5)
     vm.type_text("\n")
     time.sleep(wait)
+    nobody_asks()
     shot(name)
 
 
@@ -1422,33 +1438,134 @@ def firewall_rules():
 
 
 
+def privacy(name, words="firewall"):
+    """The page, opened anew; the search leaves the row in sight and outlined."""
+    run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
+    time.sleep(1)
+    vm.keys("meta_l", "spc")
+    time.sleep(1.5)
+    vm.type_text(words)
+    time.sleep(1.5)
+    vm.type_text("\n")
+    time.sleep(4)
+    nobody_asks()
+    shot(name)
+
+
+def forget():
+    """The guest only, between two tries: polkit asks again, and Arch's count of wrong
+    passwords (at three the account waits ten minutes) starts from nothing."""
+    run(f"systemctl restart polkit; faillock --user {WHO} --reset")
+    time.sleep(3)
+
+
+def counted():
+    """How many wrong passwords Arch has counted."""
+    return int(run(f"faillock --user {WHO} | grep -c ' V$'") or 0)
+
+
+# What counts as a wrong password: an answer that was one, nothing else.
+RIGHT_COUNTS = {"empty": 1, "wrong": 1}
+
+
+def prompt_counts():
+    """What pam_faillock counts for each way the password prompt can end, with polkit's helper
+    started by its socket and, as before polkit 127, by its setuid bit. Needs `person_first`."""
+    table = []
+
+    def settings():
+        privacy("50-page")
+        click(*SWITCH)
+
+    def pkexec():
+        run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
+        time.sleep(1)
+        vm.keys("meta_l", "ret")
+        time.sleep(4)
+        nobody_asks()
+        vm.type_text("pkexec id -u\n")
+
+    def case(way, name, ask, end, seconds=4):
+        forget()
+        ask()
+        there = until(asked, 10)
+        time.sleep(1)
+        before = counted()
+        end()
+        time.sleep(seconds)
+        shot(f"51-{way}-{name.replace(' ', '-')}")
+        ended = counted()
+        if asked():
+            vm.keys("esc")
+            time.sleep(3)
+        after = counted()
+        table.append((way, name, before, ended, after))
+        want = RIGHT_COUNTS.get(name, 0)
+        check(f"{way}, {name}: asked, and {want} counted", there and before == 0
+              and ended == after == want, f"before {before}, after it {ended}, prompt gone {after}")
+
+    def cancel():
+        vm.keys("tab")
+        time.sleep(0.5)
+        vm.keys("ret")
+
+    def lock():
+        vm.keys("meta_l", "l")
+        time.sleep(3)
+        vm.keys("spc")
+        time.sleep(1)
+        vm.keys("ret")
+        time.sleep(2)
+        shot("52-locked")
+        while_locked.append(counted())
+        vm.type_text(f"{WHO}\n")
+
+    while_locked = []
+    log_in_first()
+    for way in ("socket", "setuid"):
+        if way == "setuid":
+            run("systemctl stop polkit-agent-helper.socket; rm -f /run/polkit/agent-helper.socket; "
+                "chmod u+s /usr/lib/polkit-1/polkit-agent-helper-1")
+        case(way, "Cancel", settings, cancel)
+        case(way, "Escape", settings, lambda: vm.keys("esc"))
+        case(way, "Escape, pkexec", pkexec, lambda: vm.keys("esc"))
+        case(way, "left for 32 s", settings, lambda: None, 32)
+        case(way, "Settings ends", settings, lambda: run("kill $(pidof sash-settings)"))
+        case(way, "pkexec ends", pkexec, lambda: run("kill $(pidof pkexec)"))
+        case(way, "the screen locks", settings, lock)
+        case(way, "the shell ends", settings, lambda: run(f"kill {pid('sash-shell')}"), 8)
+        case(way, "empty", pkexec, lambda: vm.keys("ret"))
+        case(way, "wrong", pkexec, lambda: vm.type_text("wrong\n"))
+        case(way, "right", pkexec, lambda: vm.type_text(f"{WHO}\n"))
+    print(f"      locked, Enter in its empty field: {while_locked}")
+    print("      helper        the prompt          before  after it  prompt gone")
+    for way, name, *counts in table:
+        print(f"      {way:12}  {name:18}  {counts[0]:6}  {counts[1]:8}  {counts[2]:11}")
+    said = run("journalctl -b -o cat --no-pager -t sash-shell -t sash-wm; "
+               f"cat /home/{WHO}/.local/state/sash/logs/*.log")
+    check("no password and no user name in Sash's log", not re.search(r"wrong|agent-helper", said))
+
+
+def login_counts():
+    """The login screen, looked at and left: sash-dm's worker asks PAM before anybody types."""
+    log_out()
+    works(f"{PACMAN} -S sash-dm", "pacman -S sash-dm")
+    forget()
+    try_login_screen()
+    vm.keys("spc")
+    time.sleep(3)
+    shot("55-login-screen")
+    shown = counted()
+    run("systemctl stop sash-dm-try", 60)
+    time.sleep(3)
+    check("the login screen, nobody types, sash-dm ends: nothing counted",
+          (shown, counted()) == (0, 0), f"{shown} {counted()}")
+    vm.keys("ctrl", "alt", "f3")
+
+
 def firewall_switch():
     """The switch in Settings: each kind of firewall, the password and how it is not given.
     Needs `person_first` before it."""
-    prompt = "systemctl list-units --no-legend --plain --state=activating,active 'polkit-agent-helper@*.service'"
-    prompts = 0
-
-    def asked():
-        return run(prompt)
-
-    def privacy(name, words="firewall"):
-        """The page, opened anew; the search leaves the row in sight and outlined."""
-        run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
-        time.sleep(1)
-        vm.keys("meta_l", "spc")
-        time.sleep(1.5)
-        vm.type_text(words)
-        time.sleep(1.5)
-        vm.type_text("\n")
-        time.sleep(4)
-        shot(name)
-
-    def forget():
-        """polkit asks again, and Arch's count of wrong passwords (three, cancelled ones too, and
-        the account waits ten minutes) starts from nothing."""
-        run(f"systemctl restart polkit; faillock --user {WHO} --reset")
-        time.sleep(3)
-
     def press(name, on):
         """The switch, one password, and no second question."""
         click(*SWITCH)
@@ -1627,6 +1744,7 @@ RUNS = {
     "hand": (by_hand, first_start, new_kernel_waits, button_ready, restart_first, new_kernel),
     "settings": (install_before, first_start, settings_update),
     "firewall-rules": (firewall_rules,),
+    "prompt": (install, first_start, person_first, prompt_counts, login_counts),
     "firewall": (install, first_start, person_first, firewall_switch, removed_while_on),
 }
 # It follows a movement of 233 ms: with nothing beside it, at the end.
