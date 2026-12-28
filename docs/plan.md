@@ -8965,8 +8965,11 @@ yet: no key, no server.
 - The password prompt needs an account polkit counts as an administrator (group `wheel` on Arch),
   and polkit from before the last start of the computer: its helper's socket starts then. Where polkit
   came with Sash (a bare Arch, no desktop before), every password prompt is refused until the first
-  restart, or until `systemctl start polkit-agent-helper.socket`; the page then says "Nothing was
-  updated", which does not help. Nothing of ours starts it (install scripts never do). Settings is
+  restart, or until `systemctl start polkit-agent-helper.socket`. tools/get-sash.sh starts it once
+  after installing (owner, 2026-12-28), never enables it, and says to restart when that fails; the
+  packages' install scripts and tools/install-sash.sh start nothing. Who installed by hand is told
+  "Restart the computer first": said only after a refusal, when the unit is installed, its socket
+  is not there and the helper is not setuid (polkit 126). Settings is
   a unit of the user's systemd, so polkit looks for the prompt in the user's first login: with an
   older login open elsewhere nobody is asked, and Settings says so. systemd waits 25 s for the
   password, then the start is forgotten: said too. The prompt stays open; a password typed there
@@ -8992,5 +8995,6 @@ yet: no key, no server.
 - Tests: sash-settings' `system_update` (stand-in programs in a scratch folder, a stand-in systemd
   on a private bus) and `look` (`updating_the_system`, `what_the_system_update_says`, seven
   goldens); in the Arch guest `tools/vm/arch.py`, runs "settings", "button" (a new
-  install, and an update that brings a new kernel), "updated" (from the version before) and "bare"
-  (polkit came with Sash).
+  install, and an update that brings a new kernel), "updated" (from the version before), "bare"
+  (polkit came with Sash: the button at once) and "hand" (the same with pacman by hand: a restart
+  first). tools/test-release.sh runs the script with a stand-in for systemctl.

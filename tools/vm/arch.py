@@ -239,7 +239,7 @@ def page(section):
     """Runs the commands of one part of docs/try-sash.md as the person, as the page has them;
     only the questions are answered for it, always with yes."""
     text = open(os.path.join(ROOT, "docs/try-sash.md")).read()
-    text = text.replace("ADDRESS", PACKAGES).replace(GITHUB, SCRIPTS)
+    text = text.replace("FINGERPRINT", fingerprint()).replace("ADDRESS", PACKAGES).replace(GITHUB, SCRIPTS)
     part = re.search(rf"^## {section}\..*?(?=^## |\Z)", text, re.M | re.S)[0]
     for block in re.findall(r"^```sh\n(.*?)^```", part, re.M | re.S):
         for line in block.splitlines():
@@ -314,12 +314,17 @@ def install_before():
     install("first")
 
 
-def install(folder="own"):
+def by_hand():
+    install(section=7)
+    check("nothing started polkit's helper", run(HELPER) == "inactive", run(HELPER))
+
+
+def install(folder="own", section=1):
     offer(folder)
     serve()
     enabled = "find /etc/systemd -type l | sort"
     before = run(enabled)
-    page(1)
+    page(section)
     if run("pacman -Qq sash-desktop 2> /dev/null") != "sash-desktop":
         sys.exit("Sash is not installed: nothing more to try")
     print("     ", run("grep ^Total /tmp/out | tr -s ' ' | paste -sd' '"))
@@ -329,7 +334,7 @@ def install(folder="own"):
           len(got) == 12 and "sash-keyring" in got and "sash-dm" not in got and "oo7" in got
           and "pipewire-pulse" in got, " ".join(got))
     new = set(run(enabled).split()) - set(before.split())
-    check("nothing of Sash's was switched on", not any("sash" in n for n in new),
+    check("nothing of Sash's was switched on", not any("sash" in n or "polkit" in n for n in new),
           "by other packages: " + " ".join(sorted(os.path.basename(n) for n in new)))
 
 
@@ -919,6 +924,7 @@ def switch():
 EVERYTHING, AGAIN = (1307, 197), (1328, 197)
 
 
+HELPER = "systemctl is-active polkit-agent-helper.socket"
 UNIT = "systemctl show sash-update -p ActiveState --value"
 
 
@@ -1123,17 +1129,26 @@ def button_ready():
     updates("50-ready", 15)
 
 
-def polkit_just_installed():
-    """Known limit: where polkit came with Sash, nobody can type a password before a restart, or
-    before its helper's socket runs."""
+def helper_started():
+    """polkit came with Sash, and the script started its helper."""
     run(f"usermod -aG wheel {WHO}")
-    socket = "systemctl is-active polkit-agent-helper.socket"
-    check("polkit's helper is not there yet", run(socket) == "inactive", run(socket))
+    state = run(f"{HELPER}; systemctl is-enabled polkit-agent-helper.socket").split()
+    check("polkit's helper runs, and was not switched on", state == ["active", "static"], str(state))
+
+
+def restart_first():
+    """polkit came with Sash by hand: no password can be given before a restart, and the page
+    says so. After it the button works."""
+    run(f"usermod -aG wheel {WHO}")
     click(*EVERYTHING)
     time.sleep(5)
-    shot("56-before-a-restart")
+    shot("56-restart-first")
     check("nothing starts", run(UNIT) == "inactive")
-    run("systemctl start polkit-agent-helper.socket")
+    restart()
+    check("the helper runs after it", run(HELPER) == "active", run(HELPER))
+    start_sash()
+    check("the desktop", desktop("57-restarted"))
+    button_ready()
 
 
 def new_kernel():
@@ -1165,8 +1180,8 @@ RUNS = {
     "button": (ordinary, install, older_kernel, button_ready, new_kernel),
     "updated": (ordinary, install_before, first_start, update, new_kernel_waits, button_ready,
                 new_kernel),
-    "bare": (install, first_start, new_kernel_waits, button_ready, polkit_just_installed,
-             new_kernel),
+    "bare": (install, helper_started, first_start, new_kernel_waits, button_ready, new_kernel),
+    "hand": (by_hand, first_start, new_kernel_waits, button_ready, restart_first, new_kernel),
     "settings": (install_before, first_start, settings_update),
 }
 # It follows a movement of 233 ms: with nothing beside it, at the end.

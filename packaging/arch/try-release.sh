@@ -366,6 +366,23 @@ pacman -Rns --noconfirm oo7 > /tmp/said 2>&1
 useradd -m tester
 echo "tester ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/tester
 # GitHub's place: another server than the packages'.
+# The stand-in for systemd: polkit's unit is there when /tmp/unit is, and /tmp/active says it runs.
+cat > /usr/local/bin/systemctl << 'P'
+#!/bin/sh
+echo "$*" >> /tmp/systemctl
+case "$*" in
+    "cat polkit-agent-helper.socket") [ -e /tmp/unit ] ;;
+    "is-active --quiet polkit-agent-helper.socket") [ -e /tmp/active ] ;;
+    "start polkit-agent-helper.socket") [ "$(id -u)" = 0 ] && [ ! -e /tmp/broken ] && touch /tmp/active ;;
+    "reload ssh") kill -HUP "$(cat /run/sshd.pid)" && sleep 0.5 ;;
+    *) exit 1 ;;
+esac
+P
+touch /tmp/unit /tmp/systemctl && chmod 666 /tmp/systemctl
+started() { # what it asked systemd to do since the last time, but for looking
+    grep -vE '^(cat|is-active|is-enabled) ' /tmp/systemctl | tr '\n' ' '
+    : > /tmp/systemctl
+}
 mkdir /tmp/github && cp $tree/tools/get-sash.sh /tmp/github/
 (cd /tmp/github && exec python3 -m http.server 8091 > /dev/null 2>&1) &
 sleep 1
@@ -408,16 +425,23 @@ works "the page's command, in bash" tester_types bash
 grep -c 'Enter a number' /tmp/said > /tmp/asked
 is "installed" "$(installed)" 0.0.9-1
 is "with oo7 and no other keyring, and pacman asked for none" "$(pacman -Qq oo7) $(pacman -Qq gnome-keyring 2> /dev/null) $(cat /tmp/asked)" "oo7  0"
+is "polkit's helper was started once, never switched on" "$(started)" "start polkit-agent-helper.socket "
 is "only our three lines were added" "$(diff /tmp/conf /etc/pacman.conf | grep '^[<>]' | tr '\n' ' ')" ">  > [sash] > SigLevel = Required > Server = http://packages.test:8090/x86_64 "
 is "the copy is the file from before" "$(cmp /tmp/conf /etc/pacman.conf.before-sash && echo same)" same
 works "a second run, with a new address" get 'yes\n\n' $new
+is "the helper runs already: left alone" "$(started)" ""
 is "still one section, with the new address" "$(grep -c '^\[sash\]' /etc/pacman.conf) $(pacman-conf --repo sash Server)" "1 $new/x86_64"
 is "the copy is still the file from before" "$(cmp /tmp/conf /etc/pacman.conf.before-sash && echo same)" same
 sed -i '/^\[sash\]/,+2s/^/#/' /etc/pacman.conf
-works "a third, with the section switched off by #" get 'yes\n\n' $new
+rm /tmp/active && touch /tmp/broken
+works "a third, with the section switched off by #, and a helper that does not start" get 'yes\n\n' $new
+is "then it says what to do" "$(grep -c 'restart the computer once' /tmp/said) $(grep -c 'Sash is installed. Now' /tmp/said) $(started)" "1 1 start polkit-agent-helper.socket "
+rm /tmp/broken /tmp/unit
 is "one section, switched on" "$(grep -c '\[sash\]' /etc/pacman.conf) $(pacman-conf --repo sash Server)" "1 $new/x86_64"
 printf '\n[after]\nServer = file:///after\n' >> /etc/pacman.conf
 works "again, with another repository after ours" get 'yes\n\n' http://packages.test:8090
+is "an older polkit without that unit: nothing is started" "$(started)" ""
+touch /tmp/unit
 is "that one is as it was" "$(tail -3 /etc/pacman.conf | tr '\n' ' ')" " [after] Server = file:///after "
 sed -i '/^\[after\]/,$d' /etc/pacman.conf
 sed -i '$d' /etc/pacman.conf
@@ -429,6 +453,7 @@ refuses "--remove, answered no to pacman" "removed nothing" get 'yes\nn\n' --rem
 is "everything is still there" "$(installed) $(grep -c '^\[sash\]' /etc/pacman.conf) $(knows_key)" "0.0.9-1 1 1"
 works "--remove" get 'yes\n\n' --remove
 untouched "--remove"
+is "--remove starts nothing" "$(started)" ""
 is "oo7 stays, the copy goes" "$(pacman -Qq oo7) $(ls /etc/pacman.conf.before-sash 2> /dev/null)" "oo7 "
 works "--remove with nothing there" get 'yes\n' --remove
 untouched "that"
@@ -460,6 +485,7 @@ refuses "another key beside the right one" "NOT SASH'S KEY" get 'yes\n\n' $new; 
 head -c 100 /tmp/right.gpg > $files/sash.gpg
 refuses "a broken key file" "NOT SASH'S KEY" get 'yes\n\n' $new; untouched "a broken key"
 cat /tmp/right.gpg > $files/sash.gpg
+started > /dev/null
 cp -a $here /tmp/nine
 mallory $here/sash.db
 refuses "the list signed by another key: pacman fails" "Sash was not installed" get 'yes\n\n' $new; untouched "pacman failed"
@@ -468,6 +494,7 @@ refuses "answered no to pacman" "Sash was not installed" get 'yes\nn\n' $new; un
 stopped() { (echo yes; sleep 25) | runuser -u tester -- timeout -s INT 12 bash /home/tester/get-sash.sh $new; }
 refuses "Ctrl+C at pacman's question" "Sash was not installed" stopped; untouched "Ctrl+C"
 rm -f /var/lib/pacman/db.lck
+is "nothing was started where nothing was installed" "$(started)" ""
 
 echo "== get-sash.sh, with another keyring there"
 pacman -Rns --noconfirm oo7 > /tmp/said 2>&1

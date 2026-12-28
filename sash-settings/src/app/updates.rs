@@ -342,6 +342,12 @@ impl SettingsApp {
                     "Nothing was updated",
                     "The password was not given, or this account may not update the system.".into(),
                 )),
+                Some(Started::NeedsRestart) => say.push((
+                    "Restart the computer first",
+                    "The part of the system that takes your password is not running yet: it \
+                     starts with the computer. Nothing was changed."
+                        .into(),
+                )),
                 Some(Started::NoPrompt) => say.push((
                     "The password could not be asked for",
                     "Nothing was changed. If you are logged in a second time, log out there. Or \

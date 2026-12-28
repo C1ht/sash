@@ -15,7 +15,8 @@ use std::{
 
 use private_bus::PrivateBus;
 use sash_settings::system_update::{
-    self as update, Arch, Fault, Finish, Look, Phase, Places, Started, State, SystemUpdate, Way,
+    self as update, Arch, Fault, Finish, Look, Phase, Places, Prompt, Started, State, SystemUpdate,
+    Way,
 };
 use zbus::{
     message::{Flags, Header},
@@ -102,6 +103,11 @@ printf 'sash-core 0.2.1-1 -> 0.3.0-1\nplain 1-1 -> 2-1\n'"#
                 lock: at("db.lck"),
                 proc: at("proc"),
                 modules: at("modules"),
+                prompt: Prompt {
+                    unit: at("helper.unit"),
+                    socket: at("helper.socket"),
+                    program: at("helper"),
+                },
                 lists: Some(at("cache/sash/updates")),
             },
             bus,
@@ -428,6 +434,18 @@ fn starting_and_following_the_unit() {
 
     systemd.lock().unwrap().refuse = Some("no");
     assert_eq!(arch.start(), Started::Refused);
+    // polkit's helper is installed and its socket is not there: only a restart brings it.
+    s.write("helper.unit", "");
+    s.write("helper", "");
+    assert_eq!(arch.start(), Started::NeedsRestart);
+    // It can also be setuid, or the socket is there: then it was the password.
+    let mode = |m| fs::set_permissions(s.0.join("helper"), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o4755);
+    assert_eq!(arch.start(), Started::Refused);
+    mode(0o755);
+    s.write("helper.socket", "");
+    assert_eq!(arch.start(), Started::Refused);
+    fs::remove_file(s.0.join("helper.socket")).unwrap();
     systemd.lock().unwrap().refuse = Some("nobody");
     assert_eq!(arch.start(), Started::NoPrompt);
     systemd.lock().unwrap().refuse = Some("slow");
@@ -439,7 +457,7 @@ fn starting_and_following_the_unit() {
     // Only the one fixed name, and polkit may ask.
     assert_eq!(
         systemd.lock().unwrap().asked,
-        ["sash-update.service fail true"; 4]
+        ["sash-update.service fail true"; 7]
     );
     s.write(
         "run/output",

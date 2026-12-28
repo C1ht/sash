@@ -1557,6 +1557,7 @@ fn what_the_system_update_says() {
 
     for (started, words) in [
         (Started::Refused, "Nothing was updated"),
+        (Started::NeedsRestart, "Restart the computer first"),
         (Started::NoPrompt, "The password could not be asked for"),
         (Started::TooSlow, "The password took too long"),
         (Started::Locked, "Another program is installing software"),

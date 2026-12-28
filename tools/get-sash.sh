@@ -96,6 +96,19 @@ check_computer() {
         stop "pacman is busy: another update or installation is running. Wait until it is done, then try again."
 }
 
+# polkit asks for passwords through a helper that systemd starts with the computer: where polkit
+# has just come with Sash, every password prompt fails until then. Started this once, never
+# switched on.
+start_password_helper() {
+    local unit=polkit-agent-helper.socket
+    if ! systemctl cat "$unit" > /dev/null 2>&1 || systemctl is-active --quiet "$unit"; then
+        return
+    fi
+    say "" "Starting the system's password prompt once, so that it works without a restart:" \
+        "sudo systemctl start $unit"
+    sudo systemctl start "$unit" || say "" "That did not work: restart the computer once before you use Sash."
+}
+
 fetch() { curl -fsSL --proto '=http,https' --connect-timeout 15 --max-time 90 --max-filesize 5000000 -o "$2" "$1"; }
 
 get_key() { # into $work/sash.gpg: this one key and nothing else the server may have sent
@@ -144,7 +157,8 @@ install_sash() {
     say "" "The server's key is Sash's key. This will now:" "" \
         "  1. tell pacman to trust that key" \
         "  2. add Sash's repository to $CONF (a copy stays in $COPY)" \
-        "  3. update your whole system, as always on Arch, and install Sash" "" \
+        "  3. update your whole system, as always on Arch, and install Sash" \
+        "  4. start the system's password prompt, if it does not run yet" "" \
         "$keeper" \
         "The desktop you have stays. pacman shows its list and asks before it installs. If it" \
         "wants to REMOVE something you use, answer no." ""
@@ -161,6 +175,9 @@ SigLevel = Required
 Server = $address/x86_64" || stop "$CONF could not be changed."
     say "" "sudo pacman -Syu --needed ${packages[*]}"
     sudo pacman -Syu --needed "${packages[@]}"
+    # Nothing to take back from here on.
+    conf_changed='' key_added=''
+    start_password_helper
 
     say "" "Sash is installed. Now:" "" \
         "  Start    Log out. On the login screen choose Sash in the list of sessions. Without a" \

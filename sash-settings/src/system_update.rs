@@ -24,6 +24,7 @@
 
 use std::{
     collections::HashSet,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::channel,
@@ -181,6 +182,8 @@ pub enum Started {
     Yes,
     /// No password, or not allowed.
     Refused,
+    /// polkit was installed after the computer started: no password can be given yet.
+    NeedsRestart,
     /// polkit found nobody to ask: no agent in the login session it looks at.
     NoPrompt,
     /// systemd waits 25 s for polkit's answer, then forgets the start.
@@ -426,8 +429,27 @@ pub struct Places {
     pub lock: PathBuf,
     pub proc: PathBuf,
     pub modules: PathBuf,
+    pub prompt: Prompt,
     /// Sash's copy of the package lists; None: no home folder.
     pub lists: Option<PathBuf>,
+}
+
+/// What polkit checks a password with: a program that systemd starts for a socket (polkit 127
+/// and later), or that program itself when it is setuid (126).
+pub struct Prompt {
+    pub unit: PathBuf,
+    pub socket: PathBuf,
+    pub program: PathBuf,
+}
+
+impl Prompt {
+    /// The socket is made when the computer starts. Installed but not there, and no other way:
+    /// every password prompt fails. Anything that cannot be read counts as fine.
+    fn needs_restart(&self) -> bool {
+        let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
+        let setuid = std::fs::metadata(&self.program).is_ok_and(|m| m.mode() & 0o4000 != 0);
+        self.unit.exists() && missing(&self.socket) && !setuid
+    }
 }
 
 pub struct Arch {
@@ -452,6 +474,11 @@ impl Arch {
                 lock: "/var/lib/pacman/db.lck".into(),
                 proc: "/proc".into(),
                 modules: "/usr/lib/modules".into(),
+                prompt: Prompt {
+                    unit: "/usr/lib/systemd/system/polkit-agent-helper.socket".into(),
+                    socket: "/run/polkit/agent-helper.socket".into(),
+                    program: "/usr/lib/polkit-1/polkit-agent-helper-1".into(),
+                },
                 lists,
             },
             bus: None,
@@ -747,6 +774,9 @@ impl SystemUpdate for Arch {
             return Started::Failed;
         }
         let started = answer.recv_timeout(ASK_TIMEOUT).unwrap_or(Started::Failed);
+        if started == Started::Refused && self.places.prompt.needs_restart() {
+            return Started::NeedsRestart;
+        }
         if started != Started::Yes {
             return started;
         }

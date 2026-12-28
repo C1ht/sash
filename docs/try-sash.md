@@ -100,6 +100,9 @@ printf '\n[sash]\nSigLevel = Required\nServer = ADDRESS/x86_64\n' | sudo tee -a 
 sudo pacman -Syu sash-desktop sash-keyring oo7
 ```
 
+On a computer that had no desktop before, restart once. Until then Sash cannot ask for your
+password (Settings > Updates says so). The script saves you this.
+
 ## 8. Removing it by hand
 
 ```sh
