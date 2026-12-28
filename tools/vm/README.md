@@ -74,10 +74,15 @@ processor: the command a new user types, start-sash on a text console, saved pas
 and then with gnome-keyring alone (what oo7 itself cannot do yet is printed, not failed), an
 update while Sash runs, sash-dm, removing, and tools/switch-to-packages.sh there and back. It takes Arch's packages from
 the Arch Linux Archive, of the day in packaging/arch/Containerfile. BEFORE is the release before, to
-update from; without it a second version is built. Six guests, three at the same time
+update from; without it a second version is built. Eight guests, three at the same time
 (`SASH_VM_JOBS`), each with its own disk and folder of results, the
 login's slide alone at the end; parts can be named as the last
 words (`install light_login`), for one guest with those.
+
+Two of them are the firewall's. `firewall-rules` needs no Sash: Sash's rules, ufw and firewalld by
+hand, over IPv4 and IPv6, from another computer and a phone on the hotspot (network namespaces),
+with a container, a person's own rules, and after restarts. `firewall` is the switch in Settings:
+the password, how it is not given, every state, and removing Sash while it is on.
 
 QEMU: the system's `qemu-system-x86_64` and `edk2-ovmf`, else a copy unpacked into
 `~/.cache/sash/vm/qemu` (`usr/bin`, `usr/lib` for the libraries that are missing, `usr/share`),

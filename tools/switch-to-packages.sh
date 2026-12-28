@@ -24,6 +24,7 @@ if [ "${1:-}" = --back ]; then
     mapfile -t packages < <(installed)
     [ "${#packages[@]}" -gt 0 ] || stop "no Sash package is installed"
     sudo test -f "$kept" || stop "$kept is missing; remove the packages and run tools/install-sash.sh"
+    echo "Is Sash's firewall on (Settings > Privacy)? Switch it off first: the files from before may not have it."
     # Not -s: what Sash needs stays, the files from before need it too.
     sudo pacman -Rn "$@" "${packages[@]}"
     sudo tar --extract --zstd --file "$kept" --directory / --same-owner --same-permissions

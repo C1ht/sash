@@ -754,6 +754,36 @@ fn the_hotspot() {
     }
 }
 
+/// ufw keeps the hotspot's devices from getting an address: said under the switch, while it is
+/// on and does not let everything in; no other firewall does.
+#[test]
+fn the_hotspot_and_ufw() {
+    use sash_settings::firewall::{Kind, MadeUp, Status};
+    let mut without = None;
+    for (kind, on, open, said) in [
+        (Kind::Ufw, true, true, false),
+        (Kind::Ufw, true, false, true),
+        (Kind::Ufw, false, false, false),
+        (Kind::Firewalld, true, false, false),
+        (Kind::Sash, true, false, false),
+    ] {
+        let mut made = MadeUp::of(kind, on);
+        if let Status::Is(s) = &mut made.status {
+            s.open = open;
+        }
+        let mut app = network_app().with_firewall(Box::new(made), false);
+        app.open_for_tests(Page::About);
+        app.open_for_tests(Page::Network);
+        let _ = draw(&mut app);
+        let nodes = app.ui.tree().order().len();
+        let without = *without.get_or_insert(nodes);
+        assert_eq!(nodes > without, said, "{kind:?} {on} {open}");
+        if said {
+            goldens(&mut app, "settings-network-hotspot-ufw");
+        }
+    }
+}
+
 /// The keyboard reaches every control of the page in document order.
 #[test]
 fn the_keyboard_walks_the_network_page() {

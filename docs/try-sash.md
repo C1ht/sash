@@ -70,7 +70,8 @@ What you did, what you saw, and the log: `~/.local/state/sash/logs/session.log` 
 
 ## 6. Remove it
 
-Log in to your other desktop first.
+Switch Sash's firewall off first, if you switched it on (Settings > Privacy and security); the script
+stops and says so if you forget. Then log in to your other desktop.
 
 ```sh
 bash get-sash.sh --remove
@@ -104,6 +105,10 @@ On a computer that had no desktop before, restart once. Until then Sash cannot a
 password (Settings > Updates says so). The script saves you this.
 
 ## 8. Removing it by hand
+
+If you switched the firewall on in Settings > Privacy and security, switch it off there first (or:
+`sudo systemctl disable --now sash-firewall`). Else its rules stay until the next restart, and it comes
+back on by itself if you install Sash again. ufw and firewalld stay as you left them.
 
 ```sh
 sudo pacman -Rns sash-desktop sash-keyring

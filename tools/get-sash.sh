@@ -199,6 +199,9 @@ remove_sash() {
     esac
     work=$(mktemp -d)
     trap 'rm -rf -- "${work:?}"' EXIT
+    case $(systemctl is-enabled sash-firewall 2> /dev/null) in
+        enabled*) stop "Sash's firewall is on. Switch it off first, in Sash's Settings > Privacy and security, or: sudo systemctl disable --now sash-firewall" ;;
+    esac
     say "" "This will now:" "" \
         "  1. remove ${packages[*]:-no packages, there are none}" \
         "  2. take Sash's repository out of $CONF" \
@@ -212,7 +215,8 @@ remove_sash() {
     ! known_key || sudo pacman-key --delete "$FINGERPRINT" > /dev/null 2>&1 ||
         stop "Sash is removed, but its key is still there: sudo pacman-key --delete $FINGERPRINT"
     say "" "Sash is removed. Your own files stay in ~/.local/state/sash and ~/.local/share/sash" \
-        "(calendars). oo7 or another keyring stays too: your passwords may be in it."
+        "(calendars). oo7 or another keyring stays too: your passwords may be in it. If you" \
+        "switched ufw or firewalld on or off in Settings, it stays as you left it."
 }
 
 main() {

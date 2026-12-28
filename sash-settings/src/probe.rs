@@ -8,7 +8,6 @@
 //! - disk encryption from sysfs (docs/system-settings-investigation.md, "4. Disk
 //!   encryption status"): the root filesystem's block device, then device-mapper uuids
 //!   down the `slaves/` chain; also the home folder's device and swap partitions;
-//! - the firewall: systemd's units (sash-shell's D-Bus code) and ufw's own file;
 //! - which input devices are plugged in (/proc/bus/input/devices);
 //! - what fills the home drive (a capped walk of the home folder) and other drives;
 //! - Flatpak app updates (`/usr/bin/flatpak remote-ls --updates --user`, the same
@@ -57,22 +56,10 @@ pub enum Encryption {
     Unknown,
 }
 
-/// A firewall service that runs, if any.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Firewall {
-    Firewalld,
-    Ufw,
-    Nftables,
-    Off,
-    #[default]
-    Unknown,
-}
-
 /// The Privacy page's "This computer" facts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Protection {
     pub encryption: Encryption,
-    pub firewall: Firewall,
 }
 
 /// Which kinds of input device are plugged in.
@@ -356,30 +343,6 @@ pub fn encryption(root: &Path, home: Option<&str>) -> Encryption {
         Encryption::On { luks }
     } else {
         Encryption::Partly
-    }
-}
-
-// ---- The firewall ----------------------------------------------------------------
-
-/// ufw's own switch (/etc/ufw/ufw.conf's ENABLED=yes); its unit's state says nothing.
-pub fn ufw_enabled(conf: &str) -> bool {
-    conf.lines().any(|l| {
-        l.trim()
-            .strip_prefix("ENABLED=")
-            .is_some_and(|v| v.trim().trim_matches(['"', '\'']) == "yes")
-    })
-}
-
-/// The firewall from firewalld's and nftables' unit states (None: systemd unknown)
-/// and ufw's file.
-pub fn firewall(units: Option<[bool; 2]>, ufw_conf: Option<&str>) -> Firewall {
-    let ufw = ufw_conf.is_some_and(ufw_enabled);
-    match units {
-        Some([true, _]) => Firewall::Firewalld,
-        _ if ufw => Firewall::Ufw,
-        Some([_, true]) => Firewall::Nftables,
-        Some(_) => Firewall::Off,
-        None => Firewall::Unknown,
     }
 }
 
@@ -977,15 +940,8 @@ impl Probe for SystemProbe {
 
     fn protection(&mut self) -> Protection {
         let home = home();
-        let units = sash_shell::system::privacy::units_active(
-            None,
-            &["firewalld.service", "nftables.service"],
-        )
-        .and_then(|v| <[bool; 2]>::try_from(v).ok());
-        let ufw = small(Path::new("/etc/ufw/ufw.conf"), 64 * 1024);
         Protection {
             encryption: encryption(Path::new("/"), home.as_deref().and_then(Path::to_str)),
-            firewall: firewall(units, ufw.as_deref()),
         }
     }
 
@@ -1099,7 +1055,6 @@ impl MadeUp {
             ],
             protection: Protection {
                 encryption: Encryption::On { luks: true },
-                firewall: Firewall::Off,
             },
             devices: Devices {
                 keyboard: true,

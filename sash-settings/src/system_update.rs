@@ -27,22 +27,17 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::channel,
     time::{Duration, Instant, SystemTime},
 };
 
-use zbus::{
-    blocking::{Connection, Proxy, connection::Builder},
-    proxy::MethodFlags,
-    zvariant::{OwnedObjectPath, OwnedValue},
+use zbus::{blocking::Connection, zvariant::OwnedValue};
+
+use crate::{
+    probe::{Ran, run},
+    systemd::{self, No},
 };
 
-use crate::probe::{Ran, run};
-
 pub const UNIT: &str = "sash-update.service";
-const SYSTEMD: &str = "org.freedesktop.systemd1";
-const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
-const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 /// `UNIT` as systemd spells it in a path.
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/sash_2dupdate_2eservice";
 
@@ -50,8 +45,6 @@ const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/sash_2dupdate_2eservice"
 const FRESH: Duration = Duration::from_secs(3600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(180);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// The person may be typing a password.
-const ASK_TIMEOUT: Duration = Duration::from_secs(300);
 /// From systemd's yes to the unit's start.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 4 << 20;
@@ -618,34 +611,22 @@ impl Arch {
 
     fn bus(&mut self) -> Option<Connection> {
         if self.bus.is_none() && self.own_bus {
-            self.bus = Builder::system()
-                .and_then(|b| b.method_timeout(Duration::from_secs(5)).build())
-                .ok();
+            self.bus = systemd::system_bus();
         }
         self.bus.clone()
     }
 
     fn property<T: TryFrom<OwnedValue>>(&mut self, interface: &str, name: &str) -> Option<T> {
-        let bus = self.bus()?;
-        let reply = bus
-            .call_method(
-                Some(SYSTEMD),
-                UNIT_PATH,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(interface, name),
-            )
-            .ok()?;
-        T::try_from(reply.body().deserialize::<OwnedValue>().ok()?).ok()
+        systemd::property(&self.bus()?, UNIT_PATH, interface, name)
     }
 
     fn active(&mut self) -> Option<String> {
-        self.property("org.freedesktop.systemd1.Unit", "ActiveState")
+        self.property(systemd::UNIT, "ActiveState")
     }
 
     /// Another for each start of the unit.
     fn invocation(&mut self) -> Option<Vec<u8>> {
-        self.property("org.freedesktop.systemd1.Unit", "InvocationID")
+        self.property(systemd::UNIT, "InvocationID")
     }
 
     fn output(&self) -> Option<String> {
@@ -749,36 +730,14 @@ impl SystemUpdate for Arch {
             return Started::Failed;
         };
         let before = self.invocation();
-        // A call that may ask for a password has no time limit in zbus: it is waited for
-        // here, from a thread of its own.
-        let (say, answer) = channel();
-        let asking = std::thread::Builder::new()
-            .name("settings-update-ask".into())
-            .spawn(move || {
-                let asked = Proxy::new(&bus, SYSTEMD, MANAGER_PATH, MANAGER).and_then(|p| {
-                    p.call_with_flags::<_, _, OwnedObjectPath>(
-                        "StartUnit",
-                        MethodFlags::AllowInteractiveAuth.into(),
-                        &(UNIT, "fail"),
-                    )
-                });
-                let _ = say.send(match asked {
-                    Ok(_) => Started::Yes,
-                    Err(e) if nobody_to_ask(&e) => Started::NoPrompt,
-                    Err(e) if too_slow(&e) => Started::TooSlow,
-                    Err(e) if sash_shell::system::host::refused(&e) => Started::Refused,
-                    Err(_) => Started::Failed,
-                });
-            });
-        if asking.is_err() {
-            return Started::Failed;
-        }
-        let started = answer.recv_timeout(ASK_TIMEOUT).unwrap_or(Started::Failed);
-        if started == Started::Refused && self.places.prompt.needs_restart() {
-            return Started::NeedsRestart;
-        }
-        if started != Started::Yes {
-            return started;
+        if let Err(no) = systemd::job(&bus, "StartUnit", UNIT, "fail") {
+            return match no {
+                No::Refused if self.places.prompt.needs_restart() => Started::NeedsRestart,
+                No::Refused => Started::Refused,
+                No::NoPrompt => Started::NoPrompt,
+                No::TooSlow => Started::TooSlow,
+                No::Failed => Started::Failed,
+            };
         }
         let deadline = Instant::now() + START_TIMEOUT;
         while self.invocation() == before {
@@ -788,39 +747,6 @@ impl SystemUpdate for Arch {
             std::thread::sleep(Duration::from_millis(50));
         }
         Started::Yes
-    }
-}
-
-/// polkit had nobody to ask. A process of the user's systemd counts as part of the first
-/// login of that user, so with a second login open the prompt can be looked for there.
-fn nobody_to_ask(err: &zbus::Error) -> bool {
-    match err {
-        zbus::Error::MethodError(name, ..) => {
-            name.as_str() == "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
-        }
-        zbus::Error::FDO(e) => {
-            matches!(**e, zbus::fdo::Error::InteractiveAuthorizationRequired(_))
-        }
-        _ => false,
-    }
-}
-
-fn too_slow(err: &zbus::Error) -> bool {
-    match err {
-        zbus::Error::MethodError(name, ..) => matches!(
-            name.as_str(),
-            "org.freedesktop.DBus.Error.NoReply"
-                | "org.freedesktop.DBus.Error.Timeout"
-                | "org.freedesktop.DBus.Error.TimedOut"
-                | "System.Error.ETIMEDOUT"
-        ),
-        zbus::Error::FDO(e) => matches!(
-            **e,
-            zbus::fdo::Error::NoReply(_)
-                | zbus::fdo::Error::Timeout(_)
-                | zbus::fdo::Error::TimedOut(_)
-        ),
-        _ => false,
     }
 }
 

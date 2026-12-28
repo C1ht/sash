@@ -103,9 +103,9 @@ package_sash-core() {
     # leave Sash unable to start is refused until Sash is built again.
     depends=($_lib libinput.so libpam.so libpipewire-0.3.so libseat.so libudev.so
              accountsservice adwaita-cursors adwaita-icon-theme bash coreutils fakeroot findutils
-             grep hicolor-icon-theme libglvnd mesa noto-fonts pacman-contrib pipewire pipewire-audio
-             pipewire-pulse polkit shared-mime-info systemd ttf-dejavu tzdata wireplumber
-             xdg-desktop-portal xdg-desktop-portal-gtk xkeyboard-config xorg-xwayland)
+             grep hicolor-icon-theme libglvnd mesa nftables noto-fonts pacman-contrib pipewire
+             pipewire-audio pipewire-pulse polkit shared-mime-info systemd ttf-dejavu tzdata
+             wireplumber xdg-desktop-portal xdg-desktop-portal-gtk xkeyboard-config xorg-xwayland)
     optdepends=('bluez: Bluetooth'
                 'dnsmasq: the Wi-Fi hotspot'
                 'flatpak: apps from Flathub'
@@ -128,7 +128,8 @@ package_sash-core() {
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal/portals" sash-shell/data/sash.portal
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" sash-shell/data/sash-portals.conf
     local units="$pkgdir/usr/lib/systemd/system"
-    install -Dm644 -t "$units" data/systemd/sash-update.service
+    install -Dm644 -t "$units" data/systemd/sash-{update,firewall,ufw}.service
+    install -Dm644 -t "$pkgdir/usr/lib/sash" data/firewall/firewall.nft
     install -Dm644 -t "$pkgdir/usr/lib/tmpfiles.d" data/tmpfiles.d/sash-update.conf
     install -Dm644 data/systemd/sash-slice.conf "$units/user.slice.d/50-sash.conf"
     install -Dm644 data/systemd/sash-slice.conf "$units/user-.slice.d/50-sash.conf"

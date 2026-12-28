@@ -1169,6 +1169,449 @@ def new_kernel():
     updates("55-nothing-to-finish", 15)
 
 
+# The firewall's switch on its page, opened by a search, alone on the display.
+SWITCH = (1360, 699)
+# The firewall switch: another computer on the network, and a phone on the hotspot, are network
+# namespaces of the guest at the end of a virtual cable.
+COMPUTER = r"""import socket, struct, threading, time
+def tcp():
+    s = socket.create_server(("::", 7000), family=socket.AF_INET6, dualstack_ipv6=True)
+    while True:
+        s.accept()[0].close()
+def udp():
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    s.bind(("::", 7000))
+    while True:
+        data, who = s.recvfrom(99)
+        s.sendto(data, who)
+def mdns():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("", 5353))
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                 socket.inet_aton("224.0.0.251") + socket.inet_aton("10.9.0.1"))
+    while True:
+        s.recvfrom(99)
+        open("/tmp/mdns", "w").close()
+threading.Thread(target=udp).start()
+try:
+    socket.if_nametoindex("cable0")
+    threading.Thread(target=mdns).start()
+except OSError:
+    pass
+tcp()
+"""
+PROBE = r"""import socket, subprocess, sys
+def tcp(host, port):
+    try:
+        socket.create_connection((host, port), 1.2).close()
+        return True
+    except OSError:
+        return False
+def udp(host, port, data=b"x"):
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.2)
+    try:
+        s.sendto(data, (host, port))
+        return bool(s.recv(999))
+    except OSError:
+        return False
+def ping(host):
+    return subprocess.run(["ping", "-c1", "-W1", host], capture_output=True).returncode == 0
+NAME = b"\1\2\1\0\0\1\0\0\0\0\0\0\7example\3org\0\0\1\0\1"
+got = []
+for word in sys.argv[1:]:
+    what, _, rest = word.partition("=")
+    kind, host, port = (rest.split(",") + ["0"])[:3]
+    if {"tcp": lambda: tcp(host, int(port)), "udp": lambda: udp(host, int(port)),
+        "dns": lambda: udp(host, 53, NAME), "ping": lambda: ping(host)}[kind]():
+        got.append(what)
+print(*got)
+"""
+IN = ("tcp4=tcp,10.9.0.1,7000", "tcp6=tcp,fd09::1,7000", "udp4=udp,10.9.0.1,7000",
+      "udp6=udp,fd09::1,7000", "ssh4=tcp,10.9.0.1,22", "ssh6=tcp,fd09::1,22",
+      "ping4=ping,10.9.0.1", "ping6=ping,fd09::1")
+OUTWARDS = ("tcp4=tcp,10.9.0.2,7000", "tcp6=tcp,fd09::2,7000", "udp4=udp,10.9.0.2,7000",
+            "udp6=udp,fd09::2,7000", "ping4=ping,10.9.0.2", "ping6=ping,fd09::2")
+ALL_IN = "tcp4 tcp6 udp4 udp6 ssh4 ssh6 ping4 ping6"
+ALL_OUT = "tcp4 tcp6 udp4 udp6 ping4 ping6"
+PINGS = "ping4 ping6"
+
+
+def cables():
+    """After each start of the guest: the computer next to it, with something to reach on both."""
+    for name, text in (("computer", COMPUTER), ("probe", PROBE)):
+        if not run(f"ls /root/{name}.py 2> /dev/null"):
+            run(f"cat > /root/{name}.py <<'END'\n{text}END\ntrue")
+    run("ip netns add other; ip link add cable0 type veth peer name cable1 netns other; "
+        "ip addr add 10.9.0.1/24 dev cable0; ip addr add fd09::1/64 dev cable0 nodad; "
+        "ip link set cable0 up; ip -n other addr add 10.9.0.2/24 dev cable1; "
+        "ip -n other addr add fd09::2/64 dev cable1 nodad; ip -n other link set lo up; "
+        "ip -n other link set cable1 up; systemctl start sshd; "
+        "systemd-run -q --unit=here python3 -I /root/computer.py; "
+        "systemd-run -q --unit=there ip netns exec other python3 -I /root/computer.py")
+    time.sleep(3)
+
+
+def reaches():
+    """What the other computer reaches here, over IPv4 and IPv6."""
+    return run(f"ip netns exec other python3 -I /root/probe.py {' '.join(IN)}", 60)
+
+
+def outwards():
+    return run(f"python3 -I /root/probe.py {' '.join(OUTWARDS)}", 60)
+
+
+def blocked(name, still=PINGS):
+    """Nothing gets in but `still`; everything goes out."""
+    got, out = reaches(), outwards()
+    check(f"{name}: blocked", got == still, got)
+    check(f"{name}: everything goes out", out == ALL_OUT, out)
+
+
+def open_to_all(name):
+    got = reaches()
+    check(f"{name}: everything gets in", got == ALL_IN, got)
+
+
+def hotspot(name, works_there):
+    """NetworkManager shares the connection on a cable to a phone, as it does on Wi-Fi: an
+    address, names, and through to the other computer."""
+    run("nmcli -w 20 connection up spot; ip -n phone addr flush dev spot1")
+    address = run("ip netns exec phone busybox udhcpc -n -q -t 5 -T 3 -i spot1 -s /root/lease "
+                  "2>&1 | grep -c 'lease of'", 30)
+    # A wrong address of its own when it was given none, so that the rest is still tried.
+    run("ip -n phone -4 addr show spot1 | grep -q inet || ip -n phone addr add 10.42.0.77/24 "
+        "dev spot1; ip -n phone route replace default via 10.42.0.1")
+    got = run("ip netns exec phone python3 -I /root/probe.py names=dns,10.42.0.1 "
+              "through=tcp,10.9.0.2,7000 own=tcp,10.42.0.1,7000")
+    got = f"{'address ' if address == '1' else ''}{got}"
+    run("nmcli connection down spot")
+    return check(f"hotspot, {name}", got == works_there, got or "nothing")
+
+
+def phone():
+    works(f"{PACMAN} -S --needed networkmanager dnsmasq busybox", "for the hotspot")
+    run("printf '#!/bin/sh\\n[ \"$1\" = bound ] && ip addr add $ip/24 dev $interface\\ntrue\\n' "
+        "> /root/lease; chmod 755 /root/lease; "
+        "printf '[main]\\nplugins=keyfile\\n[keyfile]\\nunmanaged-devices=*,except:interface-name:"
+        "spot0,except:type:wifi\\n' > /etc/NetworkManager/conf.d/test.conf; systemctl start NetworkManager; "
+        "ip netns add phone; ip link add spot0 type veth peer name spot1 netns phone; "
+        "ip -n phone link set lo up; ip -n phone link set spot1 up; ip link set spot0 up; "
+        "sysctl -qw net.ipv4.conf.cable0.forwarding=1; "
+        "nmcli connection add type ethernet ifname spot0 con-name spot autoconnect no "
+        "ipv4.method shared ipv6.method ignore", 60)
+
+
+def restart_guest():
+    vm.write("systemctl reboot\n")
+    log_in_on_the_serial_line()
+    run("mkdir -p /mnt/sash && mount -o ro /dev/sr0 /mnt/sash")
+    cables()
+
+
+def firewall_rules():
+    """Sash's rules, ufw and firewalld by hand: what each lets in, beside the hotspot, someone's
+    own rules and each other, and after a restart."""
+    works(f"{PACMAN} -S --needed python nftables openssh", "for the firewall")
+    if not run("ls /usr/lib/sash/firewall.nft 2> /dev/null"):
+        run("cd /mnt/sash/tree/data && install -Dm644 firewall/firewall.nft /usr/lib/sash/firewall.nft"
+            " && install -m644 systemd/sash-firewall.service systemd/sash-ufw.service "
+            "/usr/lib/systemd/system/ && systemctl daemon-reload")
+    print(run("nft --version; uname -r; systemctl cat nftables | grep -v '^#'"))
+    cables()
+    phone()
+    works("nft --check -f /usr/lib/sash/firewall.nft", "nft takes the rules")
+    open_to_all("no firewall")
+    hotspot("no firewall", "address names through own")
+    run("nft add table inet mine; nft add chain inet mine c; nft add rule inet mine c counter")
+    mine = "nft list table inet mine | sha256sum"
+    before = run(mine)
+    on = "systemctl enable --now sash-firewall"
+    works(on, "Sash's rules load")
+    works("systemctl restart sash-firewall", "and again")
+    blocked("Sash's rules")
+    run("rm -f /tmp/mdns; ip netns exec other python3 -c \"import socket; s = socket.socket("
+        "socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(0, 32, socket.inet_aton('10.9.0.2')); "
+        "s.sendto(b'x', ('224.0.0.251', 5353))\"; sleep 1")
+    check("a printer's name gets in", run("ls /tmp/mdns") == "/tmp/mdns")
+    hotspot("Sash's rules", "address names through")
+    works(f"{PACMAN} -S --needed podman", "for a container")
+    run("podman network create made-up")
+    works("podman run -d --name made-up --network made-up -p 8088:7000 --rootfs /:O "
+          "/usr/bin/python3 -I /root/computer.py", "a container with an open port", 120)
+    until(lambda: ":7000" in run("podman exec made-up ss -ltn"))
+    got = run("ip netns exec other python3 -I /root/probe.py open=tcp,10.9.0.1,8088; "
+              "podman exec made-up python3 -I /root/probe.py out=tcp,10.9.0.2,7000 "
+              "names=dns,$(podman inspect made-up -f '{{range .NetworkSettings.Networks}}"
+              "{{.Gateway}}{{end}}')")
+    check("the container is reached, reaches out and has names", got.split() == [
+        "open", "out", "names"], got)
+    run("podman rm -f -t 0 made-up")
+    works("systemctl disable --now sash-firewall", "they unload")
+    check("nothing is left of them, and the person's own table is as before",
+          run(mine) == before and not run("nft list tables | grep sash"))
+    open_to_all("off again")
+
+    run(on)
+    restart_guest()
+    check("Sash's rules are there after a restart", "sash" in run("nft list tables"))
+    check("no ordering cycle", not run("journalctl -b | grep -i 'ordering cycle'"))
+    blocked("after a restart")
+
+    # ufw, as it comes: its service enabled, its own switch off.
+    works(f"{PACMAN} -S --needed ufw", "ufw")
+    run("systemctl enable ufw")
+    restart_guest()
+    check("an ufw that is not turned on does not push Sash's rules out",
+          run("systemctl is-active sash-firewall ufw | paste -sd' '") == "active active")
+    blocked("ufw's service only")
+    works("systemctl start sash-ufw", "ufw's own switch is turned on")
+    check("and stays on", "ENABLED=yes" in run("cat /etc/ufw/ufw.conf"))
+    run("ufw allow 7000/tcp")
+    restart_guest()
+    check("Sash's rules step aside for ufw", not run("nft list tables | grep sash")
+          and run("systemctl is-failed sash-firewall") == "inactive",
+          run("systemctl is-active sash-firewall; systemctl show -p Result sash-firewall"))
+    blocked("ufw, with a rule of the person's", "tcp4 tcp6 ping4 ping6")
+    run("systemctl disable sash-firewall")
+    rules = "sha256sum /etc/ufw/*.rules /etc/ufw/ufw.conf | sha256sum"
+    before = run(rules)
+    works("systemctl disable --now ufw", "ufw off by its service")
+    open_to_all("ufw off")
+    works("systemctl enable --now ufw", "and on")
+    blocked("ufw on again", "tcp4 tcp6 ping4 ping6")
+    check("its rules are as they were", run(rules) == before)
+    phone()
+    # Its own port is open: the person's rule for 7000.
+    hotspot("ufw", "own")
+    run("printf '[main]\\nfirewall-backend=iptables\\n' > /etc/NetworkManager/conf.d/spot.conf; "
+        "systemctl restart NetworkManager; sleep 2")
+    hotspot("ufw, NetworkManager told to use iptables", "address names through own")
+    run("rm /etc/NetworkManager/conf.d/spot.conf; systemctl restart NetworkManager; sleep 2")
+    run("ufw allow in on spot0 to any port 67 proto udp; ufw allow in on spot0 to any port 53; "
+        "ufw route allow in on spot0")
+    hotspot("ufw, with rules for it", "address names through own")
+    run("systemctl disable --now ufw; ufw --force disable")
+
+    works(f"{PACMAN} -S --needed firewalld", "firewalld")
+    works("systemctl enable --now firewalld", "firewalld on")
+    # It is there before its rules are.
+    until(lambda: "filter_IN_public_allow" in run("nft list ruleset"))
+    blocked("firewalld", "ssh4 ssh6 ping4 ping6")
+    hotspot("firewalld", "address names through")
+    run("systemctl enable sash-firewall")
+    restart_guest()
+    check("Sash's rules step aside for firewalld", not run("nft list tables | grep sash"))
+    run("systemctl disable --now firewalld")
+    open_to_all("firewalld off")
+    run("systemctl enable nftables")
+    restart_guest()
+    check("and for rules of a person's own", not run("nft list tables | grep sash")
+          and "filter" in run("nft list tables"), run("systemctl is-active nftables sash-firewall"))
+    run("systemctl disable nftables")
+    restart_guest()
+    blocked("they are gone: Sash's are back")
+    # Taken away while it is on.
+    run("rm /usr/lib/systemd/system/sash-firewall.service /usr/lib/sash/firewall.nft")
+    restart_guest()
+    open_to_all("Sash removed while it was on, after a restart")
+    check("systemd's link stays behind", bool(run(
+        "find /etc/systemd -name sash-firewall.service")))
+
+
+
+def firewall_switch():
+    """The switch in Settings: each kind of firewall, the password and how it is not given.
+    Needs `person_first` before it."""
+    prompt = "systemctl list-units --no-legend --plain --state=activating,active 'polkit-agent-helper@*.service'"
+    prompts = 0
+
+    def asked():
+        return run(prompt)
+
+    def privacy(name, words="firewall"):
+        """The page, opened anew; the search leaves the row in sight and outlined."""
+        run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
+        time.sleep(1)
+        vm.keys("meta_l", "spc")
+        time.sleep(1.5)
+        vm.type_text(words)
+        time.sleep(1.5)
+        vm.type_text("\n")
+        time.sleep(4)
+        shot(name)
+
+    def forget():
+        """polkit asks again, and Arch's count of wrong passwords (three, cancelled ones too, and
+        the account waits ten minutes) starts from nothing."""
+        run(f"systemctl restart polkit; faillock --user {WHO} --reset")
+        time.sleep(3)
+
+    def press(name, on):
+        """The switch, one password, and no second question."""
+        click(*SWITCH)
+        check(f"{name}: the password is asked for", until(asked, 10))
+        time.sleep(1)
+        shot(f"{name}-password")
+        vm.type_text(f"{WHO}\n")
+        until(lambda: not asked(), 10)
+        again = until(asked, 5)
+        time.sleep(2)
+        shot(name)
+        return check(f"{name}: only once", not again)
+
+    def unit(name):
+        return run(f"systemctl is-enabled {name}; systemctl is-active {name}").split()
+
+    works(f"{PACMAN} -S --needed python nftables openssh", "for the test")
+    cables()
+    log_in_first()
+    privacy("60-off")
+    open_to_all("before")
+
+    # Not given: nothing changes.
+    click(*SWITCH)
+    until(asked, 10)
+    time.sleep(1)
+    vm.keys("esc")
+    time.sleep(3)
+    shot("61-cancelled")
+    check("cancelled: nothing changed", unit("sash-firewall") == ["disabled", "inactive"])
+    click(*SWITCH)
+    until(asked, 10)
+    time.sleep(1)
+    vm.type_text("wrong\n")
+    time.sleep(4)
+    shot("62-wrong")
+    vm.keys("esc")
+    time.sleep(3)
+    check("wrong, then cancelled: nothing changed",
+          unit("sash-firewall") == ["disabled", "inactive"])
+    click(*SWITCH)
+    time.sleep(32)
+    shot("63-too-slow")
+    check("no password in 25 s: nothing changed",
+          unit("sash-firewall") == ["disabled", "inactive"])
+    vm.keys("esc")
+    time.sleep(1)
+    forget()
+
+    privacy("64-off-again")
+    press("65-on", True)
+    check("Sash's rules are on, after a restart too",
+          unit("sash-firewall") == ["enabled", "active"])
+    blocked("switched on")
+    log_in_first()
+    privacy("66-on-after-restart")
+    blocked("after a restart")
+    press("67-off", False)
+    check("off", unit("sash-firewall") == ["disabled", "inactive"])
+    open_to_all("switched off")
+    forget()
+
+    # Broken rules: said, and not left to come on by themselves.
+    run("cp /usr/lib/sash/firewall.nft /root/kept; echo nonsense >> /usr/lib/sash/firewall.nft")
+    privacy("68-before-broken")
+    press("69-broken", True)
+    check("rules that do not load are not left on", unit("sash-firewall") == ["disabled", "failed"])
+    open_to_all("broken rules")
+    run("cp /root/kept /usr/lib/sash/firewall.nft; systemctl reset-failed; "
+        "systemctl start sash-firewall")
+    privacy("70-only-now")
+    run("systemctl stop sash-firewall")
+    forget()
+
+    works(f"{PACMAN} -S --needed ufw", "ufw")
+    privacy("71-ufw")
+    press("72-ufw-on", True)
+    check("ufw is on with both of its switches", unit("ufw") == ["enabled", "active"]
+          and "ENABLED=yes" in run("cat /etc/ufw/ufw.conf"))
+    blocked("ufw switched on")
+    run("systemctl enable --now sash-firewall")
+    check("Sash's rules stay out while ufw is on", unit("sash-firewall") == ["enabled", "inactive"])
+    # Both, as when ufw is turned on by hand after Sash's.
+    run("systemctl stop ufw; systemctl disable ufw; systemctl start sash-firewall; "
+        "systemctl enable --now ufw")
+    check("two on", unit("sash-firewall") == unit("ufw") == ["enabled", "active"])
+    privacy("73-two")
+    forget()
+    press("74-one-of-two-off", False)
+    check("only Sash's goes", unit("sash-firewall") == ["disabled", "inactive"]
+          and unit("ufw") == ["enabled", "active"])
+    log_in_first()
+    privacy("75-ufw-after-restart")
+    blocked("ufw after a restart")
+    press("76-ufw-off", False)
+    check("ufw off, its own switch as it was", unit("ufw") == ["disabled", "inactive"]
+          and "ENABLED=yes" in run("cat /etc/ufw/ufw.conf"))
+    open_to_all("ufw switched off")
+    forget()
+    run("sed -i 's/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY=\"ACCEPT\"/' /etc/default/ufw; "
+        "systemctl enable --now ufw")
+    privacy("77-ufw-lets-all-in")
+    run(f"systemctl disable --now ufw; ufw --force disable; {PACMAN} -R ufw")
+
+    works(f"{PACMAN} -S --needed firewalld", "firewalld")
+    forget()
+    privacy("78-firewalld")
+    press("79-firewalld-on", True)
+    check("firewalld is on", unit("firewalld") == ["enabled", "active"])
+    until(lambda: "filter_IN_public_allow" in run("nft list ruleset"))
+    blocked("firewalld switched on", "ssh4 ssh6 ping4 ping6")
+    run(f"systemctl disable --now firewalld; {PACMAN} -R firewalld")
+
+    run("systemctl enable nftables")
+    log_in_first()
+    mine = run("nft list ruleset | sha256sum")
+    privacy("80-own-rules")
+    click(*SWITCH)
+    time.sleep(2)
+    check("a person's own rules: no switch, nothing asked", not asked()
+          and mine == run("nft list ruleset | sha256sum"))
+    run("systemctl disable nftables")
+    said = run("journalctl -b -o cat --no-pager -t sash-settings -t sash-wm; "
+               f"cat /home/{WHO}/.local/state/sash/logs/*.log")
+    check("nothing about it in Sash's log", not re.search(
+        r"firewall|ufw|nftables|10\.9\.|fd09", said, re.I))
+
+
+def person_first():
+    """As an ordinary computer is: the person in wheel, polkit there since the start."""
+    run(f"usermod -aG wheel {WHO}")
+
+
+def log_in_first():
+    """The guest again, the desktop's login the first one (polkit looks for its prompt there)."""
+    restart_guest()
+    start_sash()
+    check("the desktop after a restart", desktop("59-desktop"))
+    vm.keys("ctrl", "alt", "f4")
+    time.sleep(3)
+    for word in (WHO, WHO, "exit"):
+        vm.type_text(word + "\n")
+        time.sleep(2)
+    vm.keys("ctrl", "alt", "f3")
+    time.sleep(3)
+
+
+def removed_while_on():
+    """docs/try-sash.md, "Remove it", with Sash's firewall on: the script stops and says so."""
+    run("systemctl enable --now sash-firewall")
+    log_out()
+    text = f"cd /home/{WHO} && yes yes | runuser -u {WHO} -- bash get-sash.sh --remove"
+    out, status = vm.run(text, 60)
+    check("get-sash.sh --remove says to switch it off first", status != 0
+          and "firewall is on" in out and run("pacman -Qq sash-core") == "sash-core", out[-200:])
+    run("systemctl disable --now sash-firewall")
+    out, status = vm.run(text, 300)
+    check("then it removes Sash", status == 0 and not run("pacman -Qq | grep ^sash"), out[-200:])
+    left = run("find /etc/systemd /usr/lib/sash -name '*firewall*' 2> /dev/null; "
+               "nft list tables | grep sash")
+    check("nothing of the firewall is left", not left, left)
+
+
 # Each on a computer of its own.
 RUNS = {
     "new": (install, browser, first_start, new_look, keyring, remove),
@@ -1183,6 +1626,8 @@ RUNS = {
     "bare": (install, helper_started, first_start, new_kernel_waits, button_ready, new_kernel),
     "hand": (by_hand, first_start, new_kernel_waits, button_ready, restart_first, new_kernel),
     "settings": (install_before, first_start, settings_update),
+    "firewall-rules": (firewall_rules,),
+    "firewall": (install, first_start, person_first, firewall_switch, removed_while_on),
 }
 # It follows a movement of 233 ms: with nothing beside it, at the end.
 ALONE = ("light",)

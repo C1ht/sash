@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Turns on ufw's own switch (ENABLED in ufw.conf), which its service needs and which only
+# ufw may write. Started by the switch in Settings > Privacy, only while it is off, on a
+# computer that has ufw; never enabled. One fixed command; ufw's rules stay as they are.
+
+[Unit]
+Description=Turn on ufw (Settings > Privacy)
+Documentation=man:ufw(8)
+ConditionPathExists=/usr/bin/ufw
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ufw --force enable
+StandardInput=null

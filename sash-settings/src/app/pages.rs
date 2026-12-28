@@ -28,8 +28,8 @@ use sash_ui::{NodeId, Text, icon::Symbol};
 
 use super::{Page, Reaction, SettingsApp};
 use super::{
-    about, accessibility, appearance, apps, bluetooth, datetime, desktop, displays, keyboard, lock,
-    network, notifications, power, privacy, sound, storage, updates, users,
+    about, accessibility, appearance, apps, bluetooth, datetime, desktop, displays, firewall,
+    keyboard, lock, network, notifications, power, privacy, sound, storage, updates, users,
 };
 
 /// Why a page holds no controls (no page needs it now; kept for pages to come).
@@ -223,6 +223,7 @@ pub(super) struct Own {
     pub sound: sound::State,
     pub storage: storage::State,
     pub updates: updates::State,
+    pub firewall: firewall::State,
     pub users: users::State,
 }
 

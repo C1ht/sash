@@ -138,6 +138,13 @@ fn sample() -> SettingsApp {
     defaults()
         .with_probe(Box::new(sash_settings::probe::MadeUp::sample()))
         .with_disks(Box::new(sash_settings::disk::MadeUp::sample()))
+        .with_firewall(
+            Box::new(sash_settings::firewall::MadeUp::of(
+                sash_settings::firewall::Kind::Sash,
+                false,
+            )),
+            false,
+        )
 }
 
 #[test]
@@ -4249,4 +4256,107 @@ fn a_page_opened_shows_its_switches_at_rest() {
     app.page = Page::Appearance;
     app.rebuild();
     assert!(!app.ui.animating());
+}
+
+/// Privacy and security with a firewall in this state.
+fn firewall_page(made: &sash_settings::firewall::MadeUp) -> SettingsApp {
+    let mut app = sample().with_firewall(Box::new(made.clone()), false);
+    app.open_for_tests(Page::Privacy);
+    let _ = draw(&mut app);
+    app
+}
+
+/// Whether the switch is on; None: there is none.
+fn firewall_switch(app: &SettingsApp) -> Option<bool> {
+    let node = app.ui.tree().get(named(app, "Firewall")?)?;
+    match &node.kind {
+        sash_ui::tree::Kind::Toggle(t) => Some(t.on),
+        _ => None,
+    }
+}
+
+/// The switch: what a press asks for, and what the row says before and after.
+#[test]
+fn switching_the_firewall() {
+    use sash_settings::{
+        firewall::{Done, Kind, MadeUp},
+        systemd::No,
+    };
+    let (w, h) = WINDOW;
+    let made = MadeUp::of(Kind::Sash, false);
+    let mut app = firewall_page(&made);
+    golden("settings-firewall-off-dark-x1", &draw(&mut app), w, h);
+    press_named(&mut app, "Firewall");
+    let _ = draw(&mut app);
+    assert_eq!(*made.log.lock().unwrap(), ["Sash true"]);
+    assert_eq!(focus_name(&app), "Firewall");
+    app.values.insert("appearance".into(), "light".into());
+    app.apply_settings_for_tests();
+    // The switch has come to rest.
+    switches::sliding::frame(&mut app.ui, 1000);
+    switches::sliding::frame(&mut app.ui, 2000);
+    app.ui.redraw_all();
+    golden("settings-firewall-on-light-x1", &draw(&mut app), w, h);
+    press_named(&mut app, "Firewall");
+    assert_eq!(*made.log.lock().unwrap(), ["Sash true", "Sash false"]);
+
+    // A press that did not work: why, and the switch where it was.
+    for done in [Done::No(No::Refused), Done::No(No::TooSlow), Done::Changed] {
+        let mut made = MadeUp::of(Kind::Ufw, false);
+        made.done = done;
+        let mut app = firewall_page(&made);
+        let nodes = |app: &SettingsApp| app.ui.tree().order().len();
+        let before = nodes(&app);
+        press_named(&mut app, "Firewall");
+        let _ = draw(&mut app);
+        assert!(nodes(&app) > before, "it says why");
+        assert_eq!(firewall_switch(&app), Some(false));
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        if done == Done::No(No::TooSlow) {
+            app.ui.advance(std::time::Duration::from_secs(5));
+            app.ui.redraw_all();
+            golden("settings-firewall-slow-dark-x1", &draw(&mut app), w, h);
+        }
+        // Forgotten at the next visit.
+        app.open_for_tests(Page::About);
+        app.open_for_tests(Page::Privacy);
+        let _ = draw(&mut app);
+        assert_eq!(nodes(&app), before);
+    }
+}
+
+/// Every state fits its row, also in the smallest window; the switch is there only where it
+/// can do something.
+#[test]
+fn the_firewall_row_in_every_state() {
+    use sash_settings::firewall::{Kind, MadeUp, Standing, Status};
+    let mut cases = vec![
+        (Status::Unknown, None),
+        (Status::Missing, None),
+        (Status::Own { failed: true }, None),
+        (Status::Several { sash: true }, Some(true)),
+        (Status::Several { sash: false }, None),
+    ];
+    for kind in [Kind::Sash, Kind::Ufw, Kind::Firewalld] {
+        for bits in 0..64 {
+            let on = |bit| bits & (1 << bit) != 0;
+            let standing = Standing {
+                kind,
+                now: on(0),
+                later: on(1),
+                failed: on(2),
+                open: on(3),
+                set_up: on(4),
+                ssh: on(5),
+            };
+            cases.push((Status::Is(standing), Some(on(0))));
+        }
+    }
+    for (status, switch) in cases {
+        let mut app = firewall_page(&MadeUp::new(status));
+        assert_eq!(firewall_switch(&app), switch, "{status:?}");
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+        let _ = draw_at(&mut app, (480, 334));
+        assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
+    }
 }

@@ -8998,3 +8998,52 @@ yet: no key, no server.
   install, and an update that brings a new kernel), "updated" (from the version before), "bare"
   (polkit came with Sash: the button at once) and "hand" (the same with pacman by hand: a restart
   first). tools/test-release.sh runs the script with a stand-in for systemctl.
+
+## The firewall switch (owner, 2026-12-28), as built
+
+- docs/firewall-investigation.md, steps 1 to 3. Settings > Privacy and security > Firewall switches
+  the firewall the computer has (ufw, firewalld), and Sash's own rules only where there is neither.
+  `sash-settings/src/firewall.rs` reads and asks, `app/firewall.rs` is the row, `systemd.rs` the
+  asking it shares with "Update everything". No root code, no new crate.
+- What is on is read from systemd each time the page opens and after each press: enabled (after a
+  restart), active (now), failed. ufw is on only when its service is active and `ENABLED=yes` in its
+  own ufw.conf. nftables', iptables' and ip6tables' services count when enabled: nftables' ends once
+  its rules are loaded.
+- Which one: the one that is on or starts with the computer; else ufw when it is set up; else
+  firewalld; else ufw; else Sash's. A person's own rules: said, no switch. Two on: a switch only
+  when one of them is Sash's, and it turns off only that.
+- On: EnableUnitFiles, Reload, StartUnit, then read back. If it does not start, it is not left
+  enabled. Off: DisableUnitFiles, Reload, StopUnit. Enabling first: polkit's yes to it holds for the
+  rest, so there is one password.
+- ufw's own switch may be written only by ufw as root. `sash-ufw.service` (never enabled) runs
+  `ufw --force enable`, and is started only when that switch is off. Turning ufw off in Settings
+  stops and disables its service and leaves `ENABLED=yes` and every rule.
+- Sash's rules: `/usr/lib/sash/firewall.nft`, one table, `inet sash_firewall`, one chain (input,
+  drop). In: answers, the computer itself, ping and ICMPv6, IGMP, addresses (DHCP, DHCPv6), names of
+  printers sent to everyone (mDNS), and addresses and names for the hotspot, virtual machines and
+  containers. Nothing about what passes through, and no other table is named.
+- `sash-firewall.service` steps aside at the computer's start when firewalld, nftables, iptables or
+  ip6tables starts too, or ufw with its own switch on. Until that start both run: more is blocked,
+  not less. `sash-core` depends on `nftables`. Install scripts enable and start nothing.
+- Removing Sash while its firewall is on: `get-sash.sh --remove` stops and says so. By hand the
+  rules stay until the next start and systemd's link in /etc stays behind, so it would come on again
+  with a new install; docs/try-sash.md says to switch it off first.
+- The hotspot and ufw: proved in the guest. With ufw on, a device on NetworkManager's shared
+  connection gets no address, no names and no way through: NetworkManager accepts them in a table of
+  its own, and ufw drops them in another. With no firewall, Sash's rules or firewalld all three work.
+  Settings says so under the hotspot's switch, only while ufw is on. Not fixed by Sash: that needs
+  either rules in the person's ufw (three of them, for the Wi-Fi card) or `firewall-backend=iptables`
+  for NetworkManager, a system-wide file that puts its rules beside ufw's. Both work in the guest;
+  the choice is the owner's.
+- Known limits: rules loaded by hand, or by `ufw enable` with its service off, cannot be seen without
+  root (the row then says off); a change made elsewhere while the page is open shows at the next
+  visit; polkit remembers the password a few minutes for the same Settings; closing Settings while it
+  asks can leave a firewall enabled and not started, which the row says; ports published by
+  containers that run as root stay reachable; the lines that make Sash's rules step aside know
+  Arch's links (multi-user.target).
+- Tests: sash-settings' `firewall` (a stand-in systemd on a private bus, made-up files), `look` and
+  `network`; in the Arch guest `tools/vm/arch.py`, runs "firewall-rules" and "firewall".
+  Seen there: one password for each press; cancelled, wrong or later than 25 s changes nothing.
+- Arch locks an account for ten minutes after three wrong passwords, and a password prompt that is
+  cancelled counts as one (seen in the guest: one wrong and two cancelled). True of every prompt of
+  Sash's polkit agent, not only this one; not changed here.
