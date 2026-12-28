@@ -396,7 +396,9 @@ impl SettingsApp {
                     fault_words(why)
                 });
             }
-            match run.as_ref().map(|r| r.finish) {
+            // Not that a restart can wait, below words that ask for one.
+            let finish = run.as_ref().map(|r| r.finish);
+            match finish.filter(|_| own.started != Some(Started::NeedsRestart)) {
                 Some(Finish::Restart) => say.push((
                     "Restart to finish",
                     "Something that is only new after a restart was updated. It can wait until \

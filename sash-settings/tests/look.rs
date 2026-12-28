@@ -1568,6 +1568,16 @@ fn what_the_system_update_says() {
         says(&mut app, &[words, "12 updates are ready"], true);
     }
 
+    // It does not say below that the restart can wait.
+    let mut app = arch_app(|s| {
+        s.start = Started::NeedsRestart;
+        s.run.finish = Finish::Restart;
+    });
+    says(&mut app, &["Restart to finish"], true);
+    press_named(&mut app, "Update everything");
+    says(&mut app, &["Restart the computer first"], true);
+    assert!(!texts(&app).iter().any(|t| t == "Restart to finish"));
+
     for (why, words) in [
         (Fault::NoNetwork, "There is no network"),
         (
