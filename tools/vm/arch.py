@@ -928,25 +928,25 @@ HELPER = "systemctl is-active polkit-agent-helper.socket"
 UNIT = "systemctl show sash-update -p ActiveState --value"
 
 
-def corner():
-    """The wallpaper in the gap at the top left, where no window is."""
+def edge():
+    """The wallpaper's bright ribbon in the gap at the right edge, where no window is."""
     w, _, pixels = picture()
-    return sum(pixels[3 * (5 * w + 5):][:3])
+    return sum(pixels[3 * (440 * w + w - 6):][:3])
 
 
 bright = 0
 
 
 def nobody_asks():
-    """Remembers what the corner looks like with no prompt over the desktop."""
+    """Remembers what that edge looks like with no prompt over the desktop."""
     global bright
-    bright = corner()
+    bright = edge()
 
 
 def asked():
     """The password prompt shows: it dims the whole display. (polkit's helper runs only while
     a password is looked at.)"""
-    return corner() < 0.8 * bright
+    return edge() < 0.8 * bright
 
 
 def updates(name, wait=8):
@@ -1549,6 +1549,8 @@ def prompt_counts():
 def login_counts():
     """The login screen, looked at and left: sash-dm's worker asks PAM before anybody types."""
     log_out()
+    # Gone if the guest was started again since.
+    run("systemd-run --unit=serve-sash python3 -m http.server -d /srv/sash 8090; sleep 2")
     works(f"{PACMAN} -S sash-dm", "pacman -S sash-dm")
     forget()
     try_login_screen()
@@ -1560,6 +1562,19 @@ def login_counts():
     time.sleep(3)
     check("the login screen, nobody types, sash-dm ends: nothing counted",
           (shown, counted()) == (0, 0), f"{shown} {counted()}")
+    vm.keys("ctrl", "alt", "f3")
+    forget()
+    try_login_screen()
+    vm.keys("spc")
+    time.sleep(1)
+    vm.type_text("wrong\n")
+    time.sleep(6)
+    shot("56-login-screen-wrong")
+    wrong = counted()
+    run("systemctl stop sash-dm-try", 60)
+    time.sleep(3)
+    check("a wrong password there: one counted, and leaving adds none",
+          (wrong, counted()) == (1, 1), f"{wrong} {counted()}")
     vm.keys("ctrl", "alt", "f3")
 
 

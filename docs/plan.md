@@ -9052,6 +9052,7 @@ yet: no key, no server.
 - The fault: polkit's helper ran PAM from the moment the prompt opened. When the prompt closed, PAM
   got no answer, called that a failure, and pam_faillock counted a wrong password; three lock the
   account for ten minutes. The helper that systemd starts runs as root, so it cannot be stopped.
+  Before polkit 127 Sash killed its own helper, so there only the shell ending counted.
 - Now the agent (sash-shell/src/polkit) shows the field itself and starts the helper with the first
   answer. Cancel, Escape, an app or the shell that ends, the 25 s, another user picked: PAM never
   hears of them. Each password is one conversation and is counted as before, the empty one too.
@@ -9065,6 +9066,7 @@ yet: no key, no server.
   CancelAuthentication. When the process that asked is systemd's (its name in /proc), the agent ends
   the request itself after 24 s and the prompt says so, with Close only (PROPOSAL). It does not
   vanish: the rest of a password would be typed into the window below.
+  Settings then says "the password was not given" instead of naming the 25 seconds.
 - Known limits: a module that acts before it asks (a fingerprint reader, a security key) starts only
   when Authenticate is pressed; Cancel at a second question, after a password was given, still counts.
 - The lock screen starts PAM only with a password that is not empty, and sash-dm ends an attempt
