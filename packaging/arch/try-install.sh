@@ -7,6 +7,11 @@
 set -uo pipefail
 [ -d /packages ] && [ -n "${container:-}" ] || { echo "only for the container" >&2; exit 1; }
 failed=0
+# Settings > Updates looks with them; pacman-contrib's timer that empties the cache stays off.
+updates() {
+    pacman -Qq pacman-contrib fakeroot > /dev/null || fail "Settings > Updates has not what it needs"
+    [ -z "$(find /etc/systemd -name 'paccache*')" ] || fail "paccache.timer was switched on"
+}
 fail() { echo "FAIL: $*"; failed=1; }
 state() { find /etc /usr /var/lib -path /var/lib/pacman -prune -o -name '*sash*' -print | sort
           find /etc/systemd -type l | sort; }
@@ -27,6 +32,7 @@ if [ "${1:-}" = tester ]; then
         { tail -30 /tmp/install.log; fail "pacman -Syu ${wanted[*]}"; exit 1; }
     grep -E '^Total' /tmp/install.log
     pacman -Qq | grep -E '^(sash|oo7|keepassxc|kwallet|gnome-keyring|pipewire)' | paste -sd' '
+    updates
     ! pacman -Qq sash-dm gnome-keyring keepassxc kwallet 2> /dev/null | grep . || fail "more than was asked for"
     for program in /usr/bin/sash-*; do
         ldd "$program" | grep 'not found' && fail "$program: a library is missing"
@@ -50,6 +56,7 @@ sed -n "/Sash's login screen is installed/,+2p" /tmp/install.log
 pacman -Qkk "${packages[@]}" | grep -v ' 0 altered files' && fail "files differ from the package"
 [ ! -e /etc/systemd/system/display-manager.service ] || fail "a login screen was switched on"
 [ "$(find /etc/systemd -name '*sash*' | wc -l)" = 0 ] || fail "a Sash unit was switched on"
+updates
 if pacman -Qq sash-keyring > /dev/null 2>&1; then
     fingerprint=$(cut -d: -f1 /usr/share/pacman/keyrings/sash-trusted)
     pacman-key --finger "$fingerprint" > /dev/null 2>&1 || fail "pacman does not know Sash's key"

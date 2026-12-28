@@ -324,3 +324,6 @@ echo "  GTK themes, window button icons and DM Sans: GTK apps opened from now on
 if [ ! -x /usr/bin/Xwayland ]; then
     echo "Note: /usr/bin/Xwayland is missing, so X11 apps will not open (pacman -S xorg-xwayland)."
 fi
+if [ -x /usr/bin/pacman ] && ! { [ -x /usr/bin/checkupdates ] && [ -x /usr/bin/fakeroot ]; }; then
+    echo "Note: Settings > Updates cannot look for updates yet (pacman -S --needed pacman-contrib fakeroot)."
+fi

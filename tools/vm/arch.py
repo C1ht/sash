@@ -919,55 +919,40 @@ def switch():
 EVERYTHING, AGAIN = (1307, 197), (1328, 197)
 
 
-def settings_update():
-    """The button's own path, and what the page says when something is in the way."""
-    unit = "systemctl show sash-update -p ActiveState --value"
+UNIT = "systemctl show sash-update -p ActiveState --value"
 
-    def asked():
-        """polkit's helper runs for as long as the prompt waits for a password."""
-        return run("systemctl list-units --no-legend --plain --state=activating,active "
-                   "'polkit-agent-helper@*.service'")
 
-    def updates(name, wait=8):
-        run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
-        time.sleep(1)
-        vm.keys("meta_l", "spc")
-        time.sleep(1.5)
-        vm.type_text("updates")
-        time.sleep(1.5)
-        vm.type_text("\n")
-        time.sleep(wait)
-        shot(name)
+def asked():
+    """polkit's helper runs for as long as the prompt waits for a password."""
+    return run("systemctl list-units --no-legend --plain --state=activating,active "
+               "'polkit-agent-helper@*.service'")
 
-    def press(name):
-        """The button, and the password where it is asked for (polkit remembers it a while)."""
-        click(*EVERYTHING)
-        time.sleep(3)
-        shot(name)
-        if run(unit) != "activating" and asked():
-            vm.type_text(f"{WHO}\n")
 
-    # As an ordinary computer is: the person in wheel, polkit there since the start, and the
-    # desktop's login the first one (the serial line's is older: a login beside it makes logind
-    # choose again).
-    run(f"usermod -aG wheel {WHO}")
-    vm.write("systemctl reboot\n")
-    log_in_on_the_serial_line()
-    run("mkdir -p /mnt/sash && mount -o ro /dev/sr0 /mnt/sash")
-    repository = "systemd-run --unit=serve-sash python3 -m http.server -d /srv/sash 8090"
-    run(repository)
-    start_sash()
-    check("the desktop after a restart", desktop("20-restarted"))
-    updates("21-missing")
-    check("nothing starts by itself", run(unit) == "inactive")
-    works(f"{PACMAN} -S pacman-contrib fakeroot binutils debugedit", "what the page asks for")
-    offer("next")
-    click(*AGAIN)
-    time.sleep(10)
-    shot("22-ready")
-    press("23-nobody-to-ask")
-    check("with an older login nobody can be asked, and nothing starts",
-          run(unit) == "inactive" and not asked())
+def updates(name, wait=8):
+    """Settings > Updates, opened anew from the launcher."""
+    run("kill $(pidof sash-settings sash-terminal) 2> /dev/null")
+    time.sleep(1)
+    vm.keys("meta_l", "spc")
+    time.sleep(1.5)
+    vm.type_text("updates")
+    time.sleep(1.5)
+    vm.type_text("\n")
+    time.sleep(wait)
+    shot(name)
+
+
+def press(name):
+    """The button, and the password where it is asked for (polkit remembers it a while)."""
+    click(*EVERYTHING)
+    time.sleep(3)
+    shot(name)
+    if run(UNIT) != "activating" and asked():
+        vm.type_text(f"{WHO}\n")
+
+
+def only_login():
+    """As if the desktop's login were the first one: the serial line's is older, and a login
+    beside it makes logind choose again."""
     vm.keys("ctrl", "alt", "f4")
     time.sleep(3)
     for word in (WHO, WHO, "exit"):
@@ -976,6 +961,38 @@ def settings_update():
     vm.keys("ctrl", "alt", "f3")
     time.sleep(3)
 
+
+def restart():
+    vm.write("systemctl reboot\n")
+    log_in_on_the_serial_line()
+    run("mkdir -p /mnt/sash && mount -o ro /dev/sr0 /mnt/sash; "
+        "[ ! -d /srv/sash ] || systemd-run --unit=serve-sash python3 -m http.server "
+        "-d /srv/sash 8090")
+
+
+def settings_update():
+    """The button's own path, and what the page says when something is in the way."""
+    # As an ordinary computer is: the person in wheel, polkit there since the start, and the
+    # desktop's login the first one (the serial line's is older: a login beside it makes logind
+    # choose again).
+    run(f"usermod -aG wheel {WHO}")
+    restart()
+    repository = "systemd-run --unit=serve-sash python3 -m http.server -d /srv/sash 8090"
+    start_sash()
+    check("the desktop after a restart", desktop("20-restarted"))
+    # As with tools/install-sash.sh, which only says what is missing.
+    run("pacman -Rdd --noconfirm pacman-contrib")
+    updates("21-missing")
+    check("nothing starts by itself", run(UNIT) == "inactive")
+    works(f"{PACMAN} -S pacman-contrib fakeroot binutils debugedit", "what the page asks for")
+    offer("next")
+    click(*AGAIN)
+    time.sleep(10)
+    shot("22-ready")
+    press("23-nobody-to-ask")
+    check("with an older login nobody can be asked, and nothing starts",
+          run(UNIT) == "inactive" and not asked())
+    only_login()
     click(*EVERYTHING)
     check("the password is asked for", until(asked, 10))
     time.sleep(1)
@@ -983,24 +1000,24 @@ def settings_update():
     vm.keys("esc")
     time.sleep(2)
     shot("25-cancelled")
-    check("cancelled: nothing starts", run(unit) == "inactive")
+    check("cancelled: nothing starts", run(UNIT) == "inactive")
     run("touch /var/lib/pacman/db.lck")
     click(*EVERYTHING)
     time.sleep(2)
     shot("26-locked")
     check("another pacman: no password, nothing starts",
-          run(unit) == "inactive" and not asked())
+          run(UNIT) == "inactive" and not asked())
     run("rm /var/lib/pacman/db.lck; systemctl stop serve-sash")
     click(*EVERYTHING)
     time.sleep(32)
     shot("27-too-slow")
-    check("no password in 25 s: nothing starts", run(unit) == "inactive")
+    check("no password in 25 s: nothing starts", run(UNIT) == "inactive")
     vm.type_text(f"{WHO}\n")
     time.sleep(3)
-    check("nor when it comes late", run(unit) == "inactive")
+    check("nor when it comes late", run(UNIT) == "inactive")
     # polkit remembers it now: no second question.
     click(*EVERYTHING)
-    check("the server gone: the update fails", until(lambda: run(unit) == "failed", 60))
+    check("the server gone: the update fails", until(lambda: run(UNIT) == "failed", 60))
     time.sleep(2)
     shot("28-failed")
     updates("29-server-down", 15)
@@ -1013,12 +1030,12 @@ def settings_update():
     updates("30-ready")
     shell = pid("sash-shell")
     press("31-password")
-    check("the update runs", until(lambda: run(unit) == "activating", 10))
+    check("the update runs", until(lambda: run(UNIT) == "activating", 10))
     updates("32-opened-again", 4)
-    check("also with Settings closed", run(unit) == "activating")
+    check("also with Settings closed", run(UNIT) == "activating")
     check("it holds off sleep and shutdown", "Installing updates" in run(
         "systemd-inhibit --list --no-pager"))
-    check("it ends well", until(lambda: run(unit) == "inactive", 90))
+    check("it ends well", until(lambda: run(UNIT) == "inactive", 90))
     time.sleep(9)
     shot("33-done")
     check("Sash is the new version", run("pacman -Q sash-core") == "sash-core 0.2.2-1")
@@ -1053,7 +1070,7 @@ true""")
 
     toy("conflict", "40-conflict")
     press("41-password")
-    check("a conflict stops the update", until(lambda: run(unit) == "failed", 60))
+    check("a conflict stops the update", until(lambda: run(UNIT) == "failed", 60))
     time.sleep(2)
     shot("42-conflict-said")
     check("and changes nothing", run(toys) == "toy-a 1-1 toy-b 1-1", run(toys))
@@ -1065,8 +1082,76 @@ true""")
     toy("depends", "45-no-longer-fits")
     click(*EVERYTHING)
     time.sleep(2)
-    check("what no longer fits is not offered", run(unit) == "failed"
+    check("what no longer fits is not offered", run(UNIT) == "failed"
           and run(toys) == "toy-a 1-1 toy-b 1-1 toy-c 1-1", run(toys))
+
+
+OLDER = "linux-7.3.10.arch1-1-x86_64.pkg.tar.zst"
+
+
+def ordinary():
+    """A computer with a desktop on it already: polkit runs since the start (its helper's socket
+    comes only then), and the person is an administrator."""
+    run(f"usermod -aG wheel {WHO}")
+    works(f"{PACMAN} -S --needed polkit", "polkit was there before Sash")
+    restart()
+
+
+def new_kernel_waits():
+    """An older kernel on the disk, which does not run."""
+    works(f"cd /tmp && curl -fsSO https://archive.archlinux.org/packages/l/linux/{OLDER} && "
+          f"{PACMAN} -U {OLDER}", "an older kernel")
+
+
+def older_kernel():
+    """The older kernel runs, so that the update replaces the running one."""
+    new_kernel_waits()
+    restart()
+    check("it runs", run("uname -r") == "7.3.10-arch1-1", run("uname -r"))
+    start_sash()
+    check("the desktop on it", desktop("49-older-kernel"))
+
+
+def button_ready():
+    """Nothing more to install, and nothing that runs by itself."""
+    got = run("pacman -Qq pacman-contrib fakeroot | paste -sd' '")
+    check("pacman-contrib and fakeroot came along", got == "fakeroot pacman-contrib"
+          or got == "pacman-contrib fakeroot", got)
+    timers = run("systemctl is-enabled paccache.timer; systemctl is-active paccache.timer")
+    check("paccache.timer is off", timers.split() == ["disabled", "inactive"], timers)
+    only_login()
+    updates("50-ready", 15)
+
+
+def polkit_just_installed():
+    """Known limit: where polkit came with Sash, nobody can type a password before a restart, or
+    before its helper's socket runs."""
+    run(f"usermod -aG wheel {WHO}")
+    socket = "systemctl is-active polkit-agent-helper.socket"
+    check("polkit's helper is not there yet", run(socket) == "inactive", run(socket))
+    click(*EVERYTHING)
+    time.sleep(5)
+    shot("56-before-a-restart")
+    check("nothing starts", run(UNIT) == "inactive")
+    run("systemctl start polkit-agent-helper.socket")
+
+
+def new_kernel():
+    """Everything through the button: "Restart to finish"."""
+    press("51-pressed")
+    check("the update runs", until(lambda: run(UNIT) == "activating", 10))
+    time.sleep(3)
+    shot("52-running")
+    check("it ends well", until(lambda: run(UNIT) == "inactive", 600, 2))
+    time.sleep(9)
+    shot("53-restart-to-finish")
+    new = run("pacman -Q linux")
+    check("a new kernel", "7.3.10" not in new, f"{new}; running: {run('uname -r')}")
+    restart()
+    check("it runs after the restart", "7.3.10" not in run("uname -r"), run("uname -r"))
+    start_sash()
+    desktop("54-restarted")
+    updates("55-nothing-to-finish", 15)
 
 
 # Each on a computer of its own.
@@ -1077,6 +1162,11 @@ RUNS = {
     "kept": (install_before, first_start, choices, update_with_choices, kept_after),
     "light": (install, light_login),
     "switch": (switch,),
+    "button": (ordinary, install, older_kernel, button_ready, new_kernel),
+    "updated": (ordinary, install_before, first_start, update, new_kernel_waits, button_ready,
+                new_kernel),
+    "bare": (install, first_start, new_kernel_waits, button_ready, polkit_just_installed,
+             new_kernel),
     "settings": (install_before, first_start, settings_update),
 }
 # It follows a movement of 233 ms: with nothing beside it, at the end.

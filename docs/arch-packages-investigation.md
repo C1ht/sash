@@ -71,7 +71,7 @@ absolute path [V]; the package split of a few data files is [I].
 
 | Package | Depends on | Optional |
 |---|---|---|
-| `sash-core` | glibc, libgcc, wayland, libxkbcommon, mesa, libglvnd, libinput, seatd, systemd-libs, systemd, pam, libpipewire, pipewire, pipewire-audio, pipewire-pulse, wireplumber, xorg-xwayland, polkit, xdg-desktop-portal, xdg-desktop-portal-gtk, accountsservice, adwaita-cursors, adwaita-icon-theme, hicolor-icon-theme, shared-mime-info, xkeyboard-config, tzdata, coreutils, findutils, noto-fonts, ttf-dejavu | noto-fonts-cjk, noto-fonts-emoji, sound-theme-freedesktop, networkmanager, dnsmasq (hotspot), bluez, udisks2 (drives), oo7 or gnome-keyring, orca, foot (backup terminal), flatpak, pacman-contrib (looks for updates) |
+| `sash-core` | glibc, libgcc, wayland, libxkbcommon, mesa, libglvnd, libinput, seatd, systemd-libs, systemd, pam, libpipewire, pipewire, pipewire-audio, pipewire-pulse, wireplumber, xorg-xwayland, polkit, pacman-contrib, fakeroot, xdg-desktop-portal, xdg-desktop-portal-gtk, accountsservice, adwaita-cursors, adwaita-icon-theme, hicolor-icon-theme, shared-mime-info, xkeyboard-config, tzdata, coreutils, findutils, noto-fonts, ttf-dejavu | noto-fonts-cjk, noto-fonts-emoji, sound-theme-freedesktop, networkmanager, dnsmasq (hotspot), bluez, udisks2 (drives), oo7 or gnome-keyring, orca, foot (backup terminal), flatpak, pacman-contrib (looks for updates) |
 | `sash-gallery` | `sash-core`, gstreamer, gst-plugins-base-libs, gst-plugins-base, gst-plugins-good, glib2 | gst-libav (more formats) |
 | `sash-software` | `sash-core`, flatpak | |
 | `sash-desktop` | `sash-core` and every app, `org.freedesktop.secrets` (any keyring), noto-fonts-emoji | `sash-dm` |
@@ -398,7 +398,8 @@ Who can change what is installed is still decided by `/etc/pacman.conf` and the 
 `checkupdates` (pacman-contrib) works without root on its own copy of the package lists. It needs
 fakeroot and the network [V, source]. It runs when the page opens, at most once an hour (PROPOSAL),
 and with "Check again". Never `pacman -Sy`, which leaves the system half ready. Without
-pacman-contrib, the page says what to install. There is no background check in this plan.
+pacman-contrib, the page says what to install (since 2026-12-28 only where Sash was built from source:
+`sash-core` depends on both). There is no background check in this plan.
 
 ### What can go wrong
 
@@ -537,6 +538,7 @@ A report and a stop after each. Steps 1 to 5 need no server, and steps 1 and 2 n
 9. **"Update everything" only**, no "update Sash alone"? *Yes; Arch does not support the other.*
 10. **The fixed systemd unit** for updating, instead of PackageKit or our own root helper? *Yes.*
 11. **`pacman-contrib` optional**, and looking for updates only when the page is open? *Yes.*
+    (Changed, owner, 2026-12-28: `sash-core` depends on pacman-contrib and fakeroot.)
 12. **zbus:** a dated exception now, and the small patch before strangers if upstream has no
     5.19.1? *Yes to both.*
 13. **`cargo-about`** as a build tool for the licence texts? *Yes.*

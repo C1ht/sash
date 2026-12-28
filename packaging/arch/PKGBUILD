@@ -102,8 +102,8 @@ package_sash-core() {
     # The versions of these libraries (.so) are checked by pacman: an upgrade that would
     # leave Sash unable to start is refused until Sash is built again.
     depends=($_lib libinput.so libpam.so libpipewire-0.3.so libseat.so libudev.so
-             accountsservice adwaita-cursors adwaita-icon-theme bash coreutils findutils grep
-             hicolor-icon-theme libglvnd mesa noto-fonts pipewire pipewire-audio
+             accountsservice adwaita-cursors adwaita-icon-theme bash coreutils fakeroot findutils
+             grep hicolor-icon-theme libglvnd mesa noto-fonts pacman-contrib pipewire pipewire-audio
              pipewire-pulse polkit shared-mime-info systemd ttf-dejavu tzdata wireplumber
              xdg-desktop-portal xdg-desktop-portal-gtk xkeyboard-config xorg-xwayland)
     optdepends=('bluez: Bluetooth'
@@ -116,7 +116,6 @@ package_sash-core() {
                 'noto-fonts-emoji: emoji and the emoji picker'
                 'oo7: keeps passwords (or gnome-keyring)'
                 'orca: the screen reader'
-                'pacman-contrib: updating the system from Settings (with fakeroot)'
                 'sound-theme-freedesktop: notification sounds'
                 'udisks2: USB sticks and other drives')
     _programs sash-wm sash-shell sash-settings sash-files

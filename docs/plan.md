@@ -8933,8 +8933,8 @@ yet: no key, no server.
   whole system, Sash with it. `sash-settings/src/system_update.rs` asks and reads (no root code, no
   new crate); `app/updates.rs` is the page. There is no update of Sash alone, no check in the
   background and no Cancel.
-- Looking: `checkupdates` (pacman-contrib, optional for sash-core, and fakeroot, which
-  pacman-contrib only suggests) when the page opens, at most once
+- Looking: `checkupdates` (pacman-contrib, and fakeroot, which that only suggests; sash-core depends on both,
+  owner, 2026-12-28; pacman-contrib's paccache.timer stays off) when the page opens, at most once
   an hour, and with Check again, into `~/.cache/sash/updates` (0700). The system's lists are never
   touched. Then `pacman -Sup` on that copy: the list, its size, what is new and what takes another
   package's place, and whether something installed would no longer fit.
@@ -8960,9 +8960,13 @@ yet: no key, no server.
   microcode or graphics driver was among the packages. "Log out to finish": the running sash-wm was
   replaced on the disk, also by an update in a terminal.
 - Sash from tools/install-sash.sh: said so, and the button updates the rest. No pacman: the page as
-  before. No unit, or no pacman-contrib or fakeroot: what to type, and no button.
+  before. No unit, or (only from source) no pacman-contrib or fakeroot: what to type, and no button;
+  tools/install-sash.sh says it too and installs neither.
 - The password prompt needs an account polkit counts as an administrator (group `wheel` on Arch),
-  and polkit from before the last start of the computer (its helper socket starts then). Settings is
+  and polkit from before the last start of the computer: its helper's socket starts then. Where polkit
+  came with Sash (a bare Arch, no desktop before), every password prompt is refused until the first
+  restart, or until `systemctl start polkit-agent-helper.socket`; the page then says "Nothing was
+  updated", which does not help. Nothing of ours starts it (install scripts never do). Settings is
   a unit of the user's systemd, so polkit looks for the prompt in the user's first login: with an
   older login open elsewhere nobody is asked, and Settings says so. systemd waits 25 s for the
   password, then the start is forgotten: said too. The prompt stays open; a password typed there
@@ -8971,6 +8975,22 @@ yet: no key, no server.
   pacman's text is read, so a new pacman may word something this does not know (then "The system
   could not be updated", with the details); a mirror that failed before another answered may be
   named as well when the lists cannot be fetched.
+- The prompt and an older login (not built, for the owner). Apps run in scopes of the user's systemd
+  (`sashapps.slice`), which belong to no login. polkit then takes the login logind calls the user's
+  `Display`, normally the oldest one, and looks for an agent there; Sash's agent is registered for
+  the login the shell runs in. With an older one open (a text console, ssh) every prompt an app of
+  Sash's needs is refused at once. Seen in the Arch guest; it goes away when the other login ends and
+  logind chooses again. Possible fixes, none tried:
+  1. The shell registers its agent for the user's `Display` login too when that is another one, and
+     follows logind's changes. It covers every app. polkit should allow it for the same user, but
+     prompts for programs of the other login would then come to Sash as well, and it fails where
+     that login has an agent of its own.
+  2. Settings asks the shell to start the update: the shell is in the login itself. Small, but only
+     for this page, and another request to guard.
+  3. Apps in the login's own scope instead of `sashapps.slice`: gives up "Keep the desktop smooth".
+  The first looks best; it needs a test with both logins and with another desktop in the older one.
 - Tests: sash-settings' `system_update` (stand-in programs in a scratch folder, a stand-in systemd
   on a private bus) and `look` (`updating_the_system`, `what_the_system_update_says`, seven
-  goldens); in the Arch guest `tools/vm/arch.py`, run "settings".
+  goldens); in the Arch guest `tools/vm/arch.py`, runs "settings", "button" (a new
+  install, and an update that brings a new kernel), "updated" (from the version before) and "bare"
+  (polkit came with Sash).

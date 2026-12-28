@@ -58,8 +58,7 @@ other updates until we have built Sash again: tell me, or remove Sash (below).
 sudo pacman -Syu
 ```
 
-Or in Settings > Updates, "Update everything". It needs two small packages, once:
-`sudo pacman -S --needed pacman-contrib fakeroot`.
+Or in Settings > Updates, "Update everything" (from version 0.2.2 on).
 
 Then log out and in. If our server is ever down, this command stops for **all** your updates. Put
 a `#` before the three `[sash]` lines at the end of `/etc/pacman.conf` until it is back.
