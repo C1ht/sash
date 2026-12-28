@@ -597,11 +597,11 @@ def the_accent():
     shot("accent-people")
     click(193, 1161)
     screen("the other person", TEAL, PURPLE)
+    # Her again, the first in the row: the next part types her password.
     click(140, 1161)
     time.sleep(0.7)
-    click(193, 1161)
-    time.sleep(0.7)
-    shot("accent-people-again")
+    click(129, 1161)
+    screen("her again", PURPLE, TEAL)
     # To the clock again, as the next part finds it.
     vm.keys("esc")
 
@@ -693,7 +693,8 @@ def as_the_service():
 
 
 def journals(name):
-    text = run("journalctl --no-pager -o short-precise", 60)
+    # Over the serial line, a whole run's takes minutes.
+    text = run("journalctl --no-pager -o short-precise", 600)
     open(os.path.join(OUT, name), "w").write(text)
     check(f"no password in the journal ({name})", "pwalice" not in text and "pwbob" not in text)
     own = [line for line in text.splitlines()
