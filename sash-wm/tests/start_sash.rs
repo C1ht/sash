@@ -39,6 +39,7 @@ impl Scratch {
         let mut script = SCRIPT.to_owned();
         for (real, name) in [
             ("wm=/usr/bin/sash-wm\n", "sash-wm"),
+            ("new_bus=/usr/bin/dbus-run-session\n", "new-bus"),
             ("sh=/bin/sh\n", "login-sh"),
             ("proc=/proc\n", "proc"),
         ] {
@@ -211,9 +212,25 @@ fn each_place_it_is_typed_in() {
 
     s.refuses(CONSOLE, &["--backend", "winit"], "no options");
 
-    // No session bus: said in one line, and the desktop starts all the same.
+    // No session bus: one is started around sash-wm, after the profile, and once only.
     drop(bus);
     fs::remove_file(s.at("bus")).unwrap();
+    s.program(
+        "new-bus",
+        "[ \"$1\" = -- ] || exit 92\nshift\nREAD=\"$READ bus\"\nexport READ\nexec \"$@\"\n",
+    );
+    s.starts(CONSOLE, &format!("{drm} bus"));
+    s.starts(&fish, &format!("{drm}again bus"));
+    fs::write(s.at(".profile"), "READ=profile\nexport READ\n").unwrap();
+    s.starts(&fish, &format!("{drm}profile fish bus"));
+    s.starts(&other, &format!("{drm}profile bus"));
+    // One the login made somewhere else is used, and a window uses its desktop's.
+    let elsewhere = [("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/dbus-made-up")];
+    s.starts(&with(CONSOLE, &elsewhere), drm);
+    s.starts(&hyprland, "started::Hyprland:wayland:");
+
+    // Nothing to start one with: said in one line, and the desktop starts all the same.
+    fs::remove_file(s.at("new-bus")).unwrap();
     let (code, out, err) = s.run(CONSOLE, &[]);
     assert_eq!((code, out), (Some(7), format!("{drm}\n")));
     assert!(err.contains("no session bus") && err.lines().count() == 1);

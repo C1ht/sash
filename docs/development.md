@@ -63,8 +63,9 @@ checked with a test commit first (rules in CLAUDE.md).
 | inside Sash, or on a console while this user's Sash runs on another | it says so, exit 1 |
 | over ssh, with no console, or with sash-wm missing | it says so, exit 1 |
 
-It starts no services itself: sash-wm, the shell, D-Bus and systemd do that the same way after
-every login (docs/plan.md, "start-sash").
+Where the login made no session bus (OpenRC, for one), it starts Sash inside
+`dbus-run-session`. It starts no other services itself: sash-wm, the shell, D-Bus and systemd
+do that the same way after every login (docs/plan.md, "start-sash").
 
 **Saved passwords.** The keyring opens by itself only when the login hands it the password, and
 on a text console only `/etc/pam.d/login` can do that. Without it nothing is lost: the keyring

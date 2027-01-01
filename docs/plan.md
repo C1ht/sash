@@ -8685,7 +8685,7 @@ libadwaita and Firefox ignore the GTK theme and take their window buttons from t
 
   | Part | On the console | Who does it |
   | --- | --- | --- |
-  | logind session, XDG_RUNTIME_DIR, the user manager, the session bus | there | pam_systemd in the console's login; dbus.socket. With no bus socket start-sash says so and goes on |
+  | logind session, XDG_RUNTIME_DIR, the user manager, the session bus | there | pam_systemd in the console's login; dbus.socket. With no bus (OpenRC and others) start-sash starts sash-wm inside `dbus-run-session`; without that program it says so and goes on |
   | Login profile | bash, zsh, ksh and sh have read it. fish and others have not read /etc/profile and ~/.profile: **start-sash does**, in sash-dm's order | start-sash |
   | environment.d | goes to the user manager's services only | systemd, the same for every login |
   | XDG_CURRENT_DESKTOP, XDG_SESSION_TYPE for apps, D-Bus and the user manager | Sash, wayland | sash-wm and session_env.rs, every login |

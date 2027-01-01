@@ -6,10 +6,12 @@
 #
 # - On a text console: the desktop, as data/sash.desktop starts it at a login, with the
 #   login environment sash-dm gives it. The console's own login made the session; what
-#   every session needs is started by sash-wm and the shell, not here.
+#   every session needs is started by sash-wm and the shell, not here. Only the session bus
+#   is, where the login made none (OpenRC and others without systemd's user manager).
 # - In a terminal of another desktop: Sash in a window (sash-wm sees the display).
 # - Anywhere else, or when Sash already runs: one line saying so, and nothing starts.
 wm=/usr/bin/sash-wm
+new_bus=/usr/bin/dbus-run-session
 sh=/bin/sh
 proc=/proc
 
@@ -55,19 +57,27 @@ fi
 # the same with it, for as long as Sash runs: oo7 asks in a window only in such a session.
 export XDG_SESSION_TYPE=wayland
 
-# A profile read below may itself end in start-sash: straight on then, never round again.
-[ -z "$SASH_STARTING" ] || exec "$wm" --backend drm
-export SASH_STARTING=1
+# What starts: sash-wm, inside a session bus of its own when there is none. That bus ends
+# with Sash.
+set -- "$wm" --backend drm
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && ! [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    if [ -x "$new_bus" ]; then
+        set -- "$new_bus" -- "$@"
+    elif [ -z "$SASH_STARTING" ]; then
+        echo "start-sash: there is no session bus (dbus), so sound, notifications and saved passwords may not work." >&2
+    fi
+fi
 
-[ -S "$XDG_RUNTIME_DIR/bus" ] ||
-    echo "start-sash: there is no session bus (dbus), so sound, notifications and saved passwords may not work." >&2
+# A profile read below may itself end in start-sash: straight on then, never round again.
+[ -z "$SASH_STARTING" ] || exec "$@"
+export SASH_STARTING=1
 
 # A login shell that speaks sh has read the profile already. For any other it is read
 # here, then that shell's own files, in sash-dm's order (worker.rs, login_shell).
 case ${SHELL##*/} in
-    '' | bash | zsh | ksh | mksh | dash | sh) exec "$wm" --backend drm ;;
+    '' | bash | zsh | ksh | mksh | dash | sh) exec "$@" ;;
     # shellcheck disable=SC2016
-    fish) exec "$sh" -l -c 'exec "$@"' login "$SHELL" -l -c 'exec $argv' "$wm" --backend drm ;;
+    fish) exec "$sh" -l -c 'exec "$@"' login "$SHELL" -l -c 'exec $argv' "$@" ;;
     # shellcheck disable=SC2016
-    *) exec "$sh" -l -c 'exec "$@"' login "$wm" --backend drm ;;
+    *) exec "$sh" -l -c 'exec "$@"' login "$@" ;;
 esac
