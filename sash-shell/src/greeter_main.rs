@@ -34,7 +34,7 @@ fn main() {
     )
     .with_logind(true)
     // Sleep, restart and shut down; only here, never in tests.
-    .with_power(Box::new(sash_shell::power::systemctl))
+    .with_power(Box::new(sash_shell::power::run))
     // sash-wm keeps our last picture up until the desktop's first one.
     .with_stay(std::env::var_os("SASH_DM_STAY").is_some_and(|v| v == "1"))
     // The picture for a person who shares none; only here, never in tests.

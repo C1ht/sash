@@ -80,7 +80,7 @@ pub(super) struct LockState {
     /// The machine sleeps once the screen is locked (the launcher's Sleep, sash-wm's
     /// `sleep`).
     pub suspend_after: bool,
-    /// Runs the power actions (main.rs: systemctl; otherwise nothing runs).
+    /// Runs the power actions (main.rs: power::run; otherwise nothing runs).
     pub power: crate::power::Runner,
     /// logind is waiting to sleep: its delay inhibitor goes once locked (or when the
     /// lock cannot happen). Never let go otherwise: the next sleep must wait too.
@@ -148,7 +148,7 @@ impl Shell {
         self
     }
 
-    /// Power actions through /usr/bin/systemctl (main.rs only, never tests: they give a
+    /// Power actions through power::run (main.rs only, never tests: they give a
     /// stand-in that records the verb).
     pub fn with_power(mut self, power: crate::power::Runner) -> Self {
         self.lock.power = power;

@@ -110,7 +110,7 @@ enum Footer {
     Note(&'static str, bool),
 }
 
-/// A power action (/usr/bin/systemctl, by absolute path, never a shell).
+/// A power action (systemctl or elogind's loginctl, by absolute path, never a shell).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
     Suspend,

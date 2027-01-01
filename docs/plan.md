@@ -3329,8 +3329,10 @@ in CLAUDE.md, "Power (owner, 2026-12-16)".
   The shell locks (`suspend_after`, as the launcher's Sleep) and runs
   `systemctl suspend` once locked; already locked, at once; no lock possible, at once.
   The shell's power actions go through a runner given only by main.rs
-  (`with_power(power::systemctl)`); every other Shell (all tests) has one that runs
+  (`with_power(power::run)`); every other Shell (all tests) has one that runs
   nothing, so no test can suspend, restart or power off the machine.
+  Where systemd does not run the computer (no /run/systemd/system), power actions go
+  through elogind's `loginctl` and Keep awake through `elogind-inhibit` (power.rs).
 - **idle-inhibit**: zwp_idle_inhibit_manager_v1 (Smithay 0.7's `idle_inhibit`, binds
   counted), open to every client. An inhibitor holds all three times while its surface
   (its root surface) is a mapped, not minimized window and the session is not locked.

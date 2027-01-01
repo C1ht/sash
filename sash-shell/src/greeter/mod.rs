@@ -300,7 +300,7 @@ impl Greeter {
         self
     }
 
-    /// Power actions through `run`: systemctl in greeter_main.rs only, a stand-in in tests.
+    /// Power actions through `run`: power::run in greeter_main.rs only, a stand-in in tests.
     pub fn with_power(mut self, run: PowerAction) -> Self {
         self.power = run;
         self

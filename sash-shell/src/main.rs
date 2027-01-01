@@ -161,7 +161,7 @@ fn main() -> std::process::ExitCode {
         // here. logind's lock-session and sleep (the system bus) only when sash-wm runs
         // the session itself: nested, they are the host desktop's.
         .with_lock_pam(Some(sash_shell::pam::Service::system()))
-        .with_power(sash_shell::power::systemctl)
+        .with_power(sash_shell::power::run)
         .with_keep_awake(Some(sash_shell::power::KeepAwake::start))
         // The lock screen's look and picture, shared with the login screen: only here.
         .with_login_background(shared.clone())
