@@ -30,9 +30,12 @@ use smithay::utils::{Physical, Rectangle};
 
 use super::Rect;
 
-/// Between a window and the usable area's edge (logical pixels).
+/// Between a window and the usable area's edge (logical pixels), at the setting's normal;
+/// the tests compare it with sash-theme's.
+#[cfg(test)]
 pub const OUTER_GAP: i32 = 13;
-/// Between two neighbours (logical pixels); each interior edge insets half.
+/// Between two neighbours (logical pixels), likewise; each interior edge insets half.
+#[cfg(test)]
 pub const INNER_GAP: i32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,13 +45,23 @@ pub struct Gaps {
 }
 
 impl Gaps {
+    /// The setting's normal.
+    #[cfg(test)]
     pub const DEFAULT: Gaps = Gaps {
         outer: OUTER_GAP,
         inner: INNER_GAP,
     };
     pub const NONE: Gaps = Gaps { outer: 0, inner: 0 };
 
-    /// Never negative. (Release builds use only the constants.)
+    /// The gaps of a value of the setting `windows.gaps` (sash-theme has the sizes).
+    pub const fn of(chosen: sash_theme::WindowGaps) -> Self {
+        Self {
+            outer: chosen.outer(),
+            inner: chosen.inner(),
+        }
+    }
+
+    /// Never negative. (Release builds use only the setting's sizes.)
     #[cfg_attr(not(any(debug_assertions, test)), allow(dead_code))]
     pub fn new(outer: i32, inner: i32) -> Self {
         Self {
@@ -313,6 +326,14 @@ mod tests {
             Rect::new(13, 13, 1000 - 26, 600 - 26)
         );
         assert_eq!(visible(AREA, AREA, Gaps::NONE), AREA);
+    }
+
+    #[test]
+    fn the_settings_normal_is_the_default_and_none_is_none() {
+        use sash_theme::WindowGaps;
+        assert_eq!(Gaps::of(WindowGaps::Normal), Gaps::DEFAULT);
+        assert_eq!(Gaps::of(WindowGaps::default()), Gaps::DEFAULT);
+        assert_eq!(Gaps::of(WindowGaps::None), Gaps::NONE);
     }
 
     #[test]

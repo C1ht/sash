@@ -9098,3 +9098,25 @@ yet: no key, no server.
   to save first (as before); nothing is said when logind refuses (as before).
 - Tests: `countdown` in sash-shell, `the_countdown` (goldens), sash-wm's `tests::account_menu`
   with a stand-in for the computer. Not tried: a real restart, shut down or log out.
+
+## Window gaps and corners, step 1: sash-wm (owner, 2027-01-02), as built
+
+- Two settings, `windows.gaps` and `windows.corners`, each none, small, normal or large
+  (docs/design.md, "Gaps"; the plan is docs/window-gaps-investigation.md). Names and "for all
+  displays at once" are PROPOSAL. Only Settings may change them. Settings has no row for them
+  yet: that is step 2.
+- The sizes are in sash-theme (`WindowGaps`, `WindowCorners`). `Sash::apply_window_look` sets both on
+  every workspace of every display. A gaps change sends each window its new size once; cells
+  and dividers never move. A corners change sends nothing.
+- A square window keeps a shape (`MonitorLayout::shape`): the blur, the mask and the outline
+  follow it. Without one, glass had no blur at radius 0. Only fullscreen has none.
+- A cut-off corner inside a tile's cell counts as the gap (`gap_owner`): a press reaches nothing,
+  a drop goes to the tile. Nothing counts as a gap on a fixed-size fullscreen window's backdrop.
+- Rounding: a client's buffer can be 4 px off its frame with large gaps at 1.5, and 3 px with
+  normal ones. `FILL_SLACK` was 2, which could leave a thin seam; it is 4.
+- Recordings hold the radius too, and a replay follows both when they change.
+- The debug overrides win over the settings, one by one, in debug builds only.
+- Tests: `tests::window_look`, `gaps`, `dnd`, `scale`, `replay`, the goldens `look-*` in
+  `fixtures/rounded`, and on the GPU `gpu_rounded_corners_match_the_cpu_reference` (all four radii),
+  `gpu_a_corners_change_redraws` and `gpu_square_glass_is_blurred_to_its_corner`.
+- Not tried on a real screen.

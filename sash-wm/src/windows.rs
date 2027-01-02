@@ -59,27 +59,28 @@ fn debug_px(var: &str) -> Option<i32> {
     Some(px)
 }
 
-/// The gaps (layout::gaps, outer 13 and inner 8 px; owner, M18a). Debug builds only:
-/// SASH_DEBUG_OUTER_GAP_PX and SASH_DEBUG_INNER_GAP_PX override them.
-fn gaps() -> crate::layout::gaps::Gaps {
+/// The gaps of the setting `windows.gaps` (sash-theme has the sizes; normal is outer 13
+/// and inner 8). Debug builds only: SASH_DEBUG_OUTER_GAP_PX and SASH_DEBUG_INNER_GAP_PX
+/// each win over the setting.
+fn chosen_gaps(chosen: sash_theme::WindowGaps) -> crate::layout::gaps::Gaps {
     use crate::layout::gaps::Gaps;
+    let gaps = Gaps::of(chosen);
     #[cfg(debug_assertions)]
-    return Gaps::new(
-        debug_px("SASH_DEBUG_OUTER_GAP_PX").unwrap_or(Gaps::DEFAULT.outer),
-        debug_px("SASH_DEBUG_INNER_GAP_PX").unwrap_or(Gaps::DEFAULT.inner),
+    let gaps = Gaps::new(
+        debug_px("SASH_DEBUG_OUTER_GAP_PX").unwrap_or(gaps.outer),
+        debug_px("SASH_DEBUG_INNER_GAP_PX").unwrap_or(gaps.inner),
     );
-    #[cfg(not(debug_assertions))]
-    Gaps::DEFAULT
+    gaps
 }
 
-/// The corner radius (layout::shape::RADIUS, 13 px; owner, M18a). Debug builds only:
-/// SASH_DEBUG_RADIUS_PX overrides it.
-fn radius_px() -> i32 {
+/// The corner radius of the setting `windows.corners` (normal is 13 px). Debug builds only:
+/// SASH_DEBUG_RADIUS_PX wins over the setting.
+fn chosen_radius(chosen: sash_theme::WindowCorners) -> i32 {
     #[cfg(debug_assertions)]
     if let Some(px) = debug_px("SASH_DEBUG_RADIUS_PX") {
         return px;
     }
-    crate::layout::shape::RADIUS
+    chosen.radius()
 }
 
 /// How long drag configures wait for a frame before they are sent anyway.
@@ -264,8 +265,8 @@ impl Drop for ViewGuard<'_> {
 impl Windows {
     pub fn new() -> Self {
         let mut layout = MonitorLayout::new(Rect::default());
-        layout.set_gaps(gaps());
-        layout.set_radius(radius_px());
+        layout.set_gaps(chosen_gaps(Default::default()));
+        layout.set_radius(chosen_radius(Default::default()));
         Self {
             monitors: vec![crate::monitors::Monitor::new(
                 crate::monitors::MonitorId(0),
@@ -944,6 +945,21 @@ pub struct Visible<'a> {
 }
 
 impl Sash {
+    /// The settings `windows.gaps` and `windows.corners` on every workspace of every
+    /// display (owner, 2027-01-02). New displays and workspaces copy them from one that is
+    /// there. The caller arranges: the clients' new sizes go out then.
+    pub fn apply_window_look(&mut self) {
+        record_context!(self, "window look");
+        let chosen = &self.settings.values;
+        let gaps = chosen_gaps(chosen.window_gaps);
+        let radius = chosen_radius(chosen.window_corners);
+        for m in 0..self.windows.monitors().len() {
+            let workspaces = &mut self.windows.monitor_mut(m).layout;
+            workspaces.set_gaps(gaps);
+            workspaces.set_radius(radius);
+        }
+    }
+
     /// A point for hit-testing (monitors.rs): while a monitor is being drawn or
     /// hit-tested (a view is set), points are already in its coordinates; otherwise a
     /// global point goes to the monitor under it, which is viewed until the result is

@@ -90,6 +90,7 @@ pub fn layout_json(state: &Sash) -> Json {
         ("output", vec![area.w.into(), area.h.into()].into()),
         ("gap", layout.gaps().inner.into()),
         ("outer_gap", layout.gaps().outer.into()),
+        ("radius", layout.radius().into()),
         ("focus_follows_pointer", state.focus.follows_pointer.into()),
         // How new windows are placed: bundles without it used rule A, "m19b" and
         // "m19c" the M19b zones (with the M19c drop rule from "m19c"), "dwindle" the

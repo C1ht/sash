@@ -1014,9 +1014,14 @@ pub(crate) fn check_physical(layout: &MonitorLayout) {
 
 const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 
-fn physical_run(area: Rect, ops: &[Op]) {
+/// The gaps of a value of the setting `windows.gaps`.
+fn chosen_gaps() -> impl Strategy<Value = Gaps> {
+    prop::sample::select(sash_theme::WindowGaps::ALL.map(Gaps::of).to_vec())
+}
+
+fn physical_run(area: Rect, gaps: Gaps, ops: &[Op]) {
     let mut layout = MonitorLayout::new(area);
-    layout.set_gaps(Gaps::DEFAULT);
+    layout.set_gaps(gaps);
     let mut world = World::default();
     for op in ops {
         if matches!(op, Op::SetGaps(..)) {
@@ -1034,9 +1039,10 @@ proptest! {
     #[test]
     fn physical_gaps_at_five_scales(
         area in area(),
+        gaps in chosen_gaps(),
         ops in prop::collection::vec(op(), 1..60),
     ) {
-        physical_run(area, &ops);
+        physical_run(area, gaps, &ops);
     }
 }
 
@@ -1053,9 +1059,9 @@ fn long_physical_gaps() {
     });
     runner
         .run(
-            &(area(), prop::collection::vec(op(), 1..80)),
-            |(area, ops)| {
-                physical_run(area, &ops);
+            &(area(), chosen_gaps(), prop::collection::vec(op(), 1..80)),
+            |(area, gaps, ops)| {
+                physical_run(area, gaps, &ops);
                 Ok(())
             },
         )

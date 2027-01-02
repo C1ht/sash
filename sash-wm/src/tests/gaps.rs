@@ -6,9 +6,15 @@
 //! its 1 px border, so a client gets its visible rectangle minus 2 on each axis.
 
 use smithay::backend::input::ButtonState;
-use wayland_client::Proxy;
+use wayland_client::{Connection, Proxy};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+};
 
-use super::{client::TestClient, harness::Harness};
+use super::{
+    client::{TestClient, layer::LayerSpec},
+    harness::Harness,
+};
 use crate::{
     layout::{
         Rect, WindowId, ZoneId,
@@ -233,4 +239,101 @@ fn a_cut_off_corner_falls_through_and_the_corner_zone_works() {
         });
         drop(clients);
     });
+}
+
+/// A wallpaper of the shell's kind: the whole display, below every window.
+pub(super) fn wallpaper() -> LayerSpec {
+    LayerSpec {
+        zone: -1,
+        ..LayerSpec::centered(Layer::Background, (800, 600), KeyboardInteractivity::None)
+    }
+}
+
+/// No gaps and large round corners (owner, 2027-01-02): the hole where the corners of two
+/// tiles meet and the one in the screen's corner count as the gap. A press there reaches no
+/// client, not even the wallpaper that shows through, and the focus stays.
+#[test]
+fn a_press_in_the_hole_between_round_corners_reaches_nothing() {
+    let mut harness = Harness::new();
+    let layout = &mut harness.server.state.windows.layout;
+    layout.set_gaps(Gaps::NONE);
+    layout.set_radius(sash_theme::WindowCorners::Large.radius());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(Connection::from_socket(stream).unwrap());
+        let _wallpaper = shell.map_layer(&wallpaper());
+        let mut a = TestClient::connect(&socket);
+        let _wa = a.map_window();
+        server.pointer_over_focused();
+        let mut b = TestClient::connect(&socket);
+        let wb = b.map_window();
+        server.on_server(|h| {
+            for (x, y, owner) in [(399, 0, 1), (400, 0, 2), (0, 0, 1), (799, 599, 2)] {
+                let at = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let layout = &h.server.state.windows.layout;
+                assert_eq!(layout.window_at(x, y), None, "{x},{y}: a hole");
+                assert_eq!(layout.gap_owner(x, y), Some(WindowId(owner)), "{x},{y}");
+                h.pointer_to(at.0, at.1);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+                h.button(BTN_LEFT, ButtonState::Released);
+                assert_eq!(h.keyboard_focus(), Some(2), "{x},{y}: the focus stays");
+            }
+        });
+        for client in [&mut shell, &mut a, &mut b] {
+            client.roundtrip();
+            assert!(client.events.buttons_pressed.is_empty());
+        }
+        assert_eq!(b.events.keyboard_focus, Some(wb.surface.id()));
+    });
+}
+
+/// A fixed-size fullscreen window's backdrop covers the tiles and their gaps: a press on it
+/// reaches nothing and belongs to no tile, over a tile, over a gap and over a cut-off corner.
+#[test]
+fn the_backdrop_of_a_fullscreen_window_has_no_gaps() {
+    let mut harness = gapped();
+    harness.server.state.windows.layout.set_radius(21);
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(Connection::from_socket(stream).unwrap());
+        let _wallpaper = shell.map_layer(&wallpaper());
+        let mut c = TestClient::connect(&socket);
+        let _wa = c.map_window();
+        let _wb = c.map_window();
+        let _fixed = fixed_fullscreen(&mut c);
+        server.on_server(|h| {
+            let layout = &h.server.state.windows.layout;
+            assert!(layout.fullscreen_backdrop().is_some());
+            for (x, y) in [(100, 100), (400, 100), (396, 13), (2, 2)] {
+                assert_eq!(layout.gap_owner(x, y), None, "{x},{y}");
+            }
+            for (x, y) in [(100.5, 100.5), (400.5, 100.5), (396.5, 13.5), (2.5, 2.5)] {
+                h.pointer_to(x, y);
+                h.button(BTN_LEFT, ButtonState::Pressed);
+                h.button(BTN_LEFT, ButtonState::Released);
+            }
+        });
+        for client in [&mut shell, &mut c] {
+            client.roundtrip();
+            assert!(client.events.buttons_pressed.is_empty());
+        }
+    });
+}
+
+/// A 300 x 200 window that cannot be resized, fullscreen in the middle of its backdrop.
+pub(super) fn fixed_fullscreen(c: &mut TestClient) -> super::client::TestWindow {
+    let mut fixed = c.create_window_without_commit();
+    fixed.toplevel.set_min_size(300, 200);
+    fixed.toplevel.set_max_size(300, 200);
+    fixed.preferred = (300, 200);
+    fixed.surface.commit();
+    c.roundtrip();
+    c.ack_and_commit(&fixed);
+    fixed.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    c.ack_and_commit(&fixed);
+    c.roundtrip();
+    fixed
 }

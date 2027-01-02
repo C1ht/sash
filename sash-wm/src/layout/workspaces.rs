@@ -316,28 +316,15 @@ impl Workspaces {
         }
     }
 
-    /// The gaps, on every workspace.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "shadows MonitorLayout::set_gaps so no caller sets one workspace only"
-        )
-    )]
+    /// The gaps, on every workspace (shadows `MonitorLayout::set_gaps`, so no caller sets
+    /// one workspace only).
     pub fn set_gaps(&mut self, gaps: Gaps) {
         for layout in &mut self.list {
             layout.set_gaps(gaps);
         }
     }
 
-    /// The corner radius, on every workspace.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "shadows MonitorLayout::set_radius so no caller sets one workspace only"
-        )
-    )]
+    /// The corner radius, on every workspace (shadows `MonitorLayout::set_radius`).
     pub fn set_radius(&mut self, radius: i32) {
         for layout in &mut self.list {
             layout.set_radius(radius);

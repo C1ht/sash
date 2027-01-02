@@ -108,6 +108,7 @@ mod ui_scale;
 mod usable_area;
 mod widgets;
 mod window_bar;
+mod window_look;
 mod window_menu;
 mod window_row;
 mod window_size;

@@ -1412,6 +1412,92 @@ impl Transparency {
     }
 }
 
+/// The room between windows and around them (the setting `windows.gaps`; the sizes are
+/// approved, owner, 2027-01-02). Separate from [`WindowCorners`]: every pair is allowed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowGaps {
+    None,
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl WindowGaps {
+    pub const ALL: [WindowGaps; 4] = [Self::None, Self::Small, Self::Normal, Self::Large];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Small => "small",
+            Self::Normal => "normal",
+            Self::Large => "large",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.key() == value)
+    }
+
+    /// Between a window and the edge of the usable area.
+    pub const fn outer(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Small => 8,
+            Self::Normal => 13,
+            Self::Large => 21,
+        }
+    }
+
+    /// Between two neighbours.
+    pub const fn inner(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Small => 5,
+            Self::Normal => 8,
+            Self::Large => 13,
+        }
+    }
+}
+
+/// How round every window but a fullscreen one is (the setting `windows.corners`; the
+/// sizes are approved, owner, 2027-01-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowCorners {
+    None,
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl WindowCorners {
+    pub const ALL: [WindowCorners; 4] = [Self::None, Self::Small, Self::Normal, Self::Large];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Small => "small",
+            Self::Normal => "normal",
+            Self::Large => "large",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == value)
+    }
+
+    /// 21 is the largest that leaves the close button's hover square whole.
+    pub const fn radius(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Small => 8,
+            Self::Normal => WINDOW_RADIUS,
+            Self::Large => 21,
+        }
+    }
+}
+
 /// The overlay levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -1623,6 +1709,42 @@ mod tests {
     use super::*;
 
     const SPEC: &str = include_str!("../../docs/design.md");
+
+    /// Window gaps and corners (owner, 2027-01-02): four values each, nothing else is
+    /// taken, and the sizes are the approved ones, as docs/design.md's table has them.
+    #[test]
+    fn window_gaps_and_corners_are_the_approved_sizes() {
+        const KEYS: [&str; 4] = ["none", "small", "normal", "large"];
+        assert_eq!(WindowGaps::ALL.map(WindowGaps::key), KEYS);
+        assert_eq!(WindowCorners::ALL.map(WindowCorners::key), KEYS);
+        for gaps in WindowGaps::ALL {
+            assert_eq!(WindowGaps::parse(gaps.key()), Some(gaps));
+        }
+        for corners in WindowCorners::ALL {
+            assert_eq!(WindowCorners::parse(corners.key()), Some(corners));
+        }
+        for bad in ["", "Large", "13", "normal ", " none", "medium", "0"] {
+            assert_eq!(WindowGaps::parse(bad), None, "{bad:?}");
+            assert_eq!(WindowCorners::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(WindowGaps::default(), WindowGaps::Normal);
+        assert_eq!(WindowCorners::default(), WindowCorners::Normal);
+
+        let gaps = WindowGaps::ALL.map(|g| (g.outer(), g.inner()));
+        assert_eq!(gaps, [(0, 0), (8, 5), (13, 8), (21, 13)]);
+        let radii = WindowCorners::ALL.map(WindowCorners::radius);
+        assert_eq!(radii, [0, 8, 13, 21]);
+        let row = |name: &str, cells: [String; 4]| format!("| {name} | {} |", cells.join(" | "));
+        for line in [
+            row(
+                "Gaps, outer / inner",
+                gaps.map(|(o, i)| format!("{o} / {i}")),
+            ),
+            row("Corners, radius", radii.map(|r| r.to_string())),
+        ] {
+            assert!(SPEC.contains(&line), "{line}");
+        }
+    }
 
     /// The spec's text between `start` and `end`, on one line, without the last full
     /// stop, split at ", ".

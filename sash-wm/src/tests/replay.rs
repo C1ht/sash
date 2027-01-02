@@ -8,7 +8,8 @@
 //! does not matter; the stand-ins read their events every READ_EVERY positions, so a
 //! fast mouse cannot fill their sockets); modifier keys; keybind actions (a terminal spawn by its window
 //! instead); windows opening, committing at their recorded sizes, unmapping and closing,
-//! with stand-in test clients; output size changes. Not replayed: printable keys
+//! with stand-in test clients; output size changes; the gaps and the corner radius, also
+//! when they change. Not replayed: printable keys
 //! (recorded as "printable" only), client requests (title-bar moves and resizes,
 //! fullscreen and maximize from clients), popups, frames and pacing. A bundle that
 //! starts with windows already open (the 60 s ring cut their opening) is refused.
@@ -32,7 +33,7 @@ use super::{
 };
 use crate::{
     keybinds::{self, Action, Modifier},
-    layout::Legacy,
+    layout::{Legacy, gaps::Gaps},
     record::{self, Config, Json, Recorder, json::parse},
 };
 
@@ -171,12 +172,13 @@ fn snapshots(events: &[Json]) -> Vec<(String, Json)> {
             .unwrap_or("?")
             .to_string();
         let empty = matches!(after.get("windows"), Some(Json::Arr(w)) if w.is_empty());
-        // The gaps, the focus setting and the placement rule are applied before the
-        // replay (see `replay`), not compared.
+        // The gaps, the radius, the focus setting and the placement rule are applied
+        // (see `replay`), not compared.
         let mut snapshot = normalized(after, &ids);
         for key in [
             "gap",
             "outer_gap",
+            "radius",
             "focus_follows_pointer",
             "placement",
             "top_rule",
@@ -196,6 +198,17 @@ fn snapshots(events: &[Json]) -> Vec<(String, Json)> {
         out.push((op, snapshot));
     }
     out
+}
+
+/// The gaps and the corner radius a layout event left. The inner gap is recorded from M15b,
+/// the outer gap from M18a and the radius from 2027-01-02: bundles from before have none, and
+/// replay with none.
+fn look_of(event: &Json) -> Option<(Gaps, i32)> {
+    let after = event
+        .get("after")
+        .filter(|a| kind(event) == "layout" && a.get("output").is_some())?;
+    let px = |key: &str| after.get(key).and_then(Json::as_i64).unwrap_or(0) as i32;
+    Some((Gaps::new(px("outer_gap"), px("gap")), px("radius")))
 }
 
 /// Replays `bundle` (a directory with events.jsonl and state.json).
@@ -263,20 +276,8 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
     // decorations, so a client's committed size was the whole window. The stand-ins
     // (which get the 1 px border) commit that size minus the border, so the windows
     // come out as recorded.
-    // The gaps the session had: the inner gap from M15b (bundles from before had
-    // none), the outer gap from M18a (bundles from before had none).
-    let recorded_gap = |key: &str| {
-        events
-            .iter()
-            .filter(|e| kind(e) == "layout")
-            .find_map(|e| {
-                e.get("after")
-                    .and_then(|a| a.get(key))
-                    .and_then(Json::as_i64)
-            })
-            .unwrap_or(0) as i32
-    };
-    let gaps = crate::layout::gaps::Gaps::new(recorded_gap("outer_gap"), recorded_gap("gap"));
+    // The gaps and the radius the session started with (they can change later).
+    let first_look = events.iter().find_map(look_of).unwrap_or((Gaps::NONE, 0));
     // Focus follows the cursor as the session had it (owner, M19a): bundles from
     // before M19 have no such field and were recorded with click-to-focus (off).
     let follows_pointer = events
@@ -332,7 +333,8 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         let mut report = Report::default();
         let dir = replay_dir.clone();
         server.on_server(move |h| {
-            h.server.state.windows.layout.set_gaps(gaps);
+            h.server.state.windows.layout.set_gaps(first_look.0);
+            h.server.state.windows.layout.set_radius(first_look.1);
             h.server.state.focus.follows_pointer = follows_pointer;
             h.server.state.windows.layout.set_legacy(legacy);
             h.server.state.windows.layout.set_no_drop_rule(no_drop_rule);
@@ -354,6 +356,7 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
         // The last configure serial each stand-in acked.
         let mut acked: HashMap<i64, u32> = HashMap::new();
         let mut positions = 0;
+        let mut look = first_look;
         for event in &events {
             let kind = kind(event).to_string();
             let mut done = true;
@@ -493,6 +496,17 @@ fn replay_with(bundle: &Path, force_follows_pointer: Option<bool>) -> Result<Rep
                     if let Some((mut client, Some(win), _)) = windows.remove(&w) {
                         client.destroy(win);
                     }
+                }
+                // Settings' window gaps or corners were changed (owner, 2027-01-02).
+                "layout" if look_of(event).is_some_and(|new| new != look) => {
+                    look = look_of(event).expect("just seen");
+                    server.on_server(move |h| {
+                        let state = &mut h.server.state;
+                        state.windows.layout.set_gaps(look.0);
+                        state.windows.layout.set_radius(look.1);
+                        state.arrange();
+                        h.server.flush();
+                    });
                 }
                 "layout" if event.get("op").and_then(Json::as_str) == Some("output size") => {
                     if let Some(Json::Arr(wh)) = event.get("after").and_then(|a| a.get("output"))
@@ -667,6 +681,110 @@ fn a_recorded_session_replays_to_the_same_layouts() {
     fs::write(bundle.join("events.jsonl"), cut).unwrap();
     let err = replay(&bundle).unwrap_err();
     assert!(err.contains("open before the bundle starts"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A session in which Settings' window gaps and then the corners change (owner, 2027-01-02):
+/// it replays to the same layouts. The click after that is in the corner a floating window
+/// has only with the new radius cut off, so it goes to the tile below.
+#[test]
+fn a_session_with_new_gaps_and_corners_replays_to_the_same_layouts() {
+    use crate::{
+        layout::{Rect, WindowId},
+        seat::BTN_LEFT,
+    };
+    const ALT: u32 = 56;
+    const KEY_F: u32 = 33;
+    let dir = record::tests::scratch_dir("window-look");
+    let mut harness = Harness::new();
+    let socket = harness.socket_path();
+    let recording = dir.clone();
+    harness.run_with_remote(move |server| {
+        server.on_server(move |h| {
+            let config = Config {
+                dir: recording,
+                session: false,
+                keys_full: false,
+                screenshots_full: false,
+            };
+            h.server.state.recorder = Some(Recorder::new(config, Instant::now()).unwrap());
+        });
+        let mut clients = Vec::new();
+        for at in [(10.0, 10.0), (100.0, 100.0), (600.0, 300.0)] {
+            server.on_server(move |h| h.pointer_to(at.0, at.1));
+            let mut c = TestClient::connect(&socket);
+            let w = c.map_window();
+            clients.push((c, w));
+        }
+        for (key, value) in [("windows.gaps", "large"), ("windows.corners", "large")] {
+            server.on_server(move |h| {
+                let state = &mut h.server.state;
+                state.settings.values.set(key, value).unwrap();
+                state.apply_setting(key);
+                state.arrange();
+                h.server.flush();
+            });
+            for (c, _) in clients.iter_mut() {
+                c.roundtrip();
+            }
+        }
+        server.on_server(|h| {
+            h.chord(&[ALT, KEY_F]);
+            let layout = &h.server.state.windows.layout;
+            let floating = layout.focused().expect("the floated window");
+            let shown = layout.shown_rect(floating).unwrap();
+            assert_ne!(shown, Rect::default());
+            assert_eq!(h.keyboard_focus(), Some(floating.0));
+            // Its tile's place, now over the tiles beneath: the first pixel of a corner
+            // that is over another window.
+            let (x, y) = [
+                (shown.x, shown.y),
+                (shown.right() - 1, shown.y),
+                (shown.x, shown.bottom() - 1),
+                (shown.right() - 1, shown.bottom() - 1),
+            ]
+            .into_iter()
+            .find(|(x, y)| layout.window_at(*x, *y).is_some_and(|w| w != floating))
+            .expect("a corner over a tile");
+            h.pointer_to(f64::from(x) + 0.5, f64::from(y) + 0.5);
+            h.button(BTN_LEFT, ButtonState::Pressed);
+            h.button(BTN_LEFT, ButtonState::Released);
+            assert_ne!(h.keyboard_focus(), Some(floating.0), "fell through");
+            // Floats the tile the click went to.
+            h.chord(&[ALT, KEY_F]);
+            assert_eq!(
+                h.mode_of(WindowId(3).0),
+                Some(crate::layout::Mode::Floating)
+            );
+            h.chord(&[ALT, 87]); // mod+F11: the bundle
+        });
+        for (c, _) in clients.iter_mut() {
+            c.roundtrip();
+        }
+    });
+    let bundle = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("bundle-")
+        })
+        .expect("a bundle");
+    let events = fs::read_to_string(bundle.join("events.jsonl")).unwrap();
+    assert!(events.contains(r#""op":"window look""#), "{events}");
+    let report = replay(&bundle).unwrap();
+    assert!(report.mismatches.is_empty(), "{:#?}", report.mismatches);
+    assert!(report.compared >= 5, "{report:?}");
+    assert_eq!(report.replayed.get("layout"), Some(&2), "{report:?}");
+
+    // Without the new radius the click stays with the floating window.
+    let blind = events.replace(r#""radius":21"#, r#""radius":0"#);
+    assert_ne!(blind, events);
+    fs::write(bundle.join("events.jsonl"), &blind).unwrap();
+    let report = replay(&bundle).unwrap();
+    assert!(!report.mismatches.is_empty(), "the radius matters");
     let _ = fs::remove_dir_all(&dir);
 }
 

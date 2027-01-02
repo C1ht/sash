@@ -55,9 +55,9 @@ Compositor-level data only, kept in a 60-second ring buffer in memory:
   locker_gone, relock); nothing else;
 - decorations (M11b): `decoration_mode` (window, what the client asked for; the answer
   is always server_side) and `decoration_button` (window, close or maximize);
-- every layout operation, with the layout before and after (with the inner gap in
-  effect, M15b; a replay applies it and does not compare it; bundles from before gaps
-  replay with no gap);
+- every layout operation, with the layout before and after (with the gaps and the corner
+  radius in effect; a replay applies them, also when they change, and does not compare
+  them; bundles from before them replay with none);
 - clipboard and drag and drop (M10): `selection_set` and `selection_cleared` (with the
   window and a reason), `dnd_start`, `dnd_drop` (window, action) and `dnd_cancel` (a
   reason); the clipboard keeper's `selection_kept` and `selection_not_kept` (a reason

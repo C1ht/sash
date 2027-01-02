@@ -111,6 +111,7 @@ pub fn sheet(stack: &mut TextStack, theme: &Theme, scale: f64) -> Picture {
             outer,
             decoration,
             look,
+            radius: crate::layout::shape::RADIUS,
             title: Some(TITLE),
             client: &paint,
         };

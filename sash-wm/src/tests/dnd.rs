@@ -9,7 +9,7 @@ use smithay::{
     reexports::wayland_server::Resource as _,
 };
 use wayland_client::{
-    Proxy,
+    Connection, Proxy,
     protocol::{
         wl_data_device_manager::DndAction, wl_data_offer::WlDataOffer, wl_data_source::WlDataSource,
     },
@@ -625,5 +625,61 @@ fn a_drop_in_a_gap_lands_on_the_tile_it_belongs_to() {
             1,
             "dropped on tile 2"
         );
+    });
+}
+
+/// No gaps and large round corners (owner, 2027-01-02): a drop in the hole where the corners
+/// meet goes to the tile whose corner it is, not to the wallpaper that shows through.
+#[test]
+fn a_drop_in_a_cut_off_corner_lands_on_its_tile() {
+    let mut harness = Harness::new();
+    let layout = &mut harness.server.state.windows.layout;
+    layout.set_radius(sash_theme::WindowCorners::Large.radius());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut shell = TestClient::from_connection(Connection::from_socket(stream).unwrap());
+        shell.data_device();
+        let _wallpaper = shell.map_layer(&super::gaps::wallpaper());
+        let mut t = two_windows(&socket);
+        let _source = start_drag(&mut t, &server);
+        move_to(&server, 400.5, 0.5);
+        let _offer = accept(&mut t.c2);
+        release(&server);
+        t.c2.roundtrip();
+        shell.roundtrip();
+        assert_eq!(t.c2.events.data.count(&DragEvent::Drop), 1);
+        assert!(shell.events.data.drag.is_empty(), "not the wallpaper");
+    });
+}
+
+/// A drop on a fixed-size fullscreen window's backdrop reaches nothing, also where a covered
+/// tile has a gap or a cut-off corner.
+#[test]
+fn a_drop_on_a_fullscreen_backdrop_reaches_no_covered_tile() {
+    let mut harness = Harness::new();
+    let layout = &mut harness.server.state.windows.layout;
+    layout.set_gaps(crate::layout::gaps::Gaps::DEFAULT);
+    layout.set_radius(21);
+    let socket = harness.socket_path();
+    harness.run_with_remote(move |server| {
+        let mut t = two_windows(&socket);
+        let fixed = super::gaps::fixed_fullscreen(&mut t.c1);
+        let serial = press(&server, &mut t.c1, 400.0, 300.0);
+        let source =
+            t.c1.new_source(&[TEXT], b"dragged".to_vec(), Some(DndAction::Copy));
+        let origin = fixed.surface.clone();
+        t.c1.start_drag(Some(&source), &origin, None, serial);
+        for (x, y) in [(600.5, 100.5), (400.5, 100.5), (404.5, 13.5)] {
+            server.on_server(move |h| {
+                assert!(h.server.state.clipboard.drag.is_some(), "a drag");
+                h.pointer_to(x, y);
+                let target = h.server.state.drop_target_at((x, y).into());
+                assert!(target.is_none(), "{x},{y}");
+            });
+        }
+        release(&server);
+        t.c2.roundtrip();
+        assert!(t.c2.events.data.drag.is_empty(), "the covered tile");
     });
 }

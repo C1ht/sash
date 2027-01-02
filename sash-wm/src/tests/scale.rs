@@ -171,6 +171,68 @@ fn hit_testing_and_resize_zones_are_the_same_at_every_scale() {
     }
 }
 
+/// Where Smithay draws a client `w` logical pixels wide from physical `at`.
+fn smithay_width(at: i32, w: i32, scale: f64) -> i32 {
+    (f64::from(at) + f64::from(w) * scale).round() as i32 - at
+}
+
+/// A tile's client area in physical pixels (its cell's edges and its gaps rounded each on
+/// its own) against the size Smithay draws the client's buffer at: for every gap size,
+/// scale and common screen width, in halves, quarters and eighths of the usable area,
+/// with and without a dock at the side, the two are within what `fill_scale` stretches.
+/// A larger difference would leave a seam beside the client.
+#[test]
+fn a_gapped_windows_buffer_is_within_the_fill_slack() {
+    use crate::layout::{
+        decor::Decoration,
+        gaps::{Frame, Gaps, Px},
+    };
+
+    /// A dock at the side with its gap to the screen's edge.
+    const SIDE_DOCK: i32 = 94;
+    for gaps in sash_theme::WindowGaps::ALL.map(Gaps::of) {
+        let mut largest = (0, String::new());
+        for scale in SCALES {
+            for physical in [5120, 3440, 2560, 1920, 1440, 1080] {
+                let size = (physical, 1440);
+                let logical = logical_output_size(size, scale);
+                let px = Px::pinned(scale, logical, size);
+                for dock in [0, SIDE_DOCK] {
+                    let usable = Rect::new(dock, 0, logical.0 - dock, logical.1);
+                    for parts in [1, 2, 4, 8] {
+                        for part in 0..parts {
+                            let edge = |n: i32| usable.x + usable.w * n / parts;
+                            let cell =
+                                Rect::new(edge(part), 0, edge(part + 1) - edge(part), usable.h);
+                            let frame = Frame::gapped(cell, usable, gaps, px);
+                            let inner_rect = Decoration::FULL.inner(frame.logical);
+                            let clip = frame.map(inner_rect);
+                            let drawn = smithay_width(clip.loc.x, inner_rect.w, scale);
+                            let off = (drawn - clip.size.w).abs();
+                            if off > largest.0 {
+                                largest = (
+                                    off,
+                                    format!(
+                                        "{gaps:?} x{scale}, {physical} px wide, dock {dock}, \
+                                         part {part} of {parts}"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("largest difference: {} px ({})", largest.0, largest.1);
+        assert!(
+            largest.0 <= crate::render::FILL_SLACK,
+            "{} px off: {}",
+            largest.0,
+            largest.1
+        );
+    }
+}
+
 /// The GPU tests below: the output (800 x 600 physical) drawn by the real path.
 #[cfg(debug_assertions)]
 mod gpu {
@@ -204,11 +266,6 @@ mod gpu {
     fn pixel(pixels: &[u8], x: i32, y: i32) -> [u8; 3] {
         let i = (y as usize * 800 + x as usize) * 4;
         [pixels[i], pixels[i + 1], pixels[i + 2]]
-    }
-
-    /// Where Smithay draws a client `w` logical pixels wide from physical `at`.
-    fn smithay_width(at: i32, w: i32, scale: f64) -> i32 {
-        (f64::from(at) + f64::from(w) * scale).round() as i32 - at
     }
 
     /// At 1.25, 1.5 and 1.75 a floating window placed where its client's buffer is

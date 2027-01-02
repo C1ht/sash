@@ -560,15 +560,9 @@ impl Placed {
             };
         };
         let frame = crate::layout::gaps::Frame::plain(drawn, px);
-        let shape = shaped
-            .then(|| {
-                crate::layout::shape::Shape::from_physical(
-                    frame.physical,
-                    own.radius(),
-                    scale as f32,
-                )
-            })
-            .filter(|shape| !shape.is_square());
+        let shape = shaped.then(|| {
+            crate::layout::shape::Shape::from_physical(frame.physical, own.radius(), scale as f32)
+        });
         // The client area drawn, and the client's own size (its newest buffer).
         let inner = visible.decoration.inner(drawn);
         let client = visible.window.geometry().size;
@@ -666,9 +660,11 @@ pub fn uncovered_strips(
 }
 
 /// The most a client's drawn size may differ from its frame's client rectangle and
-/// still be stretched to it: half a pixel from Smithay's rounding of the size, half from
-/// the near edge's, and up to one more for an edge placed from the output's far edge.
-const FILL_SLACK: i32 = 2;
+/// still be stretched to it. The size is rounded once by Smithay; the rectangle's edges come
+/// from the cell's edges and the gaps, each rounded on its own, and an odd inner gap is
+/// split differently in logical and in physical pixels. Together at most 4 px, with large
+/// gaps at 1.5 (`a_gapped_windows_buffer_is_within_the_fill_slack`).
+pub(crate) const FILL_SLACK: i32 = 4;
 
 /// How much a still window's client surface is scaled so its client area (Smithay's
 /// round(w x scale) from `surface_at`) fills `clip`, the frame's client rectangle: by at
@@ -791,16 +787,13 @@ fn ghost_elements(
             None => scaled_about_centre(ghost.outer, 1.0 - (1.0 - GROW_FROM) * ease(t)),
         };
         let frame = crate::layout::gaps::Frame::plain(outer, state.px(scale.x));
-        let shape = ghost
-            .shaped
-            .then(|| {
-                crate::layout::shape::Shape::from_physical(
-                    frame.physical,
-                    state.windows.layout.radius(),
-                    scale.x as f32,
-                )
-            })
-            .filter(|shape| !shape.is_square());
+        let shape = ghost.shaped.then(|| {
+            crate::layout::shape::Shape::from_physical(
+                frame.physical,
+                state.windows.layout.radius(),
+                scale.x as f32,
+            )
+        });
         let title = ghost.title.as_ref().and_then(|drawn| {
             crate::titles::place_title(drawn, ghost.title_outer, outer, ghost.decoration, &frame)
                 .map(|at| (drawn, at))

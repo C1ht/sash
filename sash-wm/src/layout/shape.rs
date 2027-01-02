@@ -14,8 +14,9 @@ use super::Edges;
 #[cfg(test)]
 use super::Rect;
 
-/// The window corner radius (owner, M18a: 13, was 10): a constant; debug builds may
-/// override it.
+/// The window corner radius (owner, M18a: 13, was 10) at the setting's normal; the others
+/// are sash-theme's `WindowCorners`.
+#[cfg(test)]
 pub const RADIUS: i32 = sash_theme::WINDOW_RADIUS;
 
 /// A rectangle with a radius per corner, in physical pixels.
@@ -68,6 +69,7 @@ impl Shape {
         }
     }
 
+    #[cfg(test)]
     pub fn is_square(&self) -> bool {
         self.radii.iter().all(|r| *r == 0.0)
     }
@@ -139,7 +141,7 @@ impl Shape {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::gaps::Gaps, *};
 
     #[test]
     fn distance_and_coverage() {
@@ -163,6 +165,32 @@ mod tests {
         let sq = Shape::new(Rect::new(0, 0, 100, 60), [false; 4], 10, 1.0);
         assert_eq!(sq.coverage(0.5, 0.5), 1.0);
         assert!(sq.is_square());
+    }
+
+    /// Radius 0 (the setting `windows.corners` at None): every pixel of the rectangle is
+    /// in the shape and none around it, and the ring is whole at the corners.
+    #[test]
+    fn radius_0_is_the_whole_rectangle_with_a_whole_ring() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let shape = Shape::new(Rect::new(4, 4, 30, 20), [true; 4], 0, scale);
+            assert!(shape.is_square());
+            let (x0, y0) = (shape.x as i32, shape.y as i32);
+            let (x1, y1) = (x0 + shape.w as i32, y0 + shape.h as i32);
+            for y in y0 - 3..y1 + 3 {
+                for x in x0 - 3..x1 + 3 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+                    let want = f32::from(u8::from(inside));
+                    assert_eq!(shape.coverage(px, py), want, "x{scale}: {x},{y}");
+                    let edge = inside && (x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1);
+                    let ring = shape.ring_coverage(px, py, 1.0, Edges::ALL);
+                    assert_eq!(ring, f32::from(u8::from(edge)), "x{scale}: ring at {x},{y}");
+                }
+            }
+        }
+        let shape = Shape::new(Rect::new(4, 4, 30, 20), [true; 4], 0, 1.0);
+        assert!(shape.contains_logical(4, 4, 1.0) && shape.contains_logical(33, 23, 1.0));
+        assert!(!shape.contains_logical(3, 4, 1.0) && !shape.contains_logical(34, 23, 1.0));
     }
 
     #[test]
@@ -215,19 +243,19 @@ mod tests {
         (pw, ph, out)
     }
 
-    /// Three tiles (1 | 2 / 3) of an 800 x 480 output laid out with the M18a gaps and
-    /// radius, drawn with the CPU reference: every corner rounded, the ring on every
+    /// Three tiles (1 | 2 / 3) of an 800 x 480 output laid out with `gaps` and `radius`,
+    /// drawn with the CPU reference: every corner rounded, the ring on every
     /// edge, the background in the gaps (owner, M18a). 800 x 480 since M19b: at the
     /// former 400 x 240 tiles 2 and 3 would be under the minimum tile.
-    pub fn tiles_picture(scale: f32) -> (u32, u32, Vec<u8>) {
-        use super::super::{MonitorLayout, NewWindow, WindowId, gaps::Gaps};
+    pub fn tiles_picture(scale: f32, gaps: Gaps, radius: i32) -> (u32, u32, Vec<u8>) {
+        use super::super::{MonitorLayout, NewWindow, WindowId};
         let mut layout = MonitorLayout::new(Rect::new(0, 0, 800, 480));
         for n in 1..=3 {
             layout.open(WindowId(n), NewWindow::default());
             layout.set_server_side(WindowId(n), true);
         }
-        layout.set_gaps(Gaps::DEFAULT);
-        layout.set_radius(RADIUS);
+        layout.set_gaps(gaps);
+        layout.set_radius(radius);
         let shapes: Vec<Shape> = (1..=3)
             .filter_map(|n| layout.shape(WindowId(n), scale))
             .collect();
@@ -297,7 +325,36 @@ mod tests {
     fn goldens_at_three_scales() {
         for (scale, tag) in [(1.0, "1"), (1.5, "1.5"), (2.0, "2")] {
             golden(&format!("window-x{tag}"), picture(120, 80, scale, true));
-            golden(&format!("tiles-x{tag}"), tiles_picture(scale));
+            golden(
+                &format!("tiles-x{tag}"),
+                tiles_picture(scale, Gaps::DEFAULT, RADIUS),
+            );
+        }
+    }
+
+    /// Window gaps and corners (owner, 2027-01-02): each setting alone with the other at
+    /// normal, and the four pairs of their ends, at 1 and 1.5.
+    #[test]
+    fn goldens_of_the_gaps_and_corners_settings() {
+        use sash_theme::{WindowCorners as C, WindowGaps as G};
+        let alone = [G::None, G::Small, G::Large]
+            .map(|g| (g, C::Normal))
+            .into_iter()
+            .chain([C::None, C::Small, C::Large].map(|c| (G::Normal, c)));
+        let ends = [
+            (G::None, C::None),
+            (G::None, C::Large),
+            (G::Large, C::None),
+            (G::Large, C::Large),
+        ];
+        for (gaps, corners) in alone.chain(ends) {
+            for (scale, tag) in [(1.0, "1"), (1.5, "1.5")] {
+                let (g, c) = (gaps.key(), corners.key());
+                golden(
+                    &format!("look-gaps-{g}-corners-{c}-x{tag}"),
+                    tiles_picture(scale, Gaps::of(gaps), corners.radius()),
+                );
+            }
         }
     }
 

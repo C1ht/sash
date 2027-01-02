@@ -56,6 +56,7 @@ fn bar_picture(
             dim: true,
             ..Look::default()
         },
+        radius: crate::layout::shape::RADIUS,
         title: Some(text),
         client: &client,
     };

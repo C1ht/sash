@@ -17,7 +17,7 @@ use crate::{
         Rect,
         decor::{Decoration, HOVER_RADIUS, HOVER_SQUARE},
         gaps::{Frame, physical_gap},
-        shape::{RADIUS, Shape},
+        shape::Shape,
     },
     titles,
 };
@@ -27,6 +27,8 @@ pub struct Window<'a> {
     pub outer: Rect,
     pub decoration: Decoration,
     pub look: Look,
+    /// The corner radius (logical pixels) when `look.rounded`.
+    pub radius: i32,
     /// The title, if any (shaped and drawn as the bar does).
     pub title: Option<&'a str>,
     /// What the stand-in client draws: a colour per client pixel (physical, relative to
@@ -91,7 +93,7 @@ fn alpha(c: Color) -> f32 {
 }
 
 /// Composes `window` into `picture` with `theme` at `frame`'s scale, rounded by
-/// `RADIUS` when `window.look.rounded`.
+/// its radius when `window.look.rounded`.
 pub fn compose(
     picture: &mut Picture,
     stack: &mut TextStack,
@@ -103,7 +105,7 @@ pub fn compose(
     let shape = window
         .look
         .rounded
-        .then(|| Shape::from_physical(frame.physical, RADIUS, scale as f32));
+        .then(|| Shape::from_physical(frame.physical, window.radius, scale as f32));
     let cover = |x: i32, y: i32| {
         shape
             .as_ref()

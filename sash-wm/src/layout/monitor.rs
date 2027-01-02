@@ -355,8 +355,9 @@ impl MonitorLayout {
     /// A window's rounded shape at `scale` (owner, M15b step 2): every window but a
     /// fullscreen one, also one that draws its own decorations (owner, 2026-12-17: GTK's
     /// header bars get Sash's rounding and outline); its visible rectangle with the
-    /// radius on all four corners (owner, M18a: the corner rule is removed). None for a
-    /// square window (fullscreen, or radius 0).
+    /// radius on all four corners (owner, M18a: the corner rule is removed). At
+    /// radius 0 the shape is square, and still a shape: the blur, the mask and the outline
+    /// follow it. None for a fullscreen window.
     pub fn shape(
         &self,
         window: WindowId,
@@ -364,13 +365,15 @@ impl MonitorLayout {
     ) -> Option<super::shape::Shape> {
         let px: super::gaps::Px = px.into();
         self.windows.get(&window)?;
-        if self.fullscreen == Some(window) || self.radius == 0 {
+        if self.fullscreen == Some(window) {
             return None;
         }
         let frame = self.frame(window, px)?;
-        let shape =
-            super::shape::Shape::from_physical(frame.physical, self.radius, px.scale as f32);
-        (!shape.is_square()).then_some(shape)
+        Some(super::shape::Shape::from_physical(
+            frame.physical,
+            self.radius,
+            px.scale as f32,
+        ))
     }
 
     /// A window's rectangle in logical and physical pixels at `scale`: gapped windows
@@ -491,10 +494,15 @@ impl MonitorLayout {
     }
 
     /// The window a gap at (x, y) belongs to, if (x, y) is in a gap: inside the layout
-    /// rectangle of a tile or snapped window but outside its visible rectangle, and no
-    /// window is shown there. Drag-and-drop targets it (owner, after M15b step 1).
+    /// rectangle of a tile, snapped or maximized window, where no window is shown. That is
+    /// outside the visible rectangle or in a cut-off corner: with no gaps four round
+    /// corners leave a hole, and it is a gap like any other. Drag-and-drop targets the
+    /// window (owner, after M15b step 1). Never on the backdrop of a fixed-size fullscreen
+    /// window, which covers the gaps too.
     pub fn gap_owner(&self, x: i32, y: i32) -> Option<WindowId> {
-        if self.window_at(x, y).is_some() {
+        if self.window_at(x, y).is_some()
+            || self.fullscreen_backdrop().is_some_and(|b| b.contains(x, y))
+        {
             return None;
         }
         self.stacking()
@@ -503,9 +511,7 @@ impl MonitorLayout {
             .filter(|(w, _, l)| {
                 matches!(l, Layer::Tiled | Layer::Floating | Layer::Maximized) && self.gapped(*w)
             })
-            .find(|(w, shown, _)| {
-                !shown.contains(x, y) && self.cell(*w).is_some_and(|r| r.contains(x, y))
-            })
+            .find(|(w, _, _)| self.cell(*w).is_some_and(|r| r.contains(x, y)))
             .map(|(w, _, _)| w)
     }
 
@@ -4498,9 +4504,12 @@ mod tests {
         assert!(layout.set_fullscreen(id(1), false));
         layout.set_server_side(id(2), false);
         assert_eq!(corners(&layout, 2), all, "client-side decorations");
-        // Radius 0 (SASH_DEBUG_RADIUS_PX=0): everything square.
+        // Radius 0 (the setting's None): square, and still a shape, which the blur and
+        // the outline need; fullscreen still has none.
         layout.set_radius(0);
-        assert_eq!(corners(&layout, 3), None, "radius 0");
+        assert_eq!(corners(&layout, 3), Some([false; 4]), "radius 0");
+        assert!(layout.set_fullscreen(id(1), true));
+        assert_eq!(corners(&layout, 1), None, "fullscreen at radius 0");
     }
 
     /// Five app windows (each with Files' client minimum, 720 x 480 plus the bar) opened

@@ -40,6 +40,21 @@ edge (zone 94 + outer gap 13), so 13 px from the dock. Every tile is a
 fully rounded rectangle with a hairline on all edges (the old corner rule
 and the no-border-on-screen-edge rule are removed). Minimum tile 233 x 144.
 
+Window gaps and corners (owner, 2027-01-02): two settings that do not look at each other,
+`windows.gaps` and `windows.corners` (the names and "for all displays at once" are PROPOSAL).
+Normal is the default and is the 13, 8 and 13 above and below. The sizes are approved to
+start with, and judged on the screen later:
+
+| | None | Small | Normal | Large |
+|---|---|---|---|---|
+| Gaps, outer / inner | 0 / 0 | 8 / 5 | 13 / 8 | 21 / 13 |
+| Corners, radius | 0 | 8 | 13 | 21 |
+
+The corners are those of every window but a fullscreen one, floating windows and dialogs too.
+With no gaps two outlines touch (2 px together). Where round corners meet with no gap the
+wallpaper shows through; nothing is filled in. A press or a drop there counts as the gap's.
+The dock and the desktop's icons stay where they are at every value.
+
 Windows: bar 34 (buttons 34, order close, maximize, minimize; glyphs 15 at
 2 px; hover square 21, radius 5; title centred, 13/500 focused, 13/400
 not; no hairline under the bar). Focus is shown by bar tone (#15191C
@@ -50,6 +65,7 @@ Outline at fractional scales (PROPOSAL, Scale S1, 2026-12-17): the window outlin
 one physical pixel at every scale; where the 1 px (logical) border band is wider than a
 pixel (scales 1.5 to 2) the rest of the band is the bar's tone, under the outline;
 rounded and square windows alike.
+Corners: 13, or as chosen ("Window gaps and corners", above).
 Shadows (only on things that float): window unfocused 0 1 2 black 20% +
 0 8 21 black 30%; focused 0 1 2 25% + 0 21 55 45%; glass panels 0 1 2 20%
 + 0 21 55 25%. Light theme: 10/14, 12/22, 10/14.
@@ -2980,22 +2996,6 @@ dimensions")
   radius 8, 10 apart, at the right, the second the danger colour on itself at 16%.
 - Apps have 3 s to close before the question (PROPOSAL). The light values are PROPOSAL.
 
-EMOJI PICKER (mockup 68) (owner, 2026-12-22; "Emoji picker: in place, states, how it works,
-with dimensions")
-
-- 377 x 404, radius 21, padding 13. Glass: the page tone at 80% (dark #15191C) over blur 55
-  at saturation 135%; its edge and shadows: "THE EDGE OF THE GLASS". DM Sans. The light
-  values are PROPOSAL.
-- Search: 34 high, radius 8, the overlay at 8%, padding 0 10, gap 10, the glyph 15, the text
-  13/500; Clear 21 x 21 with a glyph of 13 while there is text. "Search emoji", on the last
-  tab "Search characters".
-- The list, 5 under it: a section's name 29 high, 6 from the left, 13/600 secondary; nine
-  across, cells 39 x 39, no gaps, radius 8; emoji 25, characters 21/500. The chosen cell has
-  the overlay at 12% and a hairline (the outline rule). Search results: 8 above, no section
-  names, no tab chosen.
-- Tabs: a line of the overlay at 8% above, padding 5 13 8; eleven, 32 x 34, radius 8, glyphs
-  17, secondary; the chosen one the overlay at 12% and the text token. Recent, Smileys,
-  People, Animals and nature, Food and drink, Travel, Activities, Objects, Symbols, Flags,
 LEAVING: THE COUNTDOWN (owner, 2027-01-02; the looks are PROPOSAL, no board yet)
 
 - Restart, Shut down and Log out, from the launcher's menus and the dock's, ask nothing: a
@@ -3013,6 +3013,22 @@ LEAVING: THE COUNTDOWN (owner, 2027-01-02; the looks are PROPOSAL, no board yet)
   so a double press does not go through. Escape and Cancel stop it; a click beside the card
   does nothing. Locking and sleep stop it too.
 
+EMOJI PICKER (mockup 68) (owner, 2026-12-22; "Emoji picker: in place, states, how it works,
+with dimensions")
+
+- 377 x 404, radius 21, padding 13. Glass: the page tone at 80% (dark #15191C) over blur 55
+  at saturation 135%; its edge and shadows: "THE EDGE OF THE GLASS". DM Sans. The light
+  values are PROPOSAL.
+- Search: 34 high, radius 8, the overlay at 8%, padding 0 10, gap 10, the glyph 15, the text
+  13/500; Clear 21 x 21 with a glyph of 13 while there is text. "Search emoji", on the last
+  tab "Search characters".
+- The list, 5 under it: a section's name 29 high, 6 from the left, 13/600 secondary; nine
+  across, cells 39 x 39, no gaps, radius 8; emoji 25, characters 21/500. The chosen cell has
+  the overlay at 12% and a hairline (the outline rule). Search results: 8 above, no section
+  names, no tab chosen.
+- Tabs: a line of the overlay at 8% above, padding 5 13 8; eleven, 32 x 34, radius 8, glyphs
+  17, secondary; the chosen one the overlay at 12% and the text token. Recent, Smileys,
+  People, Animals and nature, Food and drink, Travel, Activities, Objects, Symbols, Flags,
   Characters. The glyphs are Tabler's (one icon set), not the mockup's own.
 - Skin tones: a strip under the cell, 5 before its left edge and 2 below it, kept inside the
   picker; padding 5, radius 13, the popover token, an edge of white 14%; six cells of 39, the

@@ -791,6 +791,7 @@ fn reference_frame_on(
             outer: visible.outer,
             decoration: visible.decoration,
             look: state.decoration_look(visible.id, true),
+            radius: layout.radius(),
             title: None,
             client: &paint,
         };
@@ -801,7 +802,9 @@ fn reference_frame_on(
 
 /// Rounded corners on the GPU against the CPU reference (M15b step 2), at scales 1,
 /// 1.5 and 2: the three corners without buttons of a shm and a dmabuf window, pixel by
-/// pixel within a tolerance; the cut-off corner shows the background. Then the same
+/// pixel within a tolerance; the cut-off corner shows the background. At each radius of the
+/// setting `windows.corners`, 0 included (owner, 2027-01-02), and at the largest with the
+/// pointer on the close button, whose square is nearest the curve. Then the same
 /// frame from a rebuilt renderer: the masks survive a rebuild. With SASH_CAPTURE_DIR
 /// set, writes the frames (solid-colour test windows only).
 /// Run: `cargo test -p sash-wm -- --ignored --nocapture gpu_rounded`.
@@ -820,58 +823,79 @@ fn gpu_rounded_corners_match_the_cpu_reference() {
         unsafe { GlesRenderer::new(context) }.expect("GLES renderer")
     };
     let mut client_gpu = new_renderer();
-    let harness = rounded_scene(&mut client_gpu, false);
-    let state = &harness.server.state;
+    let mut harness = rounded_scene(&mut client_gpu, false);
     let mut renderer = new_renderer();
     const TOLERANCE: u8 = 3;
     // Window 1 green (shm), window 2 red (dmabuf).
     let contents = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
-    for scale in [1.0, 1.5, 2.0] {
-        let (w, _h, pixels) = frame_at_scale(&mut renderer, state, scale);
-        let at = |x: i32, y: i32| {
-            let i = (y as usize * w + x as usize) * 4;
-            [pixels[i], pixels[i + 1], pixels[i + 2]]
-        };
-        let reference = reference_frame(state, &contents, scale);
-        let background = reference.at(2, 2);
-        let mut worst = 0;
-        let mut compared = 0;
-        // Every pixel of each whole window and 2 px around it: the client, the bar,
-        // the glyphs, the dim on the unfocused window, the outline, the cut corners.
-        for i in 0..2 {
-            let id = crate::layout::WindowId(i as u64 + 1);
-            let p = state
-                .windows
-                .layout
-                .frame(id, scale)
-                .expect("frame")
-                .physical;
-            for y in p.loc.y - 2..p.loc.y + p.size.h + 2 {
-                for x in p.loc.x - 2..p.loc.x + p.size.w + 2 {
-                    let (want, got) = (reference.at(x, y), at(x, y));
-                    let diff = (0..3).map(|k| want[k].abs_diff(got[k])).max().unwrap_or(0);
-                    worst = worst.max(diff);
-                    compared += 1;
-                    assert!(
-                        diff <= TOLERANCE,
-                        "x{scale}, window {}: pixel {x},{y} is {got:?}, the reference {want:?}",
-                        i + 1
-                    );
+    use sash_theme::WindowCorners;
+    let radii = WindowCorners::ALL.map(|c| (c.radius(), false));
+    for (radius, hover) in radii
+        .into_iter()
+        .chain([(WindowCorners::Large.radius(), true)])
+    {
+        let state = &mut harness.server.state;
+        state.windows.layout.set_radius(radius);
+        // Window 1's close button, or nothing.
+        let (x, y, ..) = ROUNDED_RECTS[0];
+        let pointer = if hover { (x + 17, y + 17) } else { (790, 10) };
+        state.decoration_hover((f64::from(pointer.0), f64::from(pointer.1)).into());
+        let looks = state.decoration_look(crate::layout::WindowId(1), true);
+        assert_eq!(looks.hover.is_some(), hover);
+        let state = &harness.server.state;
+        for scale in [1.0, 1.5, 2.0] {
+            let (w, _h, pixels) = frame_at_scale(&mut renderer, state, scale);
+            let at = |x: i32, y: i32| {
+                let i = (y as usize * w + x as usize) * 4;
+                [pixels[i], pixels[i + 1], pixels[i + 2]]
+            };
+            let reference = reference_frame(state, &contents, scale);
+            let background = reference.at(2, 2);
+            let mut worst = 0;
+            let mut compared = 0;
+            // Every pixel of each whole window and 2 px around it: the client, the bar,
+            // the glyphs, the dim on the unfocused window, the outline, the cut corners.
+            for i in 0..2 {
+                let id = crate::layout::WindowId(i as u64 + 1);
+                let p = state
+                    .windows
+                    .layout
+                    .frame(id, scale)
+                    .expect("frame")
+                    .physical;
+                for y in p.loc.y - 2..p.loc.y + p.size.h + 2 {
+                    for x in p.loc.x - 2..p.loc.x + p.size.w + 2 {
+                        let (want, got) = (reference.at(x, y), at(x, y));
+                        let diff = (0..3).map(|k| want[k].abs_diff(got[k])).max().unwrap_or(0);
+                        worst = worst.max(diff);
+                        compared += 1;
+                        assert!(
+                            diff <= TOLERANCE,
+                            "x{scale}, radius {radius}, window {}: pixel {x},{y} is {got:?}, the reference {want:?}",
+                            i + 1
+                        );
+                    }
                 }
+                // The outermost corner pixel is cut off: background. Square: the outline.
+                let (rx, ry) = (p.loc.x + p.size.w - 1, p.loc.y + p.size.h - 1);
+                let cut = at(rx, ry) == background;
+                assert_eq!(cut, radius > 0, "x{scale}, radius {radius}: the corner");
             }
-            // The outermost corner pixel is cut off: background.
-            let (rx, ry) = (p.loc.x + p.size.w - 1, p.loc.y + p.size.h - 1);
-            assert_eq!(at(rx, ry), background, "x{scale}: cut-off corner");
-        }
-        println!("x{scale}: {compared} pixels compared, worst difference {worst}");
-        if let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) {
-            let png = crate::capture::encode_png(&pixels, w as u32, (pixels.len() / 4 / w) as u32)
-                .expect("png");
-            let path = std::path::Path::new(&dir).join(format!("m15b-rounded-x{scale}.png"));
-            std::fs::write(&path, png).expect("write");
-            println!("wrote {}", path.display());
+            println!(
+                "x{scale}, radius {radius}: {compared} pixels compared, worst difference {worst}"
+            );
+            if let Some(dir) = std::env::var_os(crate::capture::CAPTURE_DIR_VAR) {
+                let png =
+                    crate::capture::encode_png(&pixels, w as u32, (pixels.len() / 4 / w) as u32)
+                        .expect("png");
+                let path =
+                    std::path::Path::new(&dir).join(format!("m15b-rounded-r{radius}-x{scale}.png"));
+                std::fs::write(&path, png).expect("write");
+                println!("wrote {}", path.display());
+            }
         }
     }
+    let state = &harness.server.state;
     let before = frame_at_scale(&mut renderer, state, 1.0);
     drop(renderer);
     let mut rebuilt = new_renderer();
@@ -880,6 +904,33 @@ fn gpu_rounded_corners_match_the_cpu_reference() {
         before == after,
         "a rebuilt renderer draws the same rounded frame"
     );
+}
+
+/// A corners change reaches the screen (owner, 2027-01-02): still windows, one damage
+/// tracker as on DRM; each frame after the radius changed is the one drawn from nothing. The
+/// client's buffer is masked anew but says nothing of it, so the outline has to.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_a_corners_change_redraws`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_a_corners_change_redraws() {
+    let mut client_gpu = renderer();
+    let mut harness = rounded_scene(&mut client_gpu, false);
+    let mut renderer = renderer();
+    let mut kept = Kept::new(&mut renderer);
+    let mut last = kept.frame(&mut renderer, &harness.server.state);
+    use sash_theme::WindowCorners as C;
+    for corners in [C::Large, C::None, C::Small, C::Normal, C::None, C::Large] {
+        let state = &mut harness.server.state;
+        state.settings.values.window_corners = corners;
+        state.apply_setting("windows.corners");
+        state.arrange();
+        let frame = kept.frame(&mut renderer, state);
+        let fresh = Kept::new(&mut renderer).frame(&mut renderer, state);
+        assert!(frame != last, "{corners:?}: nothing changed");
+        assert!(frame == fresh, "{corners:?}: an old corner is left");
+        last = frame;
+    }
 }
 
 /// M15b step 2 measurement: full-frame render time with ten floating windows with bars
@@ -975,27 +1026,31 @@ fn gpu_rounded_cost_by_resolution() {
         let mut target: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, (w, h).into())
             .expect("offscreen buffer");
-        let mut harness = Harness::new();
-        if tiled {
-            harness
-                .server
-                .state
-                .windows
-                .layout
-                .set_gaps(crate::layout::gaps::Gaps::DEFAULT);
-            ten_tiled_on(&mut harness, (w, h));
-        } else {
-            ten_floating_on(&mut harness, true, (w, h));
-        }
         let scene = if tiled {
-            "10 tiles with gaps"
+            "10 tiles"
         } else {
             "10 windows with bars"
         };
-        // Alternating, twice each; the first rounded run also compiles the shaders.
-        let rounded = crate::layout::shape::RADIUS;
-        for radius in [0, rounded, 0, rounded] {
-            harness.server.state.windows.layout.set_radius(radius);
+        use sash_theme::{WindowCorners as C, WindowGaps as G};
+        // Normal first and last: the first run also compiles the shaders. Between them
+        // the four ends of the two settings (owner, 2027-01-02).
+        for (chosen, corners) in [
+            (G::Normal, C::Normal),
+            (G::None, C::None),
+            (G::None, C::Large),
+            (G::Large, C::None),
+            (G::Large, C::Large),
+            (G::Normal, C::Normal),
+        ] {
+            let mut harness = Harness::new();
+            let layout = &mut harness.server.state.windows.layout;
+            layout.set_gaps(crate::layout::gaps::Gaps::of(chosen));
+            layout.set_radius(corners.radius());
+            if tiled {
+                ten_tiled_on(&mut harness, (w, h));
+            } else {
+                ten_floating_on(&mut harness, true, (w, h));
+            }
             let mut times = Vec::new();
             for _ in 0..300 {
                 let start = Instant::now();
@@ -1015,7 +1070,11 @@ fn gpu_rounded_cost_by_resolution() {
                 times.push(start.elapsed());
             }
             percentiles(
-                &format!("{w}x{h}, full frame, {scene}, radius {radius}"),
+                &format!(
+                    "{w}x{h}, full frame, {scene}, gaps {}, corners {}",
+                    chosen.key(),
+                    corners.key()
+                ),
                 times,
             );
         }
@@ -2475,6 +2534,47 @@ fn gpu_blur_softens_what_is_behind_a_glass_window() {
         before,
         "a still frame draws no pass"
     );
+}
+
+/// Glass with square corners (owner, 2027-01-02): still one blur, under the whole window to
+/// its very corner. Blur is drawn only for a window with a shape, so a square one needs one.
+/// Run: `cargo test -p sash-wm -- --ignored gpu_square_glass`.
+#[test]
+#[ignore = "needs a GPU"]
+#[cfg(debug_assertions)]
+fn gpu_square_glass_is_blurred_to_its_corner() {
+    // Its lower left corner is 8 px left of the edge between red and blue at x 400.
+    let rect = crate::layout::Rect::new(392, 330, 300, 240);
+    let mut harness = blur_scene(rect, None);
+    harness.server.state.windows.layout.set_radius(0);
+    let state = &harness.server.state;
+    let mut gpu = renderer();
+    let slots = render::output_elements(state, &mut gpu, 1.0)
+        .iter()
+        .filter(|e| matches!(e, render::OutputElement::Blur(_)))
+        .count();
+    assert_eq!(slots, 1, "one blur");
+    let (w, _, frame) = frame_at_scale(&mut gpu, state, 1.0);
+    save_frame("blur-square.png", 1.0, &frame);
+    let px = |x: i32, y: i32| {
+        let i = (y as usize * w + x as usize) * 4;
+        [frame[i], frame[i + 1], frame[i + 2]].map(i32::from)
+    };
+    // The first pixel inside the outline, in the corner, and one well up the same side.
+    let (x, y) = (rect.x + 1, rect.bottom() - 2);
+    let (corner, side) = (px(x, y), px(x, y - 60));
+    println!(
+        "outside {:?}, corner {corner:?}, side {side:?}",
+        px(x - 3, y)
+    );
+    for (k, (a, b)) in corner.into_iter().zip(side).enumerate() {
+        assert!(
+            (a - b).abs() <= 6,
+            "channel {k}: {corner:?} against {side:?}"
+        );
+    }
+    // Blue from the other side of the edge has reached it, which only a blur does.
+    assert!(corner[2] > px(x - 3, y)[2] + 20, "blurred: {corner:?}");
 }
 
 /// A renderer built again (after a lost context) draws a still panel's glass anew: the kept

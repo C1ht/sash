@@ -138,6 +138,11 @@ pub struct Settings {
     /// How see-through the glass is (`transparency`: low, medium, high; owner,
     /// 2026-12-15).
     pub transparency: sash_theme::Transparency,
+    /// The room between windows and around them, and how round they are (`windows.gaps`
+    /// and `windows.corners`; owner, 2027-01-02): two settings, each none, small, normal
+    /// or large, for every display.
+    pub window_gaps: sash_theme::WindowGaps,
+    pub window_corners: sash_theme::WindowCorners,
     /// An icon theme's directory name under /usr/share/icons; empty: the system's
     /// (Adwaita, then hicolor).
     pub icon_theme: String,
@@ -266,6 +271,8 @@ impl Default for Settings {
             glass: true,
             blur: crate::blur::BLUR as u32,
             transparency: sash_theme::Transparency::Medium,
+            window_gaps: sash_theme::WindowGaps::Normal,
+            window_corners: sash_theme::WindowCorners::Normal,
             icon_theme: String::new(),
             font_size: 13,
             clock_24_hour: true,
@@ -314,7 +321,7 @@ impl Default for Settings {
 }
 
 /// Every key, in the order they are sent.
-pub const KEYS: [&str; 59] = [
+pub const KEYS: [&str; 61] = [
     "appearance",
     "accent",
     "effects.dim",
@@ -337,6 +344,8 @@ pub const KEYS: [&str; 59] = [
     "effects.glass",
     "glass.blur",
     "transparency",
+    "windows.gaps",
+    "windows.corners",
     "icon_theme",
     "font.size",
     "clock.24_hour",
@@ -793,6 +802,8 @@ impl Settings {
             "effects.glass" => on_off(self.glass),
             "glass.blur" => self.blur.to_string(),
             "transparency" => self.transparency.key().to_owned(),
+            "windows.gaps" => self.window_gaps.key().to_owned(),
+            "windows.corners" => self.window_corners.key().to_owned(),
             "icon_theme" => self.icon_theme.clone(),
             "font.size" => self.font_size.to_string(),
             "clock.24_hour" => on_off(self.clock_24_hour),
@@ -910,6 +921,12 @@ impl Settings {
             }
             "transparency" => {
                 self.transparency = sash_theme::Transparency::parse(value).ok_or(invalid)?
+            }
+            "windows.gaps" => {
+                self.window_gaps = sash_theme::WindowGaps::parse(value).ok_or(invalid)?
+            }
+            "windows.corners" => {
+                self.window_corners = sash_theme::WindowCorners::parse(value).ok_or(invalid)?
             }
             "icon_theme" if theme_name(value) => self.icon_theme = value.into(),
             "clock.24_hour" => self.clock_24_hour = parse_on_off(value).ok_or(invalid)?,
@@ -1403,6 +1420,8 @@ impl Sash {
                 }
             }
             "effects.glass" | "glass.blur" | "transparency" => self.request_redraw(),
+            // The sizes reach the clients with the arrange that follows a change.
+            "windows.gaps" | "windows.corners" => self.apply_window_look(),
             "night_light" | "night_light.from" | "night_light.to" | "night_light.warmth" => {
                 // The ramp only: no frame is drawn for it.
                 self.update_night_light();
@@ -1919,6 +1938,34 @@ mod tests {
                 Err(Refusal::InvalidValue),
                 "{bad:?}"
             );
+        }
+    }
+
+    /// Window gaps and corners (owner, 2027-01-02): four values each, normal by default,
+    /// kept apart from each other and through the state file.
+    #[test]
+    fn window_gaps_and_corners_are_one_of_four() {
+        let mut s = Settings::default();
+        for (key, other) in [
+            ("windows.gaps", "windows.corners"),
+            ("windows.corners", "windows.gaps"),
+        ] {
+            assert!(KEYS.contains(&key));
+            assert_eq!(s.get(key).as_deref(), Some("normal"));
+            for good in ["none", "small", "large", "normal"] {
+                assert_eq!(s.set(key, good), Ok(()));
+                assert_eq!(s.get(key).as_deref(), Some(good));
+                assert_eq!(s.get(other).as_deref(), Some("normal"), "{other} stays");
+                let kept = s.serialize();
+                assert!(kept.contains(&format!("{key}={good}\n")), "{kept}");
+                assert_eq!(Settings::parse(&kept), s);
+            }
+            for bad in ["", "Large", "13", "normal ", "medium", "0"] {
+                assert_eq!(s.set(key, bad), Err(Refusal::InvalidValue), "{key}={bad:?}");
+            }
+            assert_eq!(s, Settings::default(), "refusals change nothing");
+            // A value this Sash does not know falls back to the default.
+            assert_eq!(Settings::parse(&format!("{key}=huge\n")), s);
         }
     }
 

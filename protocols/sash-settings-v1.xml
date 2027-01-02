@@ -79,6 +79,11 @@
     "alt_f1"; default "super_space") says what opens the launcher: mod+Space, mod
     tapped alone, or Alt+F1 (sash-wm applies it).
 
+    windows.gaps and windows.corners (each "none", "small", "normal" or "large"; default
+    "normal") are the room between windows and around them, and how round windows are, on
+    every display. Neither depends on the other; the sizes are in docs/design.md. sash-wm
+    applies them; only the Settings app may change them.
+
     notifications.apps holds a rule per app for its notifications (the shell applies
     it): empty, or "id=rule" joined by commas, the ids (a desktop file's name without
     ".desktop": letters, digits, ".", "_" and "-", at most 96 bytes, starting with a
