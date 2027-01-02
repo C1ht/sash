@@ -329,6 +329,8 @@ changes.
 
 ## 4. The steps
 
+Since 2027-01-01 there is more between and after these steps: section 6, "The order from here".
+
 One at a time, each with the whole check, docs/design.md, before and after pictures, and a
 stop. A step ends when the old versions are deleted. Board 75's order is kept with two changes:
 the window of all parts comes first, as the owner asked, and the states of the parts we have
@@ -388,3 +390,120 @@ again in Files and Settings.
 - The table comes from reading the code. No app was started and nothing was measured.
 - The counts of places and constants are from a search, not a list by hand.
 - The owner's README and its pictures of single parts have not been seen.
+
+## 6. Boards 95 to 99 (2027-01-01)
+
+The owner sent six more boards. Not to be built all at once: steps 3 to 9 of section 4 first, and
+most of these only when an app needs one. Nothing in this section is built. Board 100 is an
+example app and has no parts of its own.
+
+State: **partly** means that sash-ui has a piece of it; **apps** that only apps have it; **new**
+that nothing does. The last column is what the board asks for that no code has today.
+
+### Layout and moving around (board 95)
+
+| Part | State | What sash-ui has | Apps with their own | What is missing |
+| --- | --- | --- | --- | --- |
+| Split view | new | `sidebar.rs` only knows docked, hidden and over the page | Fixed widths: a sidebar of 233 in seven apps | The line that moves, arrows by 8, closing at the smallest width, remembering it |
+| Folding section | partly | `GroupHeading` (34 high, arrow 13, a count, "Select all"), for lists | System monitor's group rows (do not fold), the Text Editor's tree | One for a page: 47 high, arrow 15, what is in it at the right, the slide of 233 ms |
+| Grid of tiles | apps | `Ui::place_rows` builds only the rows in view | Files (cells from 153), the file dialog (134), Gallery (justified rows), Software (1 to 3 columns), the launcher (6), the desktop, the emoji picker | Smallest and largest width, 13 between, arrows in four directions; each app has its own. Software's and the launcher's build every tile |
+| A page you go into | partly | `add_sub_header` (the name over the title) | Settings, Software, Files, Gallery's viewer | The slide. Settings has no Alt+Left. The mouse's back button reaches no app: sash-ui drops every button but three. No swipe |
+| Steps | new | Nothing | None | All of it |
+| Find bar | apps | Nothing | Text Editor (field 170, 13 from the top and 21 from the side), Terminal (field 118, 8 away, with a shadow) | One of them. In the Terminal Enter goes up, on the board to the next. The Text Editor's has no close button |
+| Details panel | apps | `add_fact` for the lines | Files 280 wide, Gallery 300, System monitor 340, Calendar 400 or a card of 343 | 233 for all. With no room they hide; the board opens it over the page under 900 |
+| Tool row | new | The window bar's row, with the three dots for what does not fit | Gallery's edit strip (89 high), the screenshot tool (50) | 44 high, lines between groups, one stop for Tab |
+
+### Text, and more fields (board 96)
+
+| Part | State | What sash-ui has | Apps with their own | What is missing |
+| --- | --- | --- | --- | --- |
+| Text on a page | new | Labels, which cannot be selected | The Text Editor's page and the Terminal can be selected; Software has single links | Selecting and copying, links inside a text |
+| Formatted text | partly | sash-text's `StyledText`: bold, italic and underline, from notifications | Notifications. Software's release notes are plain and lose their list marks | Markdown: headings, lists, quotes, code, pictures |
+| A value to copy | apps | `set_clipboard` | Files' Properties (24 x 24, a tick), "Copy details" in Settings and System monitor, Calculator | One part, 34 high, that drops the middle. Settings' network addresses cannot be copied |
+| Rename in place | apps | `select_field_prefix` | Files (28 high), the desktop (34), the launcher's folders | One part. A click away throws the name away in Files and keeps it in the launcher; the board keeps it |
+| Undo, and a field's menu | new | A field has no undo, no menu, no copy or cut, and its caret is always at the end | The Text Editor's page (10 000 steps). Files, the desktop and Calendar undo 34 steps of their own. Paste works in the Text Editor's, the Terminal's and the Calculator's fields | Moving in a field and selecting a part of it must come first. Then one history for each window, redo, the menu |
+| Search with suggestions | apps | `add_menu` with a search box inside | Software (rows 34 and 55), the launcher (grey text in the line), Settings' keyboard layouts (six buttons) | The list under a field, six rows, the first one ready |
+| Chips in a field | new | Nothing | None | All of it |
+| File or folder | new | sash-files' `open_file` asks for the file dialog | Settings' wallpapers, Files' "Extract to"; the lock screen's folder is a dropdown of known folders | The row, and dropping on it |
+| Colour picker | new | Nothing | Fixed dots in Settings and Calendar | All of it. Picking from the screen needs sash-wm |
+| Slider with two ends | new | The slider with one | None | All of it |
+
+### Lists you work in, and dragging (board 97)
+
+| Part | State | What sash-ui has | Apps with their own | What is missing |
+| --- | --- | --- | --- | --- |
+| Selecting several | apps | `Node::checked` | Files, the file dialog, the desktop (Ctrl, Shift, Ctrl+A); Gallery by a Select button only | Neighbours joined into one shape, checkboxes on rows, the same keys in Gallery |
+| Selection box | apps | Nothing | Files and the desktop, both as the board but for the corner (3) | One of them; the page scrolling near its edge; the file dialog and Gallery have none |
+| Moving rows | apps | `Ui::lift` and `slide_from` | Files' tabs and favourites, the dock, the launcher, the tray | The handle, Space to pick up. Tabs in the Text Editor and the Terminal cannot be moved |
+| Columns you can change | new | Nothing (the table is step 6) | Fixed: Files 144 and 72, the file dialog 170 and 90, System monitor five of 124 | Widths by dragging, a double click, choosing columns, remembering them |
+| Dragging things | partly | `start_drag`, `accept_drops`, `drop_action`: between apps, copy and move | From: Files, the desktop, the tray, the launcher. To: Files, the desktop, the dock, the Terminal | One look. Files holds a picture of 55 with a grey count of 21, the desktop one in the accent of 19; neither shows copy or "not here". A folder that opens after a second |
+| A place to drop files | new | Nothing | None | All of it |
+| A long list from a server | new | Nothing | Software shows more of what it already has | All of it |
+
+### Graphs, pictures and loading (board 98)
+
+| Part | State | What sash-ui has | Apps with their own | What is missing |
+| --- | --- | --- | --- | --- |
+| Line graph | partly | `Canvas::area_chart`: one line and its fill | System monitor `Chart`: more lines, a grid, gaps | The value you point at, arrow keys, numbers at the right |
+| Bars | new | `level_bar` is a slider | Gallery's histogram | All of it |
+| Parts of a whole | apps | Nothing | Settings' Storage (13 high, 2 between) and System monitor `PartsBar`, the same bar twice | One of them, with the list under it |
+| Picture view | apps | Nothing | Gallery (steps from 1 to 4, buttons, dragging); Software's screenshots (no zoom) | The wheel where you point, a double click, buttons that fade, checks behind what is see-through |
+| Video and sound | partly | `seek_track` | Gallery (55 high, r21, 34 from the edge, up to 760 wide); quick settings and the lock screen for other apps' music | r13 and 13 from the edge, hiding after 2 seconds, what is loaded, the small picture of a moment |
+| Picture choice | apps | Nothing | Settings' theme cards (131 high, r13), wallpapers (89 high, r13), and the lock screen's copy of the wallpapers | One of them, 155 x 96 with r8 |
+| Loading page | apps | The ring | Software's still shapes; Gallery and the file dialog say it in words; Files shows nothing | One of them, after a wait, with a line and Stop after 5 seconds |
+
+### Windows every app has (board 99)
+
+| Part | State | What sash-ui has | Apps with their own | What is missing |
+| --- | --- | --- | --- | --- |
+| About | new | Nothing | Settings' About is about Sash | All of it, and a list of licences that makes itself |
+| Keyboard shortcuts | partly | `add_keycap`; a menu row can show its keys | Settings lists the desktop's | Each shortcut said once. Today an app's keys are in its key code and again in its menus |
+| Save changes? | apps | `add_dialog`, with two buttons | Text Editor (440, r13, all three together). The Terminal asks about running programs. Gallery's Cancel drops an edit without asking | The third button, alone at the left; the list of files |
+| Something went wrong | apps | `add_dialog` | Text Editor (a text and OK), Files (its pill or card); the others say it on the page | Details that fold and can be copied, the button that helps |
+| An app's own settings | new | The rows | None as a window; a few choices in menus | The window, Ctrl+comma, one file for each app |
+| Open and save | partly | `start_file_chooser` is the shell's only. An app asks the portal, through sash-files | The dialog is Files'. Settings and Files use it to open. The Text Editor has you type the name, to open and to save | A way to save, the Text Editor using it, the last folder for each app |
+| Signing in | new | `add_password` | None; no app keeps a password | All of it, and a way to the password store |
+
+Of the 39 parts, 8 are partly in sash-ui, 15 only in apps and 16 nowhere.
+
+The segmented control of board 71 changed too: its fill slides. That is built (2027-01-01), for
+`add_segmented` and for the choices in the window bar. The dock's workspaces, quick settings'
+Layout and the launcher's Pinned and All apps use `add_segmented` now. The screenshot tool keeps
+its own look (docs/design.md): it has no clock, so nothing in it can move.
+
+### Where a board says something else than before
+
+Asked, not answered:
+
+1. **The default accent.** Board 70 now says blue is the default and teal the last one. Before:
+   teal (CLAUDE.md, M18b; docs/design.md; the code).
+2. **The count.** Board 97: 19 high on what you drag. Board 74: 17.
+3. **When waiting shows.** Board 98: a loading page after 300 ms. Board 74: nothing under half a
+   second. Possibly two rules, one for pages and one for the bar and the ring.
+4. **About in Settings.** Board 99: the last row of every app's three dots. Board 89 draws Settings
+   without them (answer 22).
+5. **The text area.** Step 8 has it among the fields (board 75, step 5). Board 75 now also has undo
+   first and text over several lines, with input methods, after it (its step 7).
+
+Against older designs, not against a board. Each is asked when its step comes:
+
+- Video controls: board 98 has r13, 13 from the edge and a knob of 17; mockup 25 and docs/design.md
+  r21, 34 from the edge and a knob of 13.
+- Details panel: board 95 has 233; Files 280 (design 87), Calendar and System monitor wider.
+- Theme and wallpaper pictures: board 98 has r8; docs/design.md r13.
+- The Terminal's find bar: Enter goes to the next on board 95, to the one above in the Terminal.
+
+### The order from here
+
+1. Steps 3, 4 and 5, as in section 4.
+2. **Dragging things** (board 97), before step 6, because tabs are dragged: the chip, the count, the
+   places that light up, the line, copy and "not here", the folder that opens. Files and the desktop
+   take it and lose their own. Only this part of board 97.
+3. Steps 6, 7, 8 and 9. The text area in step 8 waits for question 5.
+4. **Undo in every field**, with moving and selecting inside a field, copy, cut and paste, and the
+   field's menu. Then text over several lines with input methods (board 75).
+5. **The windows every app has** (board 99).
+6. **The starting app** (board 100).
+7. Everything else when the first app needs it, not before.
+
+What was not checked: this comes from reading the code; no app was started for it.
