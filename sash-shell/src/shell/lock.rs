@@ -169,6 +169,7 @@ impl Shell {
     /// sash-wm's `sleep` (the idle clock's `power.sleep`): locked first, then the
     /// computer suspends (as the launcher's Sleep); already locked, at once.
     pub(super) fn sleep_now(&mut self, ctl: &mut Ctl) {
+        self.stop_countdown(ctl);
         match self.lock.phase {
             LockPhase::Unlocked if ctl.can_lock() => {
                 self.lock.suspend_after = true;
@@ -621,6 +622,7 @@ impl Shell {
         self.screenshots_lock(ctl);
         self.portal_lock(ctl);
         self.stop_log_out(ctl);
+        self.stop_countdown(ctl);
         self.cast_lock(ctl);
         if !ctl.can_lock() {
             eprintln!("sash-shell: the compositor offers no session lock");

@@ -384,11 +384,11 @@ replaces every earlier launcher value; sash-shell/src/launcher)
   place is at 28%; the app or folder it would go into has 12%. The others glide (233 ms).
   Within 34 of an icon's middle it makes a folder, elsewhere it moves (PROPOSAL). The held
   icon's shadow is 0 13 13 black 40%.
-- A question takes the footer's place, padding 0 13 0 26, gap 8: "Restart now?" 13/600, "Open
-  windows close. Save your work first." in quiet text (PROPOSAL: Sash cannot know which files
-  are unsaved, as the design's words say), Cancel 34 high on 8% and the action in the danger
-  colour on itself at 16% (4.41:1 in dark over a middling wallpaper, under 4.5:1; reported). Removing an app asks the same way. What was done with an Undo
-  stands there too (PROPOSAL).
+- Removing an app asks in the footer's place, padding 0 13 0 26, gap 8: "Remove <name>?"
+  13/600, "What you made with it stays." in quiet text, Cancel 34 high on 8% and Remove in the
+  danger colour on itself at 16% (4.41:1 in dark over a middling wallpaper, under 4.5:1;
+  reported). What was done with an Undo stands there too (PROPOSAL). Restart and Shut down
+  ask nothing (owner, 2027-01-02): "LEAVING: THE COUNTDOWN".
 - Its menus are the menu over a panel: an app's and a file's 233 wide, your name's 233
   (ACCOUNT MENU), power's 165 with Sleep, Restart and Shut down. "Open with" shows the apps
   in the menu's own place, with Back (PROPOSAL).
@@ -2753,9 +2753,9 @@ windows, what the dock can do, then closing. Red only for Force quit and Stop sh
   New window.
 - The apps button: Files, Terminal (the user's terminal: the pinned, else the last used,
   else any app of that category; PROPOSAL), System monitor, Settings; Show desktop Super+D;
-  Lock Super+L, Power (Sleep, Restart, Shut down, Log out). Restart and Shut down ask once
-  more in their row, as Force quit does ("Quit and lose changes?"; a second press at least
-  377 ms later).
+  Lock Super+L, Power (Sleep, Restart, Shut down, Log out). Restart, Shut down and Log
+  out count down ("LEAVING: THE COUNTDOWN"; owner, 2027-01-02). Force quit still asks once
+  more in its row ("Quit and lose changes?"; a second press at least 377 ms later).
 - Between things, the dock's own, 291 wide, rows 44: Position (a side another display
   touches is grey), Icon size (a slider of 148 with the five sizes; it takes effect when it
   is let go, PROPOSAL), Hide by itself, Show workspaces; Dock settings. It stays open while
@@ -2996,6 +2996,23 @@ with dimensions")
 - Tabs: a line of the overlay at 8% above, padding 5 13 8; eleven, 32 x 34, radius 8, glyphs
   17, secondary; the chosen one the overlay at 12% and the text token. Recent, Smileys,
   People, Animals and nature, Food and drink, Travel, Activities, Objects, Symbols, Flags,
+LEAVING: THE COUNTDOWN (owner, 2027-01-02; the looks are PROPOSAL, no board yet)
+
+- Restart, Shut down and Log out, from the launcher's menus and the dock's, ask nothing: a
+  countdown of 5 s covers the screen. It goes on at once, when the time is over, or not at
+  all. Sleep and Lock act at once; the lock and login screens keep their own question.
+- The active display's whole screen, above everything: the scrim (black 55%) over blur 55
+  while the glass effect is on, the scrim alone when it is off. Other displays stay as they
+  are.
+- In the middle the log out question's card: 440 wide, padding 26, radius 21, the popover
+  token, the menu's edge. "Shutting down in 5 seconds" in the title style ("Restarting in",
+  "Logging out in"; "1 second"), 8, "Open windows close. Save your work first." in secondary
+  text, 26, Cancel and "Shut down now" ("Restart now", "Log out now") in the danger colour on
+  itself at 16%, 34 high, 10 apart, at the right. Nothing moves; the number changes.
+- The keyboard starts on the button that does it, which answers nothing for the first 377 ms,
+  so a double press does not go through. Escape and Cancel stop it; a click beside the card
+  does nothing. Locking and sleep stop it too.
+
   Characters. The glyphs are Tabler's (one icon set), not the mockup's own.
 - Skin tones: a strip under the cell, 5 before its left edge and 2 below it, kept inside the
   picker; padding 5, radius 13, the popover token, an edge of white 14%; six cells of 39, the

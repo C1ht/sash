@@ -566,7 +566,7 @@ impl Shell {
                 }
             }
             Action::ShowDesktop => ctl.show_desktop(),
-            Action::PowerNow(power) => self.power(power, ctl),
+            Action::PowerNow(power) => self.power_row(power, ctl),
             Action::DockSide(side) => {
                 let key = self
                     .one_of_several(k)

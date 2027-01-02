@@ -5,7 +5,10 @@
 //! someone's session, and logs out once the apps have closed. Stand-ins for the
 //! people; no bus, no real account.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use sash_settings::app::{Page, SettingsApp};
 use sash_shell::{
@@ -22,7 +25,7 @@ use super::{
     client::TestClient,
     harness::{
         Harness, Remote,
-        keys::{ALT, DOWN, ENTER, SPACE},
+        keys::{ALT, DOWN, ENTER, L, RIGHT, SPACE},
     },
 };
 use crate::trust::Role;
@@ -191,6 +194,133 @@ fn switching_locks_first() {
     });
 }
 
+static POWER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Stands in for the computer: nothing is ever restarted.
+fn record_power(verb: &str) -> bool {
+    POWER.lock().unwrap().push(verb.to_owned());
+    true
+}
+
+/// The countdown is on the screen.
+fn counting(rt: &mut Runtime<Shell>) {
+    pump(rt, "the countdown", |rt| {
+        let surface = rt.app().countdown_surface();
+        surface.is_some_and(|s| rt.size(s).is_some())
+    });
+    settle(rt);
+}
+
+/// Its button, once it answers.
+fn now(rt: &mut Runtime<Shell>, server: &Remote) {
+    counting(rt);
+    let answers = Instant::now() + Duration::from_millis(400);
+    pump(rt, "the button", |_| Instant::now() >= answers);
+    tap(server, ENTER);
+    pump(rt, "it goes on", |rt| {
+        rt.app().countdown_surface().is_none()
+    });
+}
+
+/// Down to `action` in the launcher's power menu, then Enter.
+fn from_power_menu(rt: &mut Runtime<Shell>, server: &Remote, power: Power) {
+    server.on_server(|h| h.chord(&[ALT, SPACE]));
+    pump(rt, "the launcher", |rt| rt.app().launcher_open);
+    settle(rt);
+    // The footer: your name, then Power.
+    tap(server, DOWN);
+    tap(server, RIGHT);
+    settle(rt);
+    tap(server, ENTER);
+    pump(rt, "the power menu", |rt| {
+        matches!(
+            rt.app().menu.as_ref().map(|m| &m.owner),
+            Some(Owner::LauncherPower)
+        )
+    });
+    settle(rt);
+    choose(rt, server, &Action::Power(power));
+}
+
+/// Restart and Shut down count down with nothing asked: a double press, Escape and a lock
+/// do nothing to the computer, the button and the time do it once.
+#[test]
+fn restart_and_shut_down_count_down() {
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    // Never an installed program.
+    harness.server.state.trust.fake_starts = true;
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = shell().with_power(record_power);
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        let ran = || POWER.lock().unwrap().clone();
+
+        from_power_menu(&mut rt, &server, Power::Restart);
+        counting(&mut rt);
+        assert!(!rt.app().launcher_open && rt.app().menu.is_none());
+        tap(&server, ESCAPE);
+        pump(&mut rt, "stopped", |rt| {
+            rt.app().countdown_surface().is_none()
+        });
+
+        // Its timer is still to come: the next countdown is not cut short by it.
+        from_power_menu(&mut rt, &server, Power::Restart);
+        now(&mut rt, &server);
+        settle(&mut rt);
+        assert_eq!(ran(), ["reboot"]);
+
+        from_power_menu(&mut rt, &server, Power::PowerOff);
+        counting(&mut rt);
+        server.on_server(|h| h.chord(&[ALT, L]));
+        pump(&mut rt, "the lock", |rt| {
+            rt.app().lock_phase() == LockPhase::Locked
+        });
+        assert!(rt.app().countdown_surface().is_none());
+        assert_eq!(ran(), ["reboot"]);
+    });
+}
+
+/// Left alone it happens by itself after 5 seconds, once.
+#[test]
+fn a_countdown_left_alone_ends_by_itself() {
+    static RAN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut harness = Harness::new();
+    harness.timeout = Duration::from_secs(60);
+    // Never an installed program.
+    harness.server.state.trust.fake_starts = true;
+    harness.server.state.set_layout_area((1600, 1100).into());
+    let stream = harness.server.state.privileged_connection_for_tests();
+    harness.run_with_remote(move |server| {
+        let shell = shell().with_power(|verb| {
+            RAN.lock().unwrap().push(verb.to_owned());
+            true
+        });
+        let mut rt = Runtime::connect(stream, shell, |s, ctl| s.start(ctl)).expect("shell");
+        pump(&mut rt, "the dock", |rt| rt.size(2).is_some());
+        // The first one's timer is still running when the second starts.
+        from_power_menu(&mut rt, &server, Power::Restart);
+        counting(&mut rt);
+        tap(&server, ESCAPE);
+        pump(&mut rt, "stopped", |rt| {
+            rt.app().countdown_surface().is_none()
+        });
+        from_power_menu(&mut rt, &server, Power::PowerOff);
+        let started = Instant::now();
+        counting(&mut rt);
+        pump(&mut rt, "the end", |rt| {
+            rt.app().countdown_surface().is_none()
+        });
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(4500), "{took:?}");
+        let later = Instant::now() + Duration::from_millis(1200);
+        pump(&mut rt, "what timers are left", |_| Instant::now() >= later);
+        assert_eq!(*RAN.lock().unwrap(), ["poweroff"]);
+    });
+}
+
 #[test]
 fn log_out_waits_for_the_apps_and_asks_about_those_left() {
     let mut harness = Harness::new();
@@ -209,7 +339,11 @@ fn log_out_waits_for_the_apps_and_asks_about_those_left() {
         let log_out = Action::Power(Power::LogOut);
         open_menu(&mut rt, &server);
         choose(&mut rt, &server, &log_out);
-        settle(&mut rt);
+        counting(&mut rt);
+        assert!(!rt.app().launcher_open);
+        c.roundtrip();
+        assert!(!c.events.close_requested, "nothing closes while it counts");
+        now(&mut rt, &server);
         c.dispatch_until("asked to close", |e| e.close_requested);
         assert!(rt.app().log_out_surface().is_none(), "it has its time");
         // It stays open: the question, with the focus on Cancel.
@@ -232,6 +366,7 @@ fn log_out_waits_for_the_apps_and_asks_about_those_left() {
         // Again; saved and closed while the question shows: it logs out by itself.
         open_menu(&mut rt, &server);
         choose(&mut rt, &server, &log_out);
+        now(&mut rt, &server);
         question(&mut rt);
         c.destroy(one);
         c.roundtrip();

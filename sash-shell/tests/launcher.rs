@@ -13,7 +13,7 @@ use sash_shell::{
     apps::Apps,
     desktop,
     launcher::{
-        FileRef, Launcher, Power, Request, Screen,
+        FileRef, Launcher, Request, Screen,
         arrangement::{Arrangement, Item},
         find::{Found, StoreApp},
         usage::Usage,
@@ -745,17 +745,13 @@ fn the_footer_asks_and_says() {
     m.launcher.set_power_open(true, &m.apps);
     m.configure();
     m.shots("power-open");
-    m.launcher.ask(Power::Restart, &m.apps);
+    m.launcher.set_power_open(false, &m.apps);
+    let maps = at(&m.apps, "maps");
+    m.launcher.ask_remove(maps, &m.apps);
     m.configure();
     assert!(m.on("Cancel"));
-    m.shots("restart");
-    m.key(Key::Right);
-    assert_eq!(m.key(Key::Enter), [Request::Power(Power::Restart)]);
-    m.launcher.ask(Power::PowerOff, &m.apps);
-    m.configure();
     assert_eq!(m.key(Key::Escape), []);
-    assert!(m.find("Shut down").is_none());
-    let maps = at(&m.apps, "maps");
+    assert!(m.find("Remove").is_none());
     m.launcher.ask_remove(maps, &m.apps);
     m.configure();
     m.shots("remove");

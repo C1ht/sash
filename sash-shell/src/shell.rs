@@ -46,6 +46,7 @@ mod account;
 pub mod arrival;
 mod auth;
 mod cast;
+mod countdown;
 mod default_wallpaper;
 mod desktop;
 mod dock_input;
@@ -82,6 +83,8 @@ use notify::{
 };
 use osd::{OSD_TIMER, OsdSurface};
 use tray::{TRAY_LABEL_TIMER, TRAY_WAKE};
+
+use crate::countdown::{Countdown, Leave};
 
 /// How far an app tile is dragged before it moves (logical pixels; the spec's 8, as
 /// the snap edge trigger and the inner gap).
@@ -511,6 +514,7 @@ pub struct Shell {
     tray_items: Vec<crate::tray::Item>,
     /// The menu on your name, the other people, and logging out.
     account_ui: account::AccountUi,
+    countdown: Option<(SurfaceId, Countdown)>,
     /// The popup of hidden icons, the label, the places and the drag.
     tray_ui: tray::TrayUi,
     /// Activation tokens asked for by a tray click or a tray menu entry.
@@ -828,6 +832,7 @@ impl Shell {
             tray_items: Vec::new(),
             tray_ui,
             account_ui: account::AccountUi::default(),
+            countdown: None,
             tray_clicks: HashMap::new(),
             tray_menu: None,
             center: Center::default(),
@@ -1527,23 +1532,17 @@ impl Shell {
         }
     }
 
-    /// A row of the launcher's power menu: Restart and Shut down ask first in the
-    /// footer; Sleep closes the launcher; the rest run at once.
-    fn launcher_power(&mut self, power: Power, ctl: &mut Ctl) {
-        match power {
-            Power::Restart | Power::PowerOff => {
-                if self.launcher_open {
-                    self.launcher.ask(power, &self.apps);
-                    self.damage_launcher(ctl);
-                }
-            }
-            Power::Suspend => {
-                self.close_launcher(ctl);
-                self.power(power, ctl);
-            }
-            // (Log out closes the launcher itself: the apps' own questions are under it.)
-            Power::Lock | Power::LogOut => self.power(power, ctl),
+    /// A row of the launcher's menus or the dock's: Restart, Shut down and Log out count
+    /// down first; Sleep closes the launcher; Lock runs at once.
+    fn power_row(&mut self, power: Power, ctl: &mut Ctl) {
+        if let Some(leave) = Leave::of(power) {
+            self.start_countdown(leave, ctl);
+            return;
         }
+        if power == Power::Suspend {
+            self.close_launcher(ctl);
+        }
+        self.power(power, ctl);
     }
 
     /// What a menu row asked for.
@@ -1623,7 +1622,7 @@ impl Shell {
                         }
                     }
                 }
-                Action::Power(power) => self.launcher_power(power, ctl),
+                Action::Power(power) => self.power_row(power, ctl),
                 Action::Users => self.open_users_page(ctl),
                 Action::SwitchTo(session) => self.switch_to_person(session, ctl),
                 Action::StopSharing(id) => self.cast_stop_from_dock(Some(id), ctl),
@@ -3046,7 +3045,7 @@ impl Shell {
         self.flush_popover(ctl);
     }
 
-    /// A power action (the launcher's and quick settings').
+    /// A power action, at once (the lock screen's too).
     fn power(&mut self, power: Power, ctl: &mut Ctl) {
         match power {
             Power::LogOut => self.log_out(ctl),
@@ -3587,6 +3586,8 @@ impl App for Shell {
         {
             s.consent.ui.draw(canvas);
         } else if let Some(ui) = self.log_out_ui(surface) {
+            ui.draw(canvas);
+        } else if let Some(ui) = self.countdown_ui(surface) {
             ui.draw(canvas);
         } else if self.cast_picker_draw(surface, canvas) || self.screenshot_draw(surface, canvas) {
         } else if Some(surface) == self.wallpaper_surface {
@@ -4137,6 +4138,8 @@ impl Shell {
                     self.selector_configured(size);
                 } else if let Some(ui) = self.log_out_ui(surface) {
                     View::configure(ui, size);
+                } else if Some(surface) == self.countdown_surface() {
+                    self.countdown_configured(size, ctl);
                 } else if Some(surface) == self.consent_surface() {
                     self.consent_configured(size);
                 } else if Some(surface) == self.keyring_surface() {
@@ -4236,6 +4239,7 @@ impl Shell {
                 }
                 self.tray_surface_closed(surface, ctl);
                 self.log_out_closed(surface);
+                self.countdown_closed(surface);
                 self.blurred.remove(&surface);
                 // A menu or popover that held the hiding dock may be gone.
                 self.sync_autohide(ctl);
@@ -4431,6 +4435,8 @@ impl Shell {
                     self.auth_input(input, now, ctl);
                 } else if Some(surface) == self.screenshot_selector() {
                     self.selector_input(input, ctl);
+                } else if Some(surface) == self.countdown_surface() {
+                    self.countdown_input(input, now, ctl);
                 } else if Some(surface) == self.log_out_surface() {
                     self.log_out_input(input, now, ctl);
                 } else if Some(surface) == self.consent_surface() {
@@ -4751,6 +4757,9 @@ impl Shell {
                 }
                 if tag == LOOK_TIMER {
                     self.share_login_look();
+                }
+                if tag == countdown::COUNTDOWN_TIMER {
+                    self.countdown_timer(ctl);
                 }
                 if tag == account::LOG_OUT_TIMER {
                     self.log_out_timer(ctl);

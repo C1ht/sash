@@ -94,18 +94,11 @@ pub enum Screen {
     All,
 }
 
-/// What is asked first, in the footer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Question {
-    Power(Power),
-    /// Remove this app from the computer.
-    Remove(usize),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Footer {
     Normal,
-    Ask(Question),
+    /// Whether to remove this app from the computer.
+    Ask(usize),
     /// Something to say, with Undo when it can be taken back.
     Note(&'static str, bool),
 }
@@ -143,7 +136,6 @@ pub enum Request {
     OpenFile(PathBuf, usize),
     /// Open a file found by searching (the shell knows its default app).
     OpenFound(PathBuf, String),
-    Power(Power),
     /// The power menu, above the power button (the launcher surface's coordinates).
     PowerMenu(Rect),
     /// Your name was pressed: the menu over it.
@@ -182,7 +174,6 @@ impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             Request::Launch(i) => return write!(f, "Launch({i})"),
-            Request::Power(p) => return write!(f, "Power({p:?})"),
             Request::Menu(i, _) => return write!(f, "Menu({i})"),
             Request::Drag(i) => return write!(f, "Drag({i})"),
             Request::Remove(i) => return write!(f, "Remove({i})"),
@@ -223,7 +214,7 @@ enum Target {
     Hit(usize),
     Power,
     Account,
-    Yes(Question),
+    Yes(usize),
     Cancel,
     Undo,
     CloseAbout,
@@ -844,19 +835,9 @@ impl Launcher {
         }
     }
 
-    /// Restart or Shut down was chosen in the power menu: the footer asks first.
-    /// Every other action needs no question (the shell runs it).
-    pub fn ask(&mut self, action: Power, apps: &Apps) {
-        self.question(Question::Power(action), apps);
-    }
-
     /// Remove was chosen in an app's menu: the footer asks first.
     pub fn ask_remove(&mut self, index: usize, apps: &Apps) {
-        self.question(Question::Remove(index), apps);
-    }
-
-    fn question(&mut self, question: Question, apps: &Apps) {
-        self.footer_state = Footer::Ask(question);
+        self.footer_state = Footer::Ask(index);
         self.power_open = false;
         self.rebuild(apps);
         // The question opens with the focus on Cancel.
@@ -1005,7 +986,7 @@ impl Launcher {
                     };
                     Target::Hit(self.results.hits().position(|h| same(h, &hit))?)
                 }
-                Target::Yes(Question::Remove(i)) => Target::Yes(Question::Remove(new(i)?)),
+                Target::Yes(i) => Target::Yes(new(i)?),
                 other => other,
             })
         };
@@ -1013,9 +994,9 @@ impl Launcher {
         let press = self.press.and_then(|(at, what)| Some((at, moved(what)?)));
         let dragged = self.drag.as_ref().map(|d| moved(d.what));
         self.press = press;
-        if let Footer::Ask(Question::Remove(i)) = self.footer_state {
+        if let Footer::Ask(i) = self.footer_state {
             self.footer_state = match new(i) {
-                Some(i) => Footer::Ask(Question::Remove(i)),
+                Some(i) => Footer::Ask(i),
                 None => Footer::Normal,
             };
         }
@@ -1162,13 +1143,10 @@ impl Launcher {
             }
             Target::Account => out.push(Request::AccountMenu(rect)),
             Target::Power => out.push(Request::PowerMenu(rect)),
-            Target::Yes(question) => {
+            Target::Yes(i) => {
                 self.footer_state = Footer::Normal;
                 self.rebuild(apps);
-                out.push(match question {
-                    Question::Power(action) => Request::Power(action),
-                    Question::Remove(i) => Request::Remove(i),
-                });
+                out.push(Request::Remove(i));
             }
             Target::Cancel => {
                 self.footer_state = Footer::Normal;

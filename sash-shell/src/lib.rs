@@ -7,6 +7,7 @@ pub mod authenticate;
 pub mod cast_picker;
 pub mod cast_stream;
 pub mod consent;
+pub mod countdown;
 pub mod desktop_items;
 pub mod dm;
 pub mod dock;

@@ -2648,6 +2648,43 @@ fn the_log_out_question() {
     }
 }
 
+/// The countdown before Restart, Shut down and Log out: the whole screen dimmed (the
+/// compositor blurs what is behind), the card, the keyboard on the button that does it.
+#[test]
+fn the_countdown() {
+    use sash_shell::countdown::{Countdown, Leave};
+    use std::time::{Duration, Instant};
+    let light = Theme::with(sash_theme::Mode::Light, sash_theme::Accent::Teal);
+    for (file, theme, leave, gone, scale) in [
+        ("countdown-dark", Theme::dark(), Leave::ShutDown, 0, 1.0),
+        ("countdown-light", light, Leave::ShutDown, 0, 1.0),
+        (
+            "countdown-restart-dark",
+            Theme::dark(),
+            Leave::Restart,
+            2,
+            2.0,
+        ),
+        ("countdown-log-out-light", light, Leave::LogOut, 4, 1.5),
+    ] {
+        let (w, h) = (700u32, 400u32);
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        let opened = Instant::now();
+        let mut countdown = Countdown::new(theme, leave, opened);
+        View::configure(&mut countdown.ui, (w, h));
+        countdown.tick(opened + Duration::from_secs(gone));
+        let issues = countdown.ui.issues();
+        assert!(issues.is_empty(), "{issues:?}");
+        let mut pixels = vec![0u8; (pw * ph * 4) as usize];
+        let all = Rect::new(0, 0, pw as i32, ph as i32);
+        let mut canvas = Canvas::new(&mut pixels, pw, ph, all)
+            .expect("canvas")
+            .with_scale(scale);
+        countdown.ui.draw(&mut canvas);
+        golden(file, &pixels, pw, ph);
+    }
+}
+
 /// The emoji picker (docs/design.md, "EMOJI PICKER (mockup 68)"), dark and light: the
 /// list with the skin tones open, a search, nothing found, a name and the characters.
 /// The emoji themselves need Noto Color Emoji: without it these are skipped, visibly.

@@ -782,33 +782,17 @@ impl Launcher {
     }
 
     /// A question in the footer's place: Cancel, and the answer that does it.
-    fn ask_row(&mut self, row: NodeId, question: Question, apps: &Apps) {
-        let (ask, more, verb): (Text, _, _) = match question {
-            // The shell cannot know what is not saved, so it does not say so.
-            Question::Power(Power::Restart) => (
-                "Restart now?".into(),
-                "Open windows close. Save your work first.",
-                "Restart",
-            ),
-            Question::Power(_) => (
-                "Shut down now?".into(),
-                "Open windows close. Save your work first.",
-                "Shut down",
-            ),
-            Question::Remove(i) => {
-                let name = apps.entries.get(i).map(|e| e.name.clone());
-                let name = name.unwrap_or_default().prefixed("Remove").suffixed("?");
-                (Text::Client(name), "What you made with it stays.", "Remove")
-            }
-        };
-        let bold = Node::label(ask).text_style(TextStyle::HEADER);
+    fn ask_row(&mut self, row: NodeId, index: usize, apps: &Apps) {
+        let name = apps.entries.get(index).map(|e| e.name.clone());
+        let name = name.unwrap_or_default().prefixed("Remove").suffixed("?");
+        let bold = Node::label(Text::Client(name)).text_style(TextStyle::HEADER);
         self.cut_label(row, bold, ACCOUNT_NAME);
-        let more = Node::label(more)
+        let more = Node::label("What you made with it stays.")
             .text_style(TextStyle::SMALL)
             .level(TextLevel::Secondary);
         self.ui.add(row, more.width(Size::Flex(1)));
         self.footer_button(row, "Cancel", false, Target::Cancel);
-        self.footer_button(row, verb, true, Target::Yes(question));
+        self.footer_button(row, "Remove", true, Target::Yes(index));
     }
 
     fn footer_button(&mut self, row: NodeId, label: &'static str, danger: bool, target: Target) {

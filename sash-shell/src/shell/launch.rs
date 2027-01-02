@@ -511,12 +511,6 @@ impl Shell {
                     self.close_launcher(ctl);
                 }
                 Request::OpenFound(path, mime) => self.open_found(path, &mime, ctl),
-                Request::Power(power) => {
-                    if power == launcher::Power::Suspend {
-                        self.close_launcher(ctl);
-                    }
-                    self.power(power, ctl);
-                }
                 Request::AccountMenu(button) => self.open_account_menu(button, ctl),
                 Request::PowerMenu(button) => {
                     if let Some(parent) = self.launcher_surface {

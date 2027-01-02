@@ -9079,3 +9079,22 @@ yet: no key, no server.
   the same agent.
 - Tests: sash-shell's `polkit` and `look`; in the Arch guest `tools/vm/arch.py`, run "prompt", which
   prints what pam_faillock counts for each way a prompt can end.
+
+## The countdown before leaving (owner, 2027-01-02), as built
+
+- Restart, Shut down and Log out ask nothing any more: a countdown of 5 s covers the active
+  display with the desktop blurred behind it ("LEAVING: THE COUNTDOWN" in docs/design.md). It
+  replaces the launcher footer's question and the one in the dock menu's rows. The lock and
+  login screens keep theirs.
+- `sash-shell/src/countdown.rs` is the card, `shell/countdown.rs` its surface and what it ends
+  in. The time left is read from the clock at every look, never counted in timers, so a timer
+  left from an earlier countdown cannot end a later one. It is taken away before it acts, so it
+  acts once.
+- One at a time; a lock, sleep or the compositor closing its surface stops it, and the shell
+  takes a new build only after it. Log out then goes on as before: the apps are asked to close
+  and "Log out with unsaved work?" names those that stay.
+- Nothing is drawn but the words, once a second.
+- Known limits: only the active display is covered; restarting and shutting down ask no app
+  to save first (as before); nothing is said when logind refuses (as before).
+- Tests: `countdown` in sash-shell, `the_countdown` (goldens), sash-wm's `tests::account_menu`
+  with a stand-in for the computer. Not tried: a real restart, shut down or log out.

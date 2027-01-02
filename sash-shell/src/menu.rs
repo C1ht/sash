@@ -71,8 +71,6 @@ const MAX_NAMED_ROWS: usize = 8;
 const MAX_OUTPUTS: usize = 8;
 /// Force quit's row after its first press, and how soon a second press answers it.
 const FORCE_QUIT_QUESTION: &str = "Quit and lose changes?";
-const RESTART_QUESTION: &str = "Restart now?";
-const POWER_OFF_QUESTION: &str = "Shut down now?";
 const FORCE_QUIT_WAIT: Duration = Duration::from_millis(377);
 pub const PREVIEW: (i32, i32) = (89, 55);
 const PREVIEW_RADIUS: f32 = 5.0;
@@ -178,7 +176,7 @@ pub enum Action {
     Media(crate::system::media::MediaCall),
     /// As mod+D.
     ShowDesktop,
-    /// The apps button's Lock and Power rows (Restart and Shut down ask first in the row).
+    /// The apps button's Lock and Power rows (Restart, Shut down and Log out count down first).
     PowerNow(crate::launcher::Power),
     /// The dock's own menu; it stays open for these.
     DockSide(crate::dock::Side),
@@ -499,15 +497,8 @@ impl Menu {
             text = text.level(TextLevel::Danger);
         }
         let text = self.ui.add(row, text);
-        use crate::launcher::Power;
-        let question = match action {
-            Action::ForceQuit(_) => Some(FORCE_QUIT_QUESTION),
-            Action::PowerNow(Power::Restart) => Some(RESTART_QUESTION),
-            Action::PowerNow(Power::PowerOff) => Some(POWER_OFF_QUESTION),
-            _ => None,
-        };
-        if let Some(question) = question {
-            self.asks.push((row, text, question, None));
+        if matches!(action, Action::ForceQuit(_)) {
+            self.asks.push((row, text, FORCE_QUIT_QUESTION, None));
         }
         self.rows.push((row, action));
         row
@@ -727,9 +718,9 @@ impl Menu {
         }
     }
 
-    /// Whether a press on `row` may act. Force quit, Restart and Shut down only ask at
-    /// the first press, in the row itself, since unsaved work is lost; the second press
-    /// of a double click does not answer.
+    /// Whether a press on `row` may act. Force quit only asks at the first press, in the
+    /// row itself, since unsaved work is lost; the second press of a double click does not
+    /// answer.
     fn answered(&mut self, row: NodeId, now: Instant) -> bool {
         let Some((_, label, question, asked)) = self.asks.iter_mut().find(|a| a.0 == row) else {
             return true;

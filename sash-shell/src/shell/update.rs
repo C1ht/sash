@@ -200,6 +200,7 @@ impl Shell {
             || self.consent_surface().is_some()
             || self.keyring_surface().is_some()
             || self.log_out_surface().is_some()
+            || self.countdown_surface().is_some()
             || self.cast_picker_surface().is_some();
         if busy {
             return;

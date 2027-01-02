@@ -1172,7 +1172,7 @@ mod tests {
         assert!(!menu.actions().contains(&Action::AddToDesktop(files)));
     }
 
-    /// Restart and Shut down ask in their row; Log out and Sleep act.
+    /// Every row of Power acts at the first press (the shell counts down first).
     #[test]
     fn the_apps_buttons_menu() {
         let kit = Kit::new();
@@ -1190,11 +1190,16 @@ mod tests {
             menu.ui.key(Key::Enter, Duration::ZERO);
             menu.take()
         };
-        assert_eq!(press(&mut power, Power::PowerOff), Outcome::default());
-        assert!(has(&power, POWER_OFF_QUESTION));
-        assert_eq!(press(&mut power, Power::Restart), Outcome::default());
-        let sleep = press(&mut power, Power::Suspend);
-        assert_eq!(sleep.actions, [Action::PowerNow(Power::Suspend)]);
+        for action in [
+            Power::PowerOff,
+            Power::Restart,
+            Power::LogOut,
+            Power::Suspend,
+        ] {
+            let pressed = press(&mut power, action);
+            assert_eq!(pressed.actions, [Action::PowerNow(action)]);
+            assert!(pressed.close);
+        }
     }
 
     /// The dock's own menu stays open while its controls are used; a side another
