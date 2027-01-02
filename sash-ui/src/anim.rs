@@ -32,6 +32,18 @@ impl Lerp for (f32, f32) {
     }
 }
 
+/// The edges of a box (logical pixels).
+impl Lerp for (f32, f32, f32, f32) {
+    fn lerp(a: Self, b: Self, t: f32) -> Self {
+        (
+            f32::lerp(a.0, b.0, t),
+            f32::lerp(a.1, b.1, t),
+            f32::lerp(a.2, b.2, t),
+            f32::lerp(a.3, b.3, t),
+        )
+    }
+}
+
 impl Lerp for Rect {
     fn lerp(a: Rect, b: Rect, t: f32) -> Rect {
         let mix = |x: i32, y: i32| (x as f32 + (y - x) as f32 * t).round() as i32;
@@ -143,6 +155,15 @@ impl<T: Lerp> Tween<T> {
     pub fn follow(&mut self, to: T, now: Duration) {
         if crate::scroll::animations() {
             self.retarget(to, now);
+        } else {
+            self.jump(to);
+        }
+    }
+
+    /// Its end moved to `to`: on its way it goes on there, at rest it is there at once.
+    pub fn aim(&mut self, to: T, now: Duration) {
+        if self.running(now) {
+            self.to = to;
         } else {
             self.jump(to);
         }

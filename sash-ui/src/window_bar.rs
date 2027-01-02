@@ -31,7 +31,7 @@ use crate::{
     icon::{IconSource, loader::SymbolIcon},
     sidebar::{self, Sidebar},
     theme::{Overlay, TextLevel},
-    tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Size},
+    tree::{AccessRole, Align, Insets, Node, NodeId, Paint, Segments, Size},
 };
 
 /// The bar, and what is in it: 28 high, 3 from the top, 3 apart, 5 from the right edge.
@@ -639,6 +639,12 @@ impl<T: Clone> Maker<'_, T> {
     }
 
     fn segments(&mut self, c: &Choice<T>) -> NodeId {
+        let look = Segments {
+            fill: Paint::Overlay(Overlay::Strong),
+            radius: RADIUS,
+            on: self.ink(true),
+            off: self.ink(false),
+        };
         let group = self.ui.add(
             self.row,
             Node::row()
@@ -646,13 +652,14 @@ impl<T: Clone> Maker<'_, T> {
                 .height(Size::Fixed(CONTROL))
                 .spacing(GAP)
                 .align(Align::Center)
+                .segments(look)
                 .group()
                 .named(c.name.clone())
                 .access_role(AccessRole::RadioGroup),
         );
         for (i, (name, action)) in c.options.iter().enumerate() {
             let on = c.chosen == Some(i);
-            let mut node = Node::row()
+            let node = Node::row()
                 .height(Size::Fixed(CONTROL))
                 .padding(insets(0, TEXT_PADDING, 0, TEXT_PADDING))
                 .align(Align::Center)
@@ -660,9 +667,6 @@ impl<T: Clone> Maker<'_, T> {
                 .pressable(name.clone())
                 .checked(on)
                 .access_role(AccessRole::RadioButton);
-            if on {
-                node = node.fill(Paint::Overlay(Overlay::Strong));
-            }
             let id = self.control(group, node, action);
             let level = self.ink(on);
             self.words(id, name.clone(), TextStyle::LABEL, level);

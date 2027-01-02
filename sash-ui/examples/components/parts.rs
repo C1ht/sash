@@ -198,6 +198,10 @@ pub const PARTS: &[Part] = &[
         let names = ["Small".into(), "Large".into(), "Huge".into()];
         controls::add_segmented(ui, at, "Size", &names, Some(usize::from(on)));
     }),
+    part("Segmented control, numbers", 3, |ui, at, _, on| {
+        let names = ["Workspace 1".into(), "Workspace 2".into()];
+        controls::add_segmented_numbers(ui, at, "Workspaces", &names, Some(on.into()), false);
+    }),
     part("Slider with its value", 2, |ui, at, _, _| {
         controls::add_slider_value(ui, at, "Volume", 12, 21, "60%");
     }),

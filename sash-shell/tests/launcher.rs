@@ -4,6 +4,9 @@
 //! images; SASH_UI_BLESS=1 writes them, looked at beside the design), its layout, the
 //! keyboard and dragging. Made-up apps, files, icons, times and names only.
 
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use sash_shell::{
@@ -1158,6 +1161,29 @@ proptest::proptest! {
             proptest::prop_assert!(issues.is_empty(), "{:?}", issues);
         }
     }
+}
+
+/// The choice between the pinned and all apps slides, though everything is built again.
+#[test]
+fn pinned_and_all_apps_slide() {
+    let mut m = Made::new("choice");
+    let segment = |m: &mut Made, name: &str, after: u64| {
+        let t = m.now.as_millis() as u64 + after;
+        sliding::segment(&mut m.launcher.ui, name, t)
+    };
+    let (_, left) = segment(&mut m, "Pinned", 0);
+    m.click("All apps");
+    assert_eq!(segment(&mut m, "Pinned", 0).1, left);
+    let (right, part) = segment(&mut m, "All apps", 40);
+    assert!(left < part && part < right, "{left} {part} {right}");
+    assert_eq!(segment(&mut m, "All apps", 144).1, right);
+    // Clear takes its place while there is text, and it comes back at rest.
+    m.text("fi");
+    assert!(m.find("All apps").is_none());
+    m.draw(1.0);
+    m.key(Key::Escape);
+    let (place, fill) = segment(&mut m, "All apps", 1000);
+    assert_eq!(place, fill);
 }
 
 /// Smooth scrolling (owner, 2026-12-26): the apps glide in a low launcher, and a click on

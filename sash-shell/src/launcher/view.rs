@@ -10,7 +10,6 @@ use sash_ui::{
 };
 
 const BUTTON: i32 = 34;
-const BUTTON_RADIUS: f32 = 8.0;
 const RADIUS_ROW: f32 = 13.0;
 const HEADER: i32 = 34;
 /// A name under its icon is cut past this.
@@ -139,27 +138,11 @@ impl Launcher {
             self.targets.push((clear, Target::Clear));
             return;
         }
-        for (screen, label) in [(Screen::Pinned, "Pinned"), (Screen::All, "All apps")] {
-            let chosen = self.screen == screen;
-            let mut node = Node::row()
-                .height(Size::Fixed(BUTTON))
-                .padding(insets(0, 13, 0, 13))
-                .align(Align::Center)
-                .radius(BUTTON_RADIUS)
-                .checked(chosen)
-                .pressable(label);
-            if chosen {
-                node = node.fill(Paint::Overlay(Overlay::Strong));
-            }
-            let button = self.ui.add(self.ends, node);
-            let level = if chosen {
-                TextLevel::Primary
-            } else {
-                TextLevel::Secondary
-            };
-            let label = Node::label(label).text_style(TextStyle::LABEL);
-            self.ui.add(button, label.level(level));
-            self.targets.push((button, Target::Show(screen)));
+        let chosen = usize::from(self.screen == Screen::All);
+        let names = ["Pinned".into(), "All apps".into()];
+        let parts = controls::add_segmented(&mut self.ui, self.ends, "Show", &names, Some(chosen));
+        for (id, screen) in parts.into_iter().zip([Screen::Pinned, Screen::All]) {
+            self.targets.push((id, Target::Show(screen)));
         }
     }
 

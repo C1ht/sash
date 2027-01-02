@@ -229,6 +229,17 @@ impl fmt::Debug for Picture {
     }
 }
 
+/// How a group of segments shows its choice ([`Node::segments`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segments {
+    /// The one fill under them, which slides to the chosen one.
+    pub fill: Paint,
+    pub radius: f32,
+    /// The names: the chosen one's, and the others'.
+    pub on: TextLevel,
+    pub off: TextLevel,
+}
+
 #[derive(Clone, Debug)]
 pub struct Container {
     /// None: a stack (children on top of each other).
@@ -271,6 +282,9 @@ pub struct Container {
     /// their own height and moved by the offset kept under this key, which outlives
     /// a page built again.
     pub scroll: Option<&'static str>,
+    /// Its children are segments, one of them chosen (`checked`): the group draws the
+    /// chosen one's fill and the colours of what is in them, so both can be on their way.
+    pub segments: Option<Segments>,
 }
 
 #[derive(Clone, Debug)]
@@ -906,6 +920,7 @@ impl Node {
                 whole: false,
                 name: None,
                 scroll: None,
+                segments: None,
             }),
             Size::Content,
             Size::Content,
@@ -1539,6 +1554,16 @@ impl Node {
     pub fn scrolls(mut self, key: &'static str) -> Self {
         if let Kind::Container(c) = &mut self.kind {
             c.scroll = Some(key);
+        }
+        self
+    }
+
+    /// Makes a row or column a segmented control's: its children are the segments, and the
+    /// fill of the checked one slides when another is (`ui/segments.rs`). Apps use
+    /// [`crate::controls::add_segmented`].
+    pub fn segments(mut self, look: Segments) -> Self {
+        if let Kind::Container(c) = &mut self.kind {
+            c.segments = Some(look);
         }
         self
     }

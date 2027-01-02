@@ -42,6 +42,7 @@ use sash_ui::{
     Align, Insets, Mark, MarkSide, Marks, Node, NodeId, Paint, Rect, Size, Text, TextStyle, Ui,
     UiEvent,
     anim::TRAVEL,
+    controls,
     icon::{IconLoader, IconSource, Symbol, SymbolIcon},
     theme::{Overlay, Surface, TextLevel, Theme},
     tree::Decor,
@@ -113,9 +114,6 @@ const TRAY_ARROW: i32 = 21;
 const TRAY_ARROW_GAP: i32 = 8;
 const TRAY_ARROW_RADIUS: f32 = 6.0;
 /// The workspaces' numbers: 21 square, corners 6, 5 apart.
-const WORKSPACE: i32 = 21;
-const WORKSPACE_RADIUS: f32 = 6.0;
-const WORKSPACE_GAP: i32 = 5;
 /// The sharing button: 34 square, corners 8, the glyph 21.
 const SHARING: i32 = 34;
 const SHARING_RADIUS: f32 = 8.0;
@@ -556,11 +554,16 @@ impl Dock {
         );
         let active = self.workspaces.map_or(0, |(_, active)| active);
         for (node, w) in self.workspace_nodes.clone() {
-            set(
-                Some(node),
-                w == active || on(Spot::Workspace(w)),
-                WORKSPACE_RADIUS,
-                None,
+            // The shown one has the control's own fill, which slides.
+            let menu = w != active && lit == Some(Spot::Workspace(w));
+            self.ui.set_checked(node, w == active);
+            self.ui.set_decor(
+                node,
+                Decor {
+                    fill: menu.then_some(Paint::Overlay(Overlay::Strong)),
+                    radius: Some(controls::SEGMENT_RADIUS),
+                    ring: None,
+                },
             );
         }
         for (node, key) in self.tray_nodes.clone() {
@@ -1364,7 +1367,8 @@ impl Dock {
     }
 
     /// The workspaces' numbers, once more than one is in use (the empty one at the end
-    /// counts only while it is the one shown): the shown one on 12%, the others quieter.
+    /// counts only while it is the one shown): the segmented control, its fill sliding to
+    /// the one shown, upright on a side dock.
     /// Nothing until sash-wm told the workspaces.
     fn build_workspaces(&mut self, first: &mut bool) {
         self.workspace_nodes.clear();
@@ -1380,36 +1384,22 @@ impl Dock {
             return;
         }
         self.line(first, LINE_GAP, LINE_GAP);
-        let group = self.group(self.row, WORKSPACE_GAP);
-        self.ui.set_name(group, "Workspaces");
-        for index in 0..used {
-            let shown = index == active;
-            let name = if shown {
-                format!("Workspace {} (shown)", index + 1)
-            } else {
-                format!("Workspace {}", index + 1)
-            };
-            let square = self.ui.add(
-                group,
-                Node::stack()
-                    .width(Size::Fixed(WORKSPACE))
-                    .height(Size::Fixed(WORKSPACE))
-                    .align(Align::Center)
-                    .radius(WORKSPACE_RADIUS)
-                    .pressable(name),
-            );
-            self.ui.add(
-                square,
-                Node::label((index + 1).to_string())
-                    .text_style(TextStyle::HEADER)
-                    .level(if shown {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Tertiary
-                    }),
-            );
-            self.workspace_nodes.push((square, index));
-        }
+        let names: Vec<Text> = (0..used)
+            .map(|index| match index == active {
+                true => format!("Workspace {} (shown)", index + 1).into(),
+                false => format!("Workspace {}", index + 1).into(),
+            })
+            .collect();
+        let upright = self.side.vertical();
+        let squares = controls::add_segmented_numbers(
+            &mut self.ui,
+            self.row,
+            "Workspaces",
+            &names,
+            Some(active),
+            upright,
+        );
+        self.workspace_nodes = squares.into_iter().zip(0..).collect();
     }
 
     /// The item a tile stands for.
@@ -1692,6 +1682,7 @@ mod tests {
 
     use super::*;
     use crate::desktop;
+    use crate::sliding;
 
     fn apps() -> Apps {
         let entry = |id: &str, name: &str| {
@@ -1909,21 +1900,54 @@ mod tests {
             assert_eq!(at(Spot::Item(Item::Launcher)), (13, 55, 13, 55));
             assert_eq!(at(Spot::Item(Item::App(3))), (265, 55, 13, 55), "63 apart");
             // The line at 333; what follows 13 after it.
-            assert_eq!(at(Spot::Workspace(0)), (347, 21, 30, 21));
-            assert_eq!(at(Spot::Workspace(1)).0, 373);
-            // The line at 407.
-            assert_eq!(at(Spot::Arrow), (416, 21, 30, 21));
-            assert_eq!(at(Spot::Tray(1)), (445, 21, 30, 21));
-            assert_eq!(at(Spot::Tray(2)).0, 479);
-            // The line at 513.
-            assert_eq!((at(Spot::Sharing).0, at(Spot::Sharing).1), (527, 34));
-            // The line at 574, then the one at 646.
-            assert_eq!(at(Spot::Status), (583, 55, 13, 55));
+            // The box from 347, its two squares 3 in and 2 apart.
+            assert_eq!(at(Spot::Workspace(0)), (350, 28, 26, 28));
+            assert_eq!(at(Spot::Workspace(1)).0, 380);
+            // The line at 424.
+            assert_eq!(at(Spot::Arrow), (433, 21, 30, 21));
+            assert_eq!(at(Spot::Tray(1)), (462, 21, 30, 21));
+            assert_eq!(at(Spot::Tray(2)).0, 496);
+            // The line at 530.
+            assert_eq!((at(Spot::Sharing).0, at(Spot::Sharing).1), (544, 34));
+            // The line at 591, then the one at 663.
+            assert_eq!(at(Spot::Status), (600, 55, 13, 55));
             let long = if side.vertical() { 55 } else { 84 };
-            assert_eq!(at(Spot::Clock), (652, long, 13, 55));
+            assert_eq!(at(Spot::Clock), (669, long, 13, 55));
             let size = d.size();
             let whole = if side.vertical() { size.1 } else { size.0 };
-            assert_eq!(whole as i32, 652 + long + 8);
+            assert_eq!(whole as i32, 669 + long + 8);
+        }
+    }
+
+    /// Another workspace: the fill slides to its number, though the dock is built again,
+    /// also when it is a new one and the whole dock is longer for it. Its menu open lights
+    /// a number that is not shown without moving the fill.
+    #[test]
+    fn the_shown_workspace_slides() {
+        let apps = apps();
+        let windows = HashMap::new();
+        for side in [Side::Bottom, Side::Left] {
+            let mut d = dock().remade(side, ICON);
+            d.set_workspaces(3, 0);
+            shown(&mut d, &apps, &windows);
+            let (place, mut from) = sliding::segment(&mut d.ui, "Workspace 1 (shown)", 1000);
+            assert_eq!(place, from);
+            for (count, active) in [(3, 1), (4, 2)] {
+                let start = 1000 * count as u64;
+                d.set_workspaces(count, active);
+                shown(&mut d, &apps, &windows);
+                let name = format!("Workspace {} (shown)", active + 1);
+                let (to, first) = sliding::segment(&mut d.ui, &name, start);
+                assert_eq!(first, from, "{side:?}: sets out from the old one");
+                let (_, part) = sliding::segment(&mut d.ui, &name, start + 40);
+                assert!(from < part && part < to, "{side:?}: {from} {part} {to}");
+                assert_eq!(sliding::segment(&mut d.ui, &name, start + 144).1, to);
+                from = to;
+            }
+            d.set_lit(Some(Spot::Workspace(0)));
+            assert_eq!(sliding::segment(&mut d.ui, "Workspace 1", 9000).1, from);
+            assert_eq!(d.ui.is_on(d.workspace_nodes[0].0), Some(false));
+            assert!(!d.ui.animating());
         }
     }
 

@@ -8,6 +8,8 @@
 //! ring position and hover fills follow over [`crate::anim::ANIMATION`], on the time the
 //! caller passes in. Every change marks just the widgets it touches.
 
+mod segments;
+
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -56,9 +58,9 @@ pub fn radius(rect: Rect, scale: f32) -> f32 {
 /// What happened, for the app to act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiEvent {
+    /// A click, Enter or Space on a widget; on a text field Enter only.
     Activated(NodeId),
     /// Escape with nothing open to close.
-    /// A click, Enter or Space on a widget; on a text field Enter only.
     Escape,
     /// A text field's text changed (by typing or Backspace).
     TextChanged(NodeId),
@@ -195,6 +197,13 @@ pub struct Ui {
     knobs_waiting: HashSet<NodeId>,
     /// Whether the clock was moved since the last of them was told.
     knobs_set_out: bool,
+    /// The fills of the segmented controls seen, the ones taken away since the last
+    /// drawing and the groups added (`segments.rs`).
+    fills: HashMap<NodeId, segments::Fill>,
+    fills_gone: Vec<segments::GoneFill>,
+    fills_new: Vec<NodeId>,
+    /// A choice or the layout changed: the fills follow with the next frame.
+    fills_stale: bool,
     /// Widgets drawn with everything inside them at an opacity (`fade`).
     opacity: HashMap<NodeId, Tween<f32>>,
     /// Widgets drawn away from their place, gliding back to it (logical offsets):
@@ -280,6 +289,10 @@ impl Ui {
             knobs_seen: HashSet::new(),
             knobs_waiting: HashSet::new(),
             knobs_set_out: false,
+            fills: HashMap::new(),
+            fills_gone: Vec::new(),
+            fills_new: Vec::new(),
+            fills_stale: false,
             opacity: HashMap::new(),
             slides: HashMap::new(),
             any_on_point: false,
@@ -360,8 +373,12 @@ impl Ui {
     /// Adds `node` as the last child of `parent`.
     pub fn add(&mut self, parent: NodeId, node: Node) -> NodeId {
         let switch = matches!(node.kind, Kind::Toggle(_)) && !self.knobs_gone.is_empty();
+        let segments = segments::is_group(&node) && !self.fills_gone.is_empty();
         self.any_on_point |= node.on_point;
         let id = self.tree.add(parent, node);
+        if segments {
+            self.fills_new.push(id);
+        }
         if switch {
             self.knobs_new.push(id);
         }
@@ -440,6 +457,7 @@ impl Ui {
             self.fades.remove(&n);
             self.presses.remove(&n);
             self.keep_knob(n);
+            self.keep_fill(n);
             self.opacity.remove(&n);
             if let Some(drawn) = self.drawn_rect(n) {
                 self.mark_moving(drawn);
@@ -859,6 +877,7 @@ impl Ui {
         }
         let r = node.rect;
         self.mark(r);
+        self.segment_changed(id);
     }
 
     /// The knob of switch `id` goes on from where `from` has it to its side. A change of
@@ -881,12 +900,15 @@ impl Ui {
     }
 
     /// Goes on for `old`, the same page built before in a `Ui` of its own (once this one
-    /// is laid out): the switches in both slide from where `old` showed their knobs.
+    /// is laid out): the switches in both slide from where `old` showed their knobs, and
+    /// the segmented controls from where it showed their fills.
     pub fn go_on_from(&mut self, mut old: Ui) {
         self.now = self.now.max(old.now);
         for id in old.tree.order() {
             old.keep_knob(id);
+            old.keep_fill(id);
         }
+        self.fills_gone = std::mem::take(&mut old.fills_gone);
         self.knobs_gone = std::mem::take(&mut old.knobs_gone);
         let tree = &self.tree;
         let switch = |id: &NodeId| {
@@ -894,7 +916,10 @@ impl Ui {
                 .is_some_and(|n| matches!(n.kind, Kind::Toggle(_)))
         };
         self.knobs_new = tree.order().into_iter().filter(switch).collect();
+        let groups = |id: &NodeId| tree.get(*id).is_some_and(segments::is_group);
+        self.fills_new = tree.order().into_iter().filter(groups).collect();
         self.carry_knobs();
+        self.carry_fills();
     }
 
     /// How far to the right the knob of a switch that is `on` is drawn, 0 to 1.
@@ -1327,6 +1352,7 @@ impl Ui {
                 .chain(self.presses.values())
                 .chain(self.knobs.values())
                 .any(|t| t.running(self.now))
+            || self.fills_running()
             || self.opacity.values().any(|t| t.running(self.now))
             || self.slides.values().any(|t| t.running(self.now))
             || self.scrolling()
@@ -1413,9 +1439,11 @@ impl Ui {
     /// Moves the clock to `now` and marks what the running animations change.
     pub fn advance(&mut self, now: Duration) {
         let then = self.now;
+        self.follow_choices();
         if now <= then {
             return;
         }
+        self.mark_fills(then);
         if self.ring_shown && self.ring.running(then) {
             self.mark(self.ring.value(then));
             self.mark(self.ring.value(now));
@@ -1469,6 +1497,7 @@ impl Ui {
                 knob.set_out(now);
             }
         }
+        self.set_out_fills();
         self.knobs_set_out = true;
         self.fades.retain(|_, t| t.running(now) || t.target() > 0.0);
         self.presses
@@ -2805,6 +2834,7 @@ impl Ui {
             }
         }
         self.carry_knobs();
+        self.carry_fills();
         self.keep_ring();
     }
 
@@ -2862,6 +2892,11 @@ impl Ui {
         debug_assert_eq!(self.batches, 0, "drawn inside an open batch");
         self.knobs_gone.clear();
         self.knobs_new.clear();
+        self.fills_gone.clear();
+        self.fills_new.clear();
+        // Changed and drawn before any frame: they set out with the first one.
+        self.follow_choices();
+        self.fills_shown(true);
         if self.knobs_set_out {
             self.knobs_waiting.clear();
         }
@@ -3058,7 +3093,11 @@ impl Ui {
                     } else {
                         l.level
                     };
-                    let color = self.drawn.text(level);
+                    let parent = self.tree.get(id).and_then(Node::parent);
+                    let color = self
+                        .segment_color(parent)
+                        .filter(|_| !disabled)
+                        .unwrap_or_else(|| self.drawn.text(level));
                     let rect = if l.end {
                         let width = self
                             .text
@@ -3078,7 +3117,11 @@ impl Ui {
                     } else {
                         i.level.unwrap_or(TextLevel::Primary)
                     };
-                    let color = self.drawn.text(level);
+                    let parent = self.tree.get(id).and_then(Node::parent);
+                    let color = self
+                        .segment_color(parent)
+                        .filter(|_| !disabled)
+                        .unwrap_or_else(|| self.drawn.text(level));
                     self.draw_icon(canvas, id, &i, rect, color);
                 }
                 Kind::Button(b) => self.draw_button(canvas, id, &b, rect, disabled),
@@ -3230,6 +3273,7 @@ impl Ui {
         if let Some(fill) = decor.fill {
             canvas.fill_rounded(d, r, self.paint(fill));
         }
+        self.draw_fill(canvas, id, c, rect);
         if let Some(picture) = &c.picture
             && d.w > 0
             && d.h > 0
@@ -4155,6 +4199,7 @@ impl View for Ui {
     fn frame(&mut self, now: Duration) -> Damage {
         self.advance(now);
         self.knobs_waiting.clear();
+        self.fills_shown(false);
         self.take_damage()
     }
 }

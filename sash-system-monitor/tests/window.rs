@@ -1208,6 +1208,7 @@ fn the_charts_go_back_a_minute_five_or_an_hour() {
     // It stays on the other pages.
     a.go(Page::Cpu);
     assert!(a.control("1 hour ago").is_some());
+    sliding::settle(&mut a.ui);
     let (p, w, h) = render(&mut a, 1.0);
     golden("monitor-cpu-hour-dark-x1", &p, w, h);
 }

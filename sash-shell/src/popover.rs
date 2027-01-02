@@ -1769,6 +1769,20 @@ mod tests {
         }
     }
 
+    /// The choice slides to the other one, though the panel is built again for it.
+    #[test]
+    fn the_layout_switch_slides() {
+        use crate::sliding::segment;
+        let mut p = with_sound();
+        fit(&mut p);
+        let (_, left) = segment(&mut p.ui, "Tiled", 1000);
+        press(&mut p, Target::Floating(true));
+        assert_eq!(segment(&mut p.ui, "Tiled", 2000).1, left, "sets out");
+        let (right, part) = segment(&mut p.ui, "Floating", 2040);
+        assert!(left < part && part < right, "{left} {part} {right}");
+        assert_eq!(segment(&mut p.ui, "Floating", 2144).1, right);
+    }
+
     /// Now playing only while something plays; its buttons call the player, and what
     /// cannot be done is shown unavailable.
     #[test]

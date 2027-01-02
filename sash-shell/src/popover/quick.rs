@@ -753,7 +753,7 @@ impl Popover {
         );
     }
 
-    /// Layout: Tiled or Floating, the chosen one over 12%.
+    /// Layout: Tiled or Floating.
     fn layout_row(&mut self, root: NodeId) {
         let row = self.ui.add(
             root,
@@ -777,32 +777,10 @@ impl Popover {
                 .text_style(TextStyle::LABEL)
                 .width(Size::Flex(1)),
         );
-        let switch = self
-            .ui
-            .add(row, Node::row().spacing(2).group().named("Layout"));
-        for (label, floating) in [("Tiled", false), ("Floating", true)] {
-            let chosen = self.quick.floating == floating;
-            let mut button = Node::row()
-                .height(Size::Fixed(SMALL))
-                .padding(symmetric(0, 13))
-                .align(Align::Center)
-                .radius(SMALL_CORNER)
-                .pressable(label)
-                .checked(chosen);
-            if chosen {
-                button = button.fill(Paint::Overlay(Overlay::Strong));
-            }
-            let id = self.ui.add(switch, button);
-            self.ui.add(
-                id,
-                Node::label(label)
-                    .text_style(TextStyle::LABEL)
-                    .level(if chosen {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Secondary
-                    }),
-            );
+        let chosen = usize::from(self.quick.floating);
+        let names = ["Tiled".into(), "Floating".into()];
+        let parts = controls::add_segmented(&mut self.ui, row, "Layout", &names, Some(chosen));
+        for (id, floating) in parts.into_iter().zip([false, true]) {
             self.targets.push((id, Target::Floating(floating)));
         }
     }

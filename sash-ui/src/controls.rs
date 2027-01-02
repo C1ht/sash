@@ -24,8 +24,8 @@ use crate::{
     scroll::Go,
     theme::{Overlay, TextLevel},
     tree::{
-        AccessRole, Align, ICON_BUTTON, Insets, Node, NodeId, OFF_LINE, Paint, Reacts, Size, Text,
-        TextStyle,
+        AccessRole, Align, ICON_BUTTON, Insets, Node, NodeId, OFF_LINE, Paint, Reacts, Segments,
+        Size, Text, TextStyle,
     },
     ui::Ui,
 };
@@ -553,10 +553,19 @@ pub fn revealing(first: usize, index: usize, rows: usize) -> usize {
     }
 }
 
+/// How every segmented control shows its choice: white 12% and the primary text, the
+/// others secondary.
+const SEGMENTS: Segments = Segments {
+    fill: Paint::Overlay(Overlay::Strong),
+    radius: SEGMENT_RADIUS,
+    on: TextLevel::Primary,
+    off: TextLevel::Secondary,
+};
+
 /// The segmented control: one choice of a few, each a segment in a 34-high box of white
-/// 8%; the chosen one white 12% with the primary text (the others secondary). One tab
-/// stop; the arrows move between segments, Enter or Space chooses. Returns the
-/// segments in order.
+/// 8%; the chosen one white 12% with the primary text (the others secondary). The fill
+/// slides to another choice. One tab stop; the arrows move between segments, Enter or
+/// Space chooses. Returns the segments in order.
 pub fn add_segmented(
     ui: &mut Ui,
     parent: NodeId,
@@ -564,47 +573,80 @@ pub fn add_segmented(
     options: &[Text],
     chosen: Option<usize>,
 ) -> Vec<NodeId> {
-    let group = ui.add(
-        parent,
-        Node::row()
-            .height(Size::Fixed(CONTROL_HEIGHT))
-            .padding(sides(0, SEGMENTS_PADDING, 0, SEGMENTS_PADDING))
-            .spacing(SEGMENTS_GAP)
-            .align(Align::Center)
-            .fill(Paint::Overlay(Overlay::Pressed))
-            .radius(CONTROL_RADIUS)
-            .when_off(None, OUTLINE)
-            .group()
-            .named(name)
-            .access_role(AccessRole::RadioGroup),
-    );
-    options
-        .iter()
+    let node = Node::row()
+        .height(Size::Fixed(CONTROL_HEIGHT))
+        .padding(sides(0, SEGMENTS_PADDING, 0, SEGMENTS_PADDING));
+    let group = ui.add(parent, segments_box(node).named(name));
+    let segment = |label: &Text| {
+        let node = Node::row().padding(sides(0, SEGMENT_PADDING, 0, SEGMENT_PADDING));
+        (node, label.clone(), label.clone())
+    };
+    add_segments(ui, group, options.iter().map(segment), chosen)
+}
+
+/// The segmented control with numbers from 1 on, each segment a square (the dock's
+/// workspaces, PROPOSAL): `names` are what the segments are called. `upright` puts them
+/// under each other. Returns the segments in order.
+pub fn add_segmented_numbers(
+    ui: &mut Ui,
+    parent: NodeId,
+    name: impl Into<Text>,
+    names: &[Text],
+    chosen: Option<usize>,
+    upright: bool,
+) -> Vec<NodeId> {
+    let node = if upright {
+        Node::column().width(Size::Fixed(CONTROL_HEIGHT))
+    } else {
+        Node::row().height(Size::Fixed(CONTROL_HEIGHT))
+    };
+    let end = SEGMENTS_PADDING;
+    let padding = if upright {
+        sides(end, 0, end, 0)
+    } else {
+        sides(0, end, 0, end)
+    };
+    let group = ui.add(parent, segments_box(node.padding(padding)).named(name));
+    let segment = |(i, name): (usize, &Text)| {
+        let node = Node::stack().width(Size::Fixed(SEGMENT_HEIGHT));
+        (node, name.clone(), Text::from((i + 1).to_string()))
+    };
+    add_segments(ui, group, names.iter().enumerate().map(segment), chosen)
+}
+
+fn segments_box(node: Node) -> Node {
+    node.spacing(SEGMENTS_GAP)
+        .align(Align::Center)
+        .fill(Paint::Overlay(Overlay::Pressed))
+        .radius(CONTROL_RADIUS)
+        .when_off(None, OUTLINE)
+        .segments(SEGMENTS)
+        .group()
+        .access_role(AccessRole::RadioGroup)
+}
+
+/// The segments of `group`: each its node, its name and its words.
+fn add_segments(
+    ui: &mut Ui,
+    group: NodeId,
+    segments: impl Iterator<Item = (Node, Text, Text)>,
+    chosen: Option<usize>,
+) -> Vec<NodeId> {
+    segments
         .enumerate()
-        .map(|(i, label)| {
+        .map(|(i, (node, name, words))| {
             let on = chosen == Some(i);
-            let mut node = Node::row()
+            let node = node
                 .height(Size::Fixed(SEGMENT_HEIGHT))
-                .padding(sides(0, SEGMENT_PADDING, 0, SEGMENT_PADDING))
                 .align(Align::Center)
                 .radius(SEGMENT_RADIUS)
-                .pressable(label.clone())
+                .pressable(name)
                 .checked(on)
                 .access_role(AccessRole::RadioButton);
-            if on {
-                node = node.fill(Paint::Overlay(Overlay::Strong));
-            }
             let id = ui.add(group, node);
-            ui.add(
-                id,
-                Node::label(label.clone())
-                    .text_style(TextStyle::LABEL)
-                    .level(if on {
-                        TextLevel::Primary
-                    } else {
-                        TextLevel::Secondary
-                    }),
-            );
+            let level = if on { SEGMENTS.on } else { SEGMENTS.off };
+            let words = Node::label(words).text_style(TextStyle::LABEL);
+            ui.add(id, words.level(level));
             id
         })
         .collect()

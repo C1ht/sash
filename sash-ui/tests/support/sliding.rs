@@ -5,7 +5,10 @@
 
 #![allow(dead_code)]
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use sash_ui::{Canvas, NodeId, Rect, Text, Ui, View, tree::Kind};
 
@@ -31,6 +34,15 @@ pub fn frame(ui: &mut Ui, t: u64) {
     ui.draw(&mut Canvas::new(&mut pixels, w, h, full).expect("canvas"));
 }
 
+/// Two frames a second apart, later than any before: what was on its way is there, for a
+/// picture of the page at rest.
+pub fn settle(ui: &mut Ui) {
+    static LATER: AtomicU64 = AtomicU64::new(1_000_000);
+    let t = LATER.fetch_add(2000, Ordering::Relaxed);
+    View::frame(ui, Duration::from_millis(t));
+    View::frame(ui, Duration::from_millis(t + 1000));
+}
+
 /// Whether the switch, just turned, is seen between its ends, its first frame at `t`.
 pub fn slides(ui: &mut Ui, name: impl Into<Text>, t: u64) -> bool {
     let name = name.into();
@@ -45,4 +57,22 @@ pub fn slides(ui: &mut Ui, name: impl Into<Text>, t: u64) -> bool {
     frame(ui, t + 400);
     assert_eq!(at(ui).0, end, "at its end");
     first == 1.0 - end && part > 0.0 && part < 1.0
+}
+
+/// A frame at `t` milliseconds, then where the segment `name` of a segmented control
+/// begins and where the control's fill does, from the control's corner (across and down
+/// together: one of them moves).
+pub fn segment(ui: &mut Ui, name: &str, t: u64) -> (f32, f32) {
+    frame(ui, t);
+    let tree = ui.tree();
+    let named = |id: &NodeId| {
+        let name = Text::from(name.to_owned());
+        ui.drawn_ink(*id).is_some() && tree.get(*id).and_then(|n| n.name()) == Some(&name)
+    };
+    let id = tree.order().into_iter().find(named).expect("the segment");
+    let segment = tree.get(id).expect("in the tree");
+    let group = segment.parent().expect("its control");
+    let (r, g) = (segment.rect(), tree.get(group).expect("drawn").rect());
+    let fill = ui.drawn_fill(group).expect("a choice");
+    ((r.x - g.x + r.y - g.y) as f32, fill.0 + fill.1)
 }

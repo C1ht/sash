@@ -7,6 +7,9 @@
 //! calendars. Everything is made up, in memory or under the temporary directory, at a
 //! fixed time in a fixed zone; nothing reads the machine's calendars.
 
+#[path = "../../sash-ui/tests/support/sliding.rs"]
+mod sliding;
+
 use std::path::PathBuf;
 
 use sash_calendar::{
@@ -207,6 +210,7 @@ fn render(a: &mut CalendarApp, size: (i32, i32), scale: f32) -> (Vec<u8>, u32, u
 
 fn golden(a: &mut CalendarApp, size: (i32, i32), name: &str) {
     assert!(a.ui.layout_issues().is_empty(), "{name}: the layout");
+    sliding::settle(&mut a.ui);
     let (pixels, w, h) = render(a, size, 1.0);
     compare(name, &pixels, w, h);
 }

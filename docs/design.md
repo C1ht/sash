@@ -69,7 +69,7 @@ Motion (owner, 2026-12-10): durations from the Fibonacci scale: 89 ms
 for small direct feedback (keyboard move and resize steps, the snap
 preview, the launcher closing), 144 ms for things that appear and go
 (closing windows, focus cross-fades, the launcher opening, the dock's
-indicators, sash-ui's tween), 233 ms for things that travel (windows
+indicators, sash-ui's tween, a switch's knob and a segmented control's fill), 233 ms for things that travel (windows
 opening, tiling changes, floating and tiled, snap, maximize, restore,
 minimize). One curve: ease-out, cubic-bezier(0.2, 0, 0, 1); closing fades
 use ease-in on opacity. No springs, no overshoot. Opening grows from 95%;
@@ -346,8 +346,8 @@ replaces every earlier launcher value; sash-shell/src/launcher)
   the edges; under 800 high: two rows, then it scrolls (one row where two do not fit,
   PROPOSAL). Lines 1 px, 13 from the sides.
 - Search line 68 high, padding 0 17 0 26, gap 13: the glyph 21, the text 21/500, the caret, no
-  box and no ring (the caret shows the keyboard). "Pinned" and "All apps" 34 high, padding 0
-  13, radius 8, 2 apart, 13/500, quiet; the chosen one on 12% in the text token. While
+  box and no ring (the caret shows the keyboard). "Pinned" and "All apps" are the
+  "SEGMENTED CONTROL" (owner, 2027-01-01; before, two buttons without its box). While
   searching a Clear of 34 x 34, glyph 17, takes their place, and the rest of the best match's
   name follows the caret in quiet text (white 62%).
 - Pinned apps: padding 13; cells 136 x 123, radius 13, six across; the icon 72, 13 from the
@@ -707,7 +707,13 @@ accent. Some of several things: a line instead of the tick. Off: a ring of 1.5 m
 
 SEGMENTED CONTROL: 34 high, radius 8, 8%, 3 in; segments 28 high, radius 6, padding 0 12, 2
 apart, 13/500, the chosen one 12% and primary, the others secondary. Up to three choices; more is
-a dropdown, but for Calendar's four views in its bar.
+a dropdown, but for Calendar's four views in its bar and the dock's workspaces.
+The fill slides from the old choice to the new one, in place and in width, in 144 ms, as a
+switch's knob does (owner, 2027-01-01): from where it is drawn when another is chosen on the way,
+for every change seen, at once with Animations off, and at rest on a page just opened. The names
+fade between the two colours with it; one passed over stays secondary. In the window bar the same,
+28 high and without the box. Numbers (the dock's workspaces, PROPOSAL): each segment 28 x 28, in a
+row, or in a column on a side dock.
 
 SLIDER: the track 5 high over the whole width, 12%, the accent to the value; the knob 17, white, a
 line of black 12% just outside it and a shadow 0 1 3 black 35%. With a middle: the accent goes
@@ -1961,8 +1967,8 @@ one after Wi-Fi and Bluetooth, and 5 on Now playing's side of the two around it.
 - With another display whose brightness can change, brightness has the same arrow: rows 39
   high from 49, the display's name in 100 ("Display 2, 27 inch": never the monitor's own
   name), a slider, the level. One not read yet says "Reading…" (PROPOSAL).
-- Layout: 44 high, the glyph 21, "Layout" 13/500, then Tiled and Floating: 28 high, padding
-  0 13, radius 6, 2 apart; the chosen one 12%, the other quiet.
+- Layout: 44 high, the glyph 21, "Layout" 13/500, then Tiled and Floating in the "SEGMENTED
+  CONTROL" (owner, 2027-01-01).
 - Now playing: 55 high, 8 from the left; the cover 34 (radius 8, PROPOSAL; the player's icon
   without one), 10, the title 13/600 over the artist, quiet; previous and next 17, play or
   pause 21, each in 34. Only while something plays or is paused. The lock screen's art
@@ -2693,8 +2699,9 @@ The bar
   (categories im, email and call); an accent pill at the icon's upper right corner; no
   bouncing.
 - Lines between the groups, white 20%: 1 x 34 after the apps, 1 x 21 between the others.
-- Workspaces, once there is more than one: numbers 13/600 in squares of 21, radius 6, 5
-  apart; the one shown on 12%. `dock.workspaces` off hides them.
+- Workspaces, once there is more than one: their numbers in the "SEGMENTED CONTROL" (owner,
+  2027-01-01; before, squares of 21 without its box), upright on a side dock; the one shown is
+  the chosen one. One whose menu is open is on 12% too. `dock.workspaces` off hides them.
 - The tray: icons 21, 13 apart, no capsule. The arrow: "TRAY POPUP".
 - The sharing button: 34 square, radius 8, the danger colour at 16%, the desktop glyph 21.
 - The clock: 84 x 55, radius 13: the time 17/500, the date 13/400 quiet; on a side dock 55

@@ -865,3 +865,38 @@ fn the_pages_switches_slide() {
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 }
+
+/// So does the fill of its choices, here and on the pages made from a list of choices
+/// (docs/design.md, "SEGMENTED CONTROL").
+#[test]
+fn the_pages_choices_slide() {
+    let (mut app, dir) = lock_app("choices", MUSIC);
+    app.values.insert("default_mode".into(), "tiled".into());
+    app.set_size(WINDOW);
+    let choices = [
+        (Page::LockScreen, "Top", "Middle"),
+        (Page::Appearance, "Medium", "Strong"),
+        (Page::Desktop, "Tiled", "Floating"),
+    ];
+    for (i, (page, from, to)) in choices.into_iter().enumerate() {
+        let t = 10_000 * (i as u64 + 1);
+        app.page = page;
+        app.rebuild();
+        sliding::frame(&mut app.ui, t);
+        app.ui.set_focus(named(&app, to));
+        let (left, fill) = sliding::segment(&mut app.ui, from, t + 400);
+        assert_eq!(left, fill, "{from}");
+        let at = Duration::from_millis(t + 500);
+        let _ = View::input(&mut app.ui, Input::Key(Key::Enter), at);
+        let out = app.react();
+        let sent: Vec<(&str, &str)> = out.settings.iter().map(|(k, v)| (*k, &**v)).collect();
+        assert!(!sent.is_empty(), "{to}");
+        app.settings_arrived_for_tests(&sent);
+        let (right, first) = sliding::segment(&mut app.ui, to, t + 504);
+        let (_, part) = sliding::segment(&mut app.ui, to, t + 544);
+        let (_, last) = sliding::segment(&mut app.ui, to, t + 904);
+        assert_eq!((first, last), (left, right), "{to}");
+        assert!(left < part && part < right, "{to}: {left} {part} {right}");
+    }
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
