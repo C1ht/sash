@@ -5,11 +5,11 @@
 //! picked through the file dialog ("Add pictures"; kept until removed, crate::pick)
 //! and the system's. The Lock screen page's picture gallery lives here too.
 
-use std::sync::{Arc, mpsc::Receiver};
+use std::sync::mpsc::Receiver;
 
 use sash_ui::controls::{self, MenuItem, Push, Tone};
 
-use crate::pick::{MAX_PICKS, Picked, Picks, Unavailable};
+use crate::pick::{For, MAX_PICKS, Picked, Picker, Picks, Unavailable};
 
 #[allow(unused_imports)]
 use super::*;
@@ -589,14 +589,14 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> 
     let state = &mut app.own.appearance;
     match action {
         Action::Add => {
-            if state.answer.is_some() {
+            if app.own.picking.answer.is_some() {
                 // A dialog is open already.
                 state.note = Some("Choose pictures in the file dialog.".into());
-            } else if state.picker.is_none() {
+            } else if app.own.picking.picker.is_none() {
                 state.note = Some(Unavailable::NoBus.reason().into());
             } else {
                 state.note = None;
-                out.pick_wallpapers = true;
+                out.pick = Some(For::Wallpapers);
             }
         }
         Action::Remove(path) => {
@@ -637,10 +637,15 @@ pub(super) struct State {
     removed: Option<(usize, String)>,
     /// What the page says under the section's title.
     note: Option<String>,
-    /// Opens the file dialog and waits for it (main.rs: the session bus; None: Add
-    /// says why it cannot), and the answer of the dialog open now.
-    picker: Option<Arc<dyn Fn() -> Picked + Send + Sync>>,
-    answer: Option<Receiver<Picked>>,
+}
+
+/// The file dialog of the pages that pick pictures: one at a time.
+#[derive(Default)]
+pub(super) struct Picking {
+    /// Opens it and waits for it (main.rs: the session bus; None: the page says why it
+    /// cannot), and the answer of the dialog open now.
+    pub picker: Option<Picker>,
+    pub answer: Option<(For, Receiver<Picked>)>,
 }
 
 impl SettingsApp {
@@ -653,12 +658,9 @@ impl SettingsApp {
         self
     }
 
-    /// How Add opens the file dialog (main.rs: the portal on the session bus).
-    pub fn with_wallpaper_picker(
-        mut self,
-        picker: Option<Arc<dyn Fn() -> Picked + Send + Sync>>,
-    ) -> Self {
-        self.own.appearance.picker = picker;
+    /// How the pages open the file dialog (main.rs: the portal on the session bus).
+    pub fn with_picker(mut self, picker: Option<Picker>) -> Self {
+        self.own.picking.picker = picker;
         self
     }
 
@@ -668,14 +670,14 @@ impl SettingsApp {
     }
 
     /// Whether a file dialog is open (tests).
-    pub fn picking_wallpapers(&self) -> bool {
-        self.own.appearance.answer.is_some()
+    pub fn picking(&self) -> bool {
+        self.own.picking.answer.is_some()
     }
 
     /// Opens the file dialog on a thread of its own (a slow portal never holds the
     /// window up); its answer wakes the loop.
-    pub(super) fn start_pick(&mut self, ctl: &mut Ctl) {
-        let Some(picker) = self.own.appearance.picker.clone() else {
+    pub(super) fn start_pick(&mut self, what: For, ctl: &mut Ctl) {
+        let Some(picker) = self.own.picking.picker.clone() else {
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -683,29 +685,31 @@ impl SettingsApp {
         let spawned = std::thread::Builder::new()
             .name("sash-pick".into())
             .spawn(move || {
-                let _ = tx.send(picker());
+                let _ = tx.send(picker(what));
                 waker.wake(WAKE);
             });
         match spawned {
-            Ok(_) => self.own.appearance.answer = Some(rx),
-            Err(_) => {
-                self.own.appearance.note = Some(Unavailable::Failed.reason().into());
-                self.rebuild();
-            }
+            Ok(_) => self.own.picking.answer = Some((what, rx)),
+            Err(_) => self.picked(what, Picked::Unavailable(Unavailable::Failed)),
         }
     }
 
     /// The pick's answer, if it came (the wake).
     pub(super) fn pick_answered(&mut self) {
-        let answer = self
-            .own
-            .appearance
-            .answer
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok());
-        if let Some(picked) = answer {
-            self.own.appearance.answer = None;
-            self.wallpapers_picked(picked);
+        let answer = match &self.own.picking.answer {
+            Some((what, rx)) => rx.try_recv().ok().map(|picked| (*what, picked)),
+            None => None,
+        };
+        if let Some((what, picked)) = answer {
+            self.own.picking.answer = None;
+            self.picked(what, picked);
+        }
+    }
+
+    fn picked(&mut self, what: For, picked: Picked) {
+        match what {
+            For::Wallpapers => self.wallpapers_picked(picked),
+            For::Profile => self.profile_picked(picked),
         }
     }
 
@@ -713,7 +717,6 @@ impl SettingsApp {
     /// join the row; the page says what was left out or why nothing showed.
     pub fn wallpapers_picked(&mut self, picked: Picked) {
         let state = &mut self.own.appearance;
-        state.answer = None;
         state.note = match picked {
             Picked::Cancelled => None,
             Picked::Unavailable(why) => Some(why.reason().into()),
@@ -752,7 +755,7 @@ fn enter(app: &mut SettingsApp, _from: Page, _out: &mut Reaction) {
 fn leave(app: &mut SettingsApp, _to: Page, _out: &mut Reaction) {
     let state = &mut app.own.appearance;
     state.removed = None;
-    if state.answer.is_none() {
+    if app.own.picking.answer.is_none() {
         state.note = None;
     }
 }

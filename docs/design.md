@@ -463,8 +463,8 @@ glass; the bar is the window glass (no separate bar tone), title 13/500.
   - Users: your row 34 higher than a row (a card until 2026-12-26), avatar 55 (initials 17/600 on
     the accent at 22%), name 17/600, "Administrator, logged in" secondary, "Change
     picture" a plain button; the full name field 233 wide with Save (accent); other
-    people's avatars 29; the add row's glyph on the pressed overlay. The picture
-    chooser is the lock screen gallery's grid (the same cells), SVGs left out.
+    people's avatars 29; the add row's glyph on the pressed overlay. "Change picture"
+    opens the file dialog (owner, 2027-01-01).
   - Privacy: rows with a 15 glyph before the title (Location, Camera, Microphone,
     Screen) and a trailing count ("1 app", "Off"); read-only rows end in a value 13/400
     secondary, a check glyph in the accent before an "On" value.

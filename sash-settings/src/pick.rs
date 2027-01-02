@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Wallpapers you pick (owner, 2026-12-18): the Appearance page's Add opens the file
+//! Pictures you pick: a profile picture (owner, 2027-01-01; the Users page's Change
+//! picture), and wallpapers (owner, 2026-12-18): the Appearance page's Add opens the file
 //! dialog through the desktop portal (sash_files::choose; Sash's own
 //! dialog, served by sash-shell), and the pictures picked
 //! are kept in a small file under ~/.local/state/sash/ until removed.
@@ -31,6 +32,18 @@ const MAX_FILE: u64 = (MAX_PICKS * (MAX_PATH + 1)) as u64;
 /// URIs read from one answer at most (the dialog's own cap is 1024).
 const MAX_URIS: usize = 1024;
 
+/// What the file dialog is opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// Pictures for the wallpaper row, several at once.
+    Wallpapers,
+    /// Your profile picture: one, and no SVG (AccountsService keeps a bitmap of a file).
+    Profile,
+}
+
+/// Opens the file dialog and waits for its answer.
+pub type Picker = std::sync::Arc<dyn Fn(For) -> Picked + Send + Sync>;
+
 /// What a pick came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picked {
@@ -58,10 +71,10 @@ impl Unavailable {
     pub fn reason(self) -> &'static str {
         match self {
             Unavailable::NoBus => {
-                "Adding pictures needs the file dialog, and Settings cannot reach the session bus."
+                "Choosing pictures needs the file dialog, and Settings cannot reach the session bus."
             }
             Unavailable::NoPortal => {
-                "Adding pictures needs the file dialog, and no desktop portal is running."
+                "Choosing pictures needs the file dialog, and no desktop portal is running."
             }
             Unavailable::Failed => "The file dialog could not be shown. Try again.",
         }
@@ -70,33 +83,37 @@ impl Unavailable {
 
 /// Opens the file dialog on the session bus and waits for the answer (call it on a
 /// thread of its own).
-pub fn pick_on_session() -> Picked {
+pub fn pick_on_session(what: For) -> Picked {
     match zbus::blocking::Connection::session() {
-        Ok(c) => pick_pictures(&c),
+        Ok(c) => pick_pictures(&c, what),
         Err(_) => Picked::Unavailable(Unavailable::NoBus),
     }
 }
 
 /// Opens the file dialog on the bus at `address` (tests: a private bus).
-pub fn pick_on(address: &str) -> Picked {
+pub fn pick_on(address: &str, what: For) -> Picked {
     let connection = address
         .parse::<zbus::Address>()
         .ok()
         .and_then(|a| zbus::blocking::connection::Builder::address(a).ok())
         .and_then(|b| b.build().ok());
     match connection {
-        Some(c) => pick_pictures(&c),
+        Some(c) => pick_pictures(&c, what),
         None => Picked::Unavailable(Unavailable::NoBus),
     }
 }
 
-/// The filter offered: the pictures a wallpaper can be, by type and by name in any case.
-fn filters() -> Vec<(String, Vec<(u32, String)>)> {
-    let mut patterns: Vec<(u32, String)> = ["image/png", "image/jpeg", "image/svg+xml"]
-        .iter()
-        .map(|m| (1, (*m).to_owned()))
-        .collect();
-    for ext in ["png", "jpg", "jpeg", "svg"] {
+/// The filter offered: the pictures it can be, by type and by name in any case.
+fn filters(what: For) -> Vec<(String, Vec<(u32, String)>)> {
+    let (types, names): (&[&str], &[&str]) = match what {
+        For::Wallpapers => (
+            &["image/png", "image/jpeg", "image/svg+xml"],
+            &["png", "jpg", "jpeg", "svg"],
+        ),
+        For::Profile => (&["image/png", "image/jpeg"], &["png", "jpg", "jpeg"]),
+    };
+    let mut patterns: Vec<(u32, String)> = types.iter().map(|m| (1, (*m).to_owned())).collect();
+    for ext in names {
         let any_case: String = ext
             .chars()
             .map(|c| format!("[{}{}]", c, c.to_ascii_uppercase()))
@@ -108,14 +125,18 @@ fn filters() -> Vec<(String, Vec<(u32, String)>)> {
 
 /// Opens the file dialog over `connection` (a connection of its own: its match rules
 /// end with it) and waits for the answer.
-pub fn pick_pictures(connection: &zbus::blocking::Connection) -> Picked {
+pub fn pick_pictures(connection: &zbus::blocking::Connection, what: For) -> Picked {
+    let (title, accept, several) = match what {
+        For::Wallpapers => ("Add wallpapers", "Add", true),
+        For::Profile => ("Choose a profile picture", "Choose", false),
+    };
     let options = HashMap::from([
-        ("multiple", Value::from(true)),
+        ("multiple", Value::from(several)),
         ("modal", Value::from(false)),
-        ("accept_label", Value::from("Add")),
-        ("filters", Value::from(filters())),
+        ("accept_label", Value::from(accept)),
+        ("filters", Value::from(filters(what))),
     ]);
-    match choose::open_file(connection, "Add wallpapers", options) {
+    match choose::open_file(connection, title, options) {
         Answer::Uris(uris) => pictures_from(&uris),
         Answer::Cancelled => Picked::Cancelled,
         Answer::NoBus => Picked::Unavailable(Unavailable::NoBus),
@@ -351,9 +372,17 @@ mod tests {
 
     #[test]
     fn the_filter_takes_any_case() {
-        let f = filters();
+        let f = filters(For::Wallpapers);
         assert!(f[0].1.contains(&(0, "*.[pP][nN][gG]".to_owned())));
         assert!(f[0].1.contains(&(1, "image/svg+xml".to_owned())));
+        let f = filters(For::Profile);
+        assert!(f[0].1.contains(&(0, "*.[jJ][pP][eE][gG]".to_owned())));
+        assert!(
+            !f[0]
+                .1
+                .iter()
+                .any(|(_, p)| p.contains("svg") || p.contains("sS"))
+        );
     }
 
     fn scratch(tag: &str) -> PathBuf {

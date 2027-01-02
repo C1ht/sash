@@ -4,7 +4,7 @@
 //! at before keeping).
 
 use sash_settings::app::{Page, SettingsApp, WINDOW};
-use sash_settings::pick::Picked;
+use sash_settings::pick::{For, Picked, Unavailable};
 use sash_ui::{Canvas, Rect, View};
 
 mod switches;
@@ -633,8 +633,8 @@ fn press_named(app: &mut SettingsApp, name: &str) -> sash_settings::app::Reactio
 
 /// A picker that is never run here (`start` is not called): it only makes Add ask
 /// for the file dialog.
-fn never_run() -> Option<std::sync::Arc<dyn Fn() -> Picked + Send + Sync>> {
-    Some(std::sync::Arc::new(|| Picked::Cancelled))
+fn never_run() -> Option<sash_settings::pick::Picker> {
+    Some(std::sync::Arc::new(|_| Picked::Cancelled))
 }
 
 /// Settings with the defaults, its picked pictures kept in `state` (a scratch folder,
@@ -642,7 +642,7 @@ fn never_run() -> Option<std::sync::Arc<dyn Fn() -> Picked + Send + Sync>> {
 fn with_picks(state: &std::path::Path) -> SettingsApp {
     let mut app = SettingsApp::new(Vec::new(), Vec::new())
         .with_wallpaper_picks(Some(state.join("sash").join(sash_settings::pick::FILE)))
-        .with_wallpaper_picker(never_run());
+        .with_picker(never_run());
     app.values = defaults().values.clone();
     app.account = "Alex Doe".into();
     app.rebuild();
@@ -666,7 +666,7 @@ fn wallpapers_you_pick() {
     let mut app = with_picks(&state);
     assert!(named(&app, "picture-00.svg").is_none());
     let r = press_named(&mut app, "Add pictures");
-    assert!(r.pick_wallpapers, "Add opens the file dialog");
+    assert_eq!(r.pick, Some(For::Wallpapers), "Add opens the file dialog");
     assert!(r.settings.is_empty());
     app.wallpapers_picked(Picked::Files(paths(&found), false));
     let _ = draw(&mut app);
@@ -738,19 +738,19 @@ fn wallpapers_you_pick() {
 /// not there; files that are not pictures and a full row are said too.
 #[test]
 fn adding_pictures_says_why_not() {
-    use sash_settings::pick::{MAX_PICKS, Unavailable};
+    use sash_settings::pick::MAX_PICKS;
     let mut app = SettingsApp::new(Vec::new(), Vec::new());
     app.values = defaults().values.clone();
     app.rebuild();
     let r = press_named(&mut app, "Add pictures");
-    assert!(!r.pick_wallpapers);
+    assert_eq!(r.pick, None);
     let _ = draw(&mut app);
     assert!(
         texts(&app).iter().any(|t| t == Unavailable::NoBus.reason()),
         "{:?}",
         texts(&app)
     );
-    let mut app = SettingsApp::new(Vec::new(), Vec::new()).with_wallpaper_picker(never_run());
+    let mut app = SettingsApp::new(Vec::new(), Vec::new()).with_picker(never_run());
     app.values = defaults().values.clone();
     app.rebuild();
     app.wallpapers_picked(Picked::Unavailable(Unavailable::NoPortal));
@@ -3230,55 +3230,48 @@ fn a_missing_touchpad() {
     assert!(!app.ui.tree().is_disabled(speed));
 }
 
-/// Change picture opens the pictures found (bitmaps only, never the SVGs); one chosen
-/// is sent to the probe and the keyboard comes back to Change picture.
+/// Change picture opens the file dialog; the picture chosen there is set at once and the
+/// keyboard comes back to Change picture. Closing it changes nothing, and the page says
+/// why when it cannot open or what was chosen is no picture for it.
 #[test]
 fn choosing_your_picture() {
     use sash_settings::probe::MadeUp;
-    use sash_settings::sources::Wallpaper;
-    let dir = std::env::temp_dir().join(format!("sash-avatar-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut found = Vec::new();
-    for i in 0..2 {
-        let path = dir.join(format!("photo-{i}.png"));
-        let file = std::fs::File::create(&path).unwrap();
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), 4, 4);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()
-            .unwrap()
-            .write_image_data(&[90u8; 64])
-            .unwrap();
-        found.push(Wallpaper {
-            path: path.to_string_lossy().into_owned(),
-            name: sash_text::ClientText::new(format!("photo-{i}.png").as_bytes()),
-        });
-    }
-    let svg = dir.join("drawing.svg");
-    std::fs::write(
-        &svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#,
-    )
-    .unwrap();
-    found.push(Wallpaper {
-        path: svg.to_string_lossy().into_owned(),
-        name: sash_text::ClientText::new(b"drawing.svg"),
-    });
     let probe = MadeUp::sample();
     let log = probe.log.clone();
-    let mut app = SettingsApp::new(Vec::new(), found).with_probe(Box::new(probe));
+    let made = || SettingsApp::new(Vec::new(), Vec::new()).with_probe(Box::new(MadeUp::sample()));
+    let mut app = made().with_probe(Box::new(probe)).with_picker(never_run());
     app.values = defaults().values.clone();
     app.open_for_tests(Page::Users);
+    let says = |app: &mut SettingsApp, what: &str| {
+        let _ = draw(app);
+        texts(app).iter().any(|t| t.starts_with(what))
+    };
+    let r = press_named(&mut app, "Change picture");
+    assert_eq!(r.pick, Some(For::Profile), "the file dialog, at once");
+    assert!(named(&app, "Full name").is_some(), "the page stays");
+
+    app.profile_picked(Picked::Cancelled);
+    assert!(log.lock().unwrap().is_empty());
+    app.profile_picked(Picked::Files(vec!["/home/alex/drawing.svg".into()], false));
+    assert!(log.lock().unwrap().is_empty(), "no SVG");
+    assert!(says(&mut app, "That picture could not be used."));
+    app.profile_picked(Picked::Unavailable(Unavailable::NoPortal));
     let _ = press_named(&mut app, "Change picture");
-    let _ = draw(&mut app);
-    assert!(texts(&app).iter().any(|t| t == "Choose a picture"));
-    assert!(named(&app, "drawing.svg").is_none(), "no SVGs");
-    let _ = press_named(&mut app, "photo-1.png");
+    assert!(!says(&mut app, "That picture could not be used."));
+
+    app.ui.set_focus(None);
+    app.profile_picked(Picked::Files(vec!["/home/alex/me.jpg".into()], false));
     let _ = draw(&mut app);
     assert_eq!(log.lock().unwrap().as_slice(), ["picture"]);
     assert_eq!(app.ui.focused(), named(&app, "Change picture"));
     assert!(app.ui.issues().is_empty(), "{:?}", app.ui.issues());
-    std::fs::remove_dir_all(&dir).unwrap();
+
+    // No session bus: said, and nothing opens.
+    let mut app = made();
+    app.values = defaults().values.clone();
+    app.open_for_tests(Page::Users);
+    assert_eq!(press_named(&mut app, "Change picture").pick, None);
+    assert!(says(&mut app, Unavailable::NoBus.reason()));
 }
 
 /// A made-up picture in four colours (so a flip or a crop shows), as a PNG at `path`.

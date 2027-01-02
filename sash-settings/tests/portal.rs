@@ -12,7 +12,7 @@ use std::{
 
 mod private_bus;
 use private_bus::PrivateBus;
-use sash_settings::pick::{self, Picked, Unavailable};
+use sash_settings::pick::{self, For, Picked, Unavailable};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -164,10 +164,14 @@ fn serve(
 
 /// Runs a pick on its own thread; its answer within WAIT.
 fn pick_on(bus: &PrivateBus) -> std::sync::mpsc::Receiver<Picked> {
+    pick_for(bus, For::Wallpapers)
+}
+
+fn pick_for(bus: &PrivateBus, what: For) -> std::sync::mpsc::Receiver<Picked> {
     let (tx, rx) = channel();
     let address = bus.address.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(pick::pick_on(&address));
+        let _ = tx.send(pick::pick_on(&address, what));
     });
     rx
 }
@@ -210,6 +214,25 @@ fn pictures_picked_in_the_file_dialog() {
     ] {
         assert!(patterns.contains(&(p.0, p.1.to_owned())), "{p:?}");
     }
+}
+
+/// Change picture asks for one picture, and offers no SVG.
+#[test]
+fn a_profile_picture_is_one_bitmap() {
+    let Some(bus) = PrivateBus::start("profile") else {
+        return;
+    };
+    let uris = vec!["file:///home/alex/Camera/me.jpg".to_owned()];
+    let (_portal, called) = serve(&bus, Answer::Respond(0, uris));
+    let picked = pick_for(&bus, For::Profile).recv_timeout(WAIT);
+    let mine = vec!["/home/alex/Camera/me.jpg".to_owned()];
+    assert_eq!(picked.expect("an answer"), Picked::Files(mine, false));
+    let called = called.recv_timeout(WAIT).expect("OpenFile was called");
+    assert_eq!(called.title, "Choose a profile picture");
+    assert_eq!(called.multiple, Some(false));
+    let patterns = &called.filters[0].1;
+    assert!(patterns.contains(&(1, "image/jpeg".to_owned())));
+    assert!(!patterns.iter().any(|(_, p)| p == "image/svg+xml"));
 }
 
 #[test]
@@ -261,7 +284,7 @@ fn no_portal_and_no_bus_say_so() {
     );
     let dead = std::env::temp_dir().join(format!("sash-settings-no-bus-{}", std::process::id()));
     assert_eq!(
-        pick::pick_on(&format!("unix:path={}", dead.display())),
+        pick::pick_on(&format!("unix:path={}", dead.display()), For::Profile),
         Picked::Unavailable(Unavailable::NoBus)
     );
 }

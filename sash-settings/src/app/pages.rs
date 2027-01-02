@@ -225,6 +225,8 @@ pub(super) struct Own {
     pub updates: updates::State,
     pub firewall: firewall::State,
     pub users: users::State,
+    /// The file dialog, for Appearance and Users.
+    pub picking: appearance::Picking,
 }
 
 /// Each page's own controls (`Target::Act(PageAction::<Page>(Action))`), dispatched to

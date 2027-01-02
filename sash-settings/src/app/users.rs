@@ -11,7 +11,8 @@
 //! Names, login names and picture paths are client text: never logged or recorded.
 //! Pictures are read only from AccountsService's own folder (the greeter's reader).
 //!
-//! Reset picture (owner, 2026-12-19) puts your picture back to the default (your
+//! Change picture opens the file dialog (owner, 2027-01-01); the picture chosen there is
+//! set at once. Reset picture (owner, 2026-12-19) puts your picture back to the default (your
 //! initials) at once through AccountsService; an Undo row puts the old one back (its
 //! bytes are read before the reset and kept in memory until Undo or leaving the page).
 //! The launcher and the lock screen follow AccountsService themselves.
@@ -21,7 +22,10 @@ use std::path::PathBuf;
 
 use sash_shell::system::accounts::{User, valid_real_name};
 
-use crate::probe::Changed;
+use crate::{
+    pick::{For, Picked, Unavailable},
+    probe::Changed,
+};
 
 use super::jobs::Ask;
 #[allow(unused_imports)]
@@ -130,9 +134,6 @@ impl SettingsApp {
     }
 
     fn users_page(&mut self, column: NodeId) {
-        if self.own.users.choosing.is_some() {
-            return self.picture_chooser(column);
-        }
         let people = self.jobs.facts.people.clone();
         let Some(people) = people else {
             self.ui.add(column, space(21));
@@ -197,10 +198,8 @@ impl SettingsApp {
                 .disabled(!service || busy)
                 .named("Change picture"),
         );
-        self.targets.push((
-            change,
-            Target::Act(PageAction::Users(Action::Choose(Some(0)))),
-        ));
+        self.targets
+            .push((change, Target::Act(PageAction::Users(Action::Change))));
         // Your full name.
         let row = rows::add_row(&mut self.ui, group);
         self.text_pair(
@@ -253,7 +252,7 @@ impl SettingsApp {
             }
             [_, _, Some(Changed::Failed), _] => Some("Your picture could not be reset."),
             [.., Some(Changed::Failed)] => Some("Your picture could not be put back."),
-            _ => None,
+            _ => self.own.users.note,
         };
         if let Some(note) = note {
             rows::add_note(&mut self.ui, group, note, self.content_width);
@@ -273,11 +272,12 @@ impl SettingsApp {
             self.targets
                 .push((undo, Target::Act(PageAction::Users(Action::UndoReset))));
         }
-        // The keyboard goes to Undo after a reset, back to Reset picture after Undo,
-        // once that control is there and can act (the change runs on the worker).
+        // The keyboard goes to Undo after a reset, back to Reset picture after Undo and
+        // to Change picture after that, once that control is there and can act (the change runs on the worker).
         let ready = match self.own.users.focus {
             Some(Action::UndoReset) => can_undo,
             Some(Action::ResetPicture) => can_reset,
+            Some(Action::Change) => service && !busy,
             _ => false,
         };
         if ready && let Some(action) = self.own.users.focus.take() {
@@ -333,133 +333,29 @@ impl SettingsApp {
         );
     }
 
-    /// Your new picture: the pictures in Pictures and Downloads, a page at a time.
-    fn picture_chooser(&mut self, column: NodeId) {
-        let per_page = GALLERY_COLUMNS * GALLERY_ROWS;
-        // SVG pictures and the built-in wallpaper are not offered (AccountsService
-        // keeps a bitmap of a file).
-        let pictures: Vec<(usize, String, ClientText)> = self
-            .wallpapers
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| !w.path.is_empty() && !w.path.to_lowercase().ends_with(".svg"))
-            .map(|(i, w)| (i, w.path.clone(), w.name.clone()))
-            .collect();
-        let pages = pictures.len().div_ceil(per_page).max(1);
-        let page = self.own.users.choosing.unwrap_or(0).min(pages - 1);
-        self.sub_header(
-            column,
-            Target::Act(PageAction::Users(Action::Choose(None))),
-            "Choose a picture",
-        );
-        self.ui.add(column, space(2));
-        rows::add_words(
-            &mut self.ui,
-            column,
-            "Pictures in your Pictures and Downloads folders, newest first.",
-            self.content_width,
-        );
-        self.ui.add(column, space(21));
-        let shown: Vec<(usize, String, ClientText)> = pictures
-            .into_iter()
-            .skip(page * per_page)
-            .take(per_page)
-            .collect();
-        if shown.is_empty() {
-            let group = rows::add_rows(&mut self.ui, column);
-            rows::add_note(
-                &mut self.ui,
-                group,
-                "No pictures found. Put JPEG or PNG files in Pictures or Downloads.",
-                self.content_width,
-            );
-            return;
-        }
-        let grid = self.ui.add(
-            column,
-            Node::column()
-                .spacing(13)
-                .width(Size::Flex(1))
-                .group()
-                .named("Pictures"),
-        );
-        for chunk in shown.chunks(GALLERY_COLUMNS) {
-            let row = self
-                .ui
-                .add(grid, Node::row().spacing(13).width(Size::Flex(1)));
-            for (i, path, name) in chunk {
-                let cell = self
-                    .ui
-                    .add(row, Node::column().spacing(4).width(Size::Flex(1)));
-                let id = self.ui.add(
-                    cell,
-                    Node::stack()
-                        .width(Size::Flex(1))
-                        .height(Size::Fixed(THUMB + 8))
-                        .padding(Insets::all(4))
-                        .radius(CARD_RADIUS + 4.0)
-                        .pressable(name.clone()),
-                );
-                let thumb = self.thumb(path.clone());
-                self.ui.add(
-                    id,
-                    Node::stack()
-                        .width(Size::Flex(1))
-                        .height(Size::Fixed(THUMB))
-                        .radius(CARD_RADIUS)
-                        .ring(Paint::Hairline, 1.0)
-                        .picture(thumb),
-                );
-                self.ui.add(
-                    cell,
-                    Node::label(name.clone())
-                        .level(TextLevel::Secondary)
-                        .text_style(TextStyle::SMALL)
-                        .width(Size::Flex(1)),
-                );
-                self.targets
-                    .push((id, Target::Act(PageAction::Users(Action::Picture(*i)))));
-            }
-            for _ in chunk.len()..GALLERY_COLUMNS {
-                self.ui
-                    .add(row, Node::row().width(Size::Flex(1)).height(Size::Fixed(1)));
+    /// What the file dialog gave (tests call it as its thread would): the picture chosen
+    /// becomes yours, or the page says why not.
+    pub fn profile_picked(&mut self, picked: Picked) {
+        self.own.users.note = None;
+        match picked {
+            Picked::Cancelled => {}
+            Picked::Unavailable(why) => self.own.users.note = Some(why.reason()),
+            Picked::Files(paths, _) => {
+                let bitmap = |p: &String| !p.to_ascii_lowercase().ends_with(".svg");
+                match paths.into_iter().find(bitmap) {
+                    Some(path) => {
+                        self.jobs.facts.pictured = None;
+                        if self.page == Page::Users {
+                            self.own.users.focus = Some(Action::Change);
+                        }
+                        self.ask(Ask::SetPicture(PathBuf::from(path)));
+                    }
+                    None => self.jobs.facts.pictured = Some(Changed::Failed),
+                }
             }
         }
-        if pages > 1 {
-            self.ui.add(column, space(21));
-            let nav = self.ui.add(
-                column,
-                Node::row()
-                    .spacing(13)
-                    .align(Align::Center)
-                    .width(Size::Flex(1)),
-            );
-            let previous = controls::add_push(
-                &mut self.ui,
-                nav,
-                Push::new("Previous", Tone::Plain).disabled(page == 0),
-            );
-            self.targets.push((
-                previous,
-                Target::Act(PageAction::Users(Action::Choose(Some(
-                    page.saturating_sub(1),
-                )))),
-            ));
-            let next = controls::add_push(
-                &mut self.ui,
-                nav,
-                Push::new("Next", Tone::Plain).disabled(page + 1 == pages),
-            );
-            self.targets.push((
-                next,
-                Target::Act(PageAction::Users(Action::Choose(Some(
-                    (page + 1).min(pages - 1),
-                )))),
-            ));
-            self.ui.add(
-                nav,
-                Node::label(format!("Page {} of {}", page + 1, pages)).level(TextLevel::Secondary),
-            );
+        if self.page == Page::Users {
+            self.rebuild();
         }
     }
 }
@@ -484,10 +380,8 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
     SettingsApp::users_page,
 )
 .terms("account people person picture avatar name login")
-.full(full)
 .enter(enter)
 .leave(leave)
-.escape(escape)
 .rows(&[
     find("Full name", "real name account"),
     find("Change picture", "avatar photo account"),
@@ -498,10 +392,8 @@ pub(super) const PAGE: PageInfo = PageInfo::new(
 /// What this page's own controls do (`Target::Act(PageAction::Users(..))`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Action {
-    /// The picture chooser at a page, or back (None).
-    Choose(Option<usize>),
-    /// A picture chosen (an index into the pictures found).
-    Picture(usize),
+    /// Opens the file dialog for your new picture.
+    Change,
     /// The full name field changed.
     Typed,
     SaveName,
@@ -511,28 +403,19 @@ pub(super) enum Action {
 }
 
 /// Acts on one of the page's own controls; true: the page is built again.
-pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) -> bool {
+pub(super) fn act(app: &mut SettingsApp, action: Action, out: &mut Reaction) -> bool {
     match action {
-        Action::Choose(page) => {
-            let opening = app.own.users.choosing.is_none() && page.is_some();
-            app.own.users.choosing = page;
-            app.focus_after = Some(FocusAfter::Target(if opening || page.is_some() {
-                Target::Act(PageAction::Users(Action::Choose(None)))
-            } else {
-                Target::Act(PageAction::Users(Action::Choose(Some(0))))
-            }));
-            true
-        }
-        Action::Picture(i) => {
-            let Some(path) = app.wallpapers.get(i).map(|w| PathBuf::from(&w.path)) else {
-                return false;
-            };
-            app.own.users.choosing = None;
+        Action::Change => {
             app.jobs.facts.pictured = None;
-            app.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Users(
-                Action::Choose(Some(0)),
-            ))));
-            app.ask(Ask::SetPicture(path));
+            app.own.users.note = None;
+            if app.own.picking.answer.is_some() {
+                // A dialog is open already.
+                app.own.users.note = Some("Choose a picture in the file dialog.");
+            } else if app.own.picking.picker.is_none() {
+                app.own.users.note = Some(Unavailable::NoBus.reason());
+            } else {
+                out.pick = Some(For::Profile);
+            }
             true
         }
         Action::Typed => {
@@ -596,8 +479,8 @@ pub(super) fn act(app: &mut SettingsApp, action: Action, _out: &mut Reaction) ->
 /// The page's own state (`SettingsApp::own.users`).
 #[derive(Default)]
 pub(super) struct State {
-    /// The picture chooser's page, while it shows.
-    pub choosing: Option<usize>,
+    /// What the page says about the file dialog.
+    pub note: Option<&'static str>,
     /// What is typed in the full name field (None: your name as it is).
     pub draft: Option<String>,
     pub field: Option<NodeId>,
@@ -624,25 +507,9 @@ fn enter(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
 }
 
 fn leave(app: &mut SettingsApp, _: Page, _: &mut Reaction) {
-    app.own.users.choosing = None;
+    app.own.users.note = None;
     app.own.users.draft = None;
     // Undo of a reset is no longer offered; the old picture's bytes are dropped.
     app.own.users.kept = None;
     app.own.users.focus = None;
-}
-
-/// Escape leaves the picture chooser first.
-fn escape(app: &mut SettingsApp) -> bool {
-    if app.own.users.choosing.take().is_some() {
-        app.focus_after = Some(FocusAfter::Target(Target::Act(PageAction::Users(
-            Action::Choose(Some(0)),
-        ))));
-        return true;
-    }
-    false
-}
-
-/// The picture chooser has its own header.
-fn full(app: &SettingsApp) -> bool {
-    app.own.users.choosing.is_some()
 }

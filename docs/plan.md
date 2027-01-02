@@ -4968,9 +4968,12 @@ and Downloads ("Pick, then keep"). Settings' Appearance page no longer has the g
 - zbus is now a direct dependency of sash-settings (=5.19.0, the features sash-shell
   uses; no new crate in Cargo.lock: one line for the dependency edge), as sash-files has
   it, instead of putting the client in sash-shell's library.
-- Not changed: the Lock screen page's "Choose a picture" gallery and the Users picture
-  chooser still show the pictures scanned in ~/Pictures and ~/Downloads (and the
-  system's); the scan stays for them.
+- Not changed: the Lock screen page's "Choose a picture" gallery still shows the pictures
+  scanned in ~/Pictures and ~/Downloads (and the system's); the scan stays for it.
+- Your profile picture too (owner, 2027-01-01): Users' Change picture opens the same file
+  dialog at once, in place of its page of found pictures: title "Choose a profile picture",
+  one file, "Choose", PNG and JPEG only. The picture chosen is set at once, shrunk to 256 px
+  as before. One dialog at a time for both pages; the page says why when none can open.
 - Tests: pick.rs unit tests (URIs, the filter, the list 0600 with the cap and Undo, a
   missing file); tests/portal.rs on a private dbus-daemon with a stand-in portal
   (pictures picked with the options checked, cancelled, "other", a forged Response from

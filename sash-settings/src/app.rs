@@ -358,8 +358,8 @@ pub struct Reaction {
     pub read_installed: bool,
     /// Open this, with an activation token (the Disk Map).
     pub open: Option<crate::disk::Open>,
-    /// Open the file dialog to add wallpapers (the Appearance page's Add pictures).
-    pub pick_wallpapers: bool,
+    /// Open the file dialog (Appearance's Add pictures, Users' Change picture).
+    pub pick: Option<crate::pick::For>,
 }
 
 pub struct SettingsApp {
@@ -1089,8 +1089,8 @@ impl SettingsApp {
             self.map_opens(what);
             ctl.token(storage_map::TOKEN, self.surface);
         }
-        if reaction.pick_wallpapers {
-            self.start_pick(ctl);
+        if let Some(what) = reaction.pick {
+            self.start_pick(what, ctl);
         }
         if reaction.read_installed {
             self.read_installed_in_background(ctl);
@@ -2057,7 +2057,7 @@ pub fn system() -> SettingsApp {
         .with_apps(AppsData::session())
         .with_default_wallpaper(sash_ui::wallpaper::Defaults::installed())
         .with_wallpaper_picks(crate::pick::Picks::session_file())
-        .with_wallpaper_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
+        .with_picker(Some(std::sync::Arc::new(crate::pick::pick_on_session)))
         .with_disks(Box::new(crate::disk::Session::default()))
         .with_probe(Box::new(crate::probe::SystemProbe::new()))
         .with_system_update(Box::new(crate::system_update::Arch::system()), true)
