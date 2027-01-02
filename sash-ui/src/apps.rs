@@ -243,8 +243,8 @@ const QT_THEME: (&str, &str) = ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
 /// (it turns libadwaita's own stylesheet off).
 const GTK_PORTAL: [(&str, &str); 2] = [("GTK_USE_PORTAL", "1"), ("GDK_DEBUG", "portals")];
 
-/// The session bus variable. sash-wm's clean environment drops it, and some apps
-/// (Chromium) never look for the bus without it, so they never hear the portal.
+/// The session bus variable. A login may not set it, and some apps (Chromium) never look
+/// for the bus without it, so they never hear the portal.
 const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
 
 /// The standard session bus address, `unix:path=$XDG_RUNTIME_DIR/bus`, if that socket

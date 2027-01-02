@@ -853,6 +853,9 @@ const KEPT: &[&str] = &[
     "LANGUAGE",
     "TZ",
     "XDG_RUNTIME_DIR",
+    // Where there is no systemd for the user, the session bus is not at its standard place
+    // in XDG_RUNTIME_DIR: dbus-run-session makes one, and only this says where (2027-01-01).
+    "DBUS_SESSION_BUS_ADDRESS",
     "XDG_DATA_HOME",
     "XDG_DATA_DIRS",
     "XDG_CONFIG_HOME",
@@ -863,6 +866,22 @@ const KEPT: &[&str] = &[
     "XDG_SESSION_ID",
     "XDG_VTNR",
 ];
+
+fn is_kept(name: &str) -> bool {
+    KEPT.contains(&name) || name.starts_with("LC_") || name.starts_with("XKB_DEFAULT_")
+}
+
+/// The session bus gets through to what sash-wm starts; what could change a program does not.
+#[cfg(test)]
+#[test]
+fn what_a_started_program_keeps() {
+    for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LC_TIME"] {
+        assert!(is_kept(name), "{name}");
+    }
+    for name in ["DBUS_SYSTEM_BUS_ADDRESS", "LD_PRELOAD", "WAYLAND_SOCKET"] {
+        assert!(!is_kept(name), "{name}");
+    }
+}
 
 /// Clears `command`'s environment down to `KEPT`, the locale (`LC_*`) and the XKB
 /// defaults (`XKB_DEFAULT_*`), and names the desktop.
@@ -878,11 +897,7 @@ pub fn clean_environment(command: &mut Command) {
         let debug_kept = name == "SASH_DEBUG_PROGRAM_DIR";
         #[cfg(not(debug_assertions))]
         let debug_kept = false;
-        if debug_kept
-            || KEPT.contains(&name)
-            || name.starts_with("LC_")
-            || name.starts_with("XKB_DEFAULT_")
-        {
+        if debug_kept || is_kept(name) {
             command.env(&key, value);
         }
     }
