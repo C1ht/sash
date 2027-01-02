@@ -324,7 +324,7 @@ impl Prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sash_ui::{Input, Key, View};
+    use sash_ui::{Input, Key, Pointer, View};
     use std::time::Duration;
 
     #[test]
@@ -341,5 +341,27 @@ mod tests {
             let focused = p.ui.focused().and_then(|n| p.target(n));
             assert!(focused == Some(target), "Tab reaches the buttons in order");
         }
+    }
+
+    /// A click in the field sends nothing: only Enter and the button do.
+    #[test]
+    fn a_click_in_the_field_sends_no_password() {
+        let shown = Shown {
+            prompt: Some(ClientText::from("Password: ")),
+            ..Shown::default()
+        };
+        let mut p = Prompt::new(Theme::dark(), shown);
+        View::configure(&mut p.ui, (1280, 800));
+        let field = p.field.expect("a field");
+        p.ui.type_text("made", Duration::ZERO);
+        let r = p.ui.tree().get(field).expect("the field").rect();
+        let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+        for event in [Pointer::Press { x, y }, Pointer::Release { x, y }] {
+            View::input(&mut p.ui, Input::Pointer(event), Duration::ZERO);
+        }
+        assert!(p.handle().is_empty());
+        assert_eq!(p.ui.field_text(field), Some("made"));
+        View::input(&mut p.ui, Input::Key(Key::Enter), Duration::ZERO);
+        assert!(matches!(p.handle()[..], [Pressed::Authenticate(_)]));
     }
 }

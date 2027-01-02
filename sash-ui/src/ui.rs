@@ -58,6 +58,7 @@ pub fn radius(rect: Rect, scale: f32) -> f32 {
 pub enum UiEvent {
     Activated(NodeId),
     /// Escape with nothing open to close.
+    /// A click, Enter or Space on a widget; on a text field Enter only.
     Escape,
     /// A text field's text changed (by typing or Backspace).
     TextChanged(NodeId),
@@ -1914,7 +1915,11 @@ impl Ui {
                     (node.name() == Some(&name) && node.rect() == rect).then_some(hit?)
                 });
                 let pressed = self.pressed.or(again);
-                if let Some(id) = pressed.filter(|&p| Some(p) == hit && !slider) {
+                // A click in a text field only puts the keyboard there: activating a field
+                // is Enter, which sends what was typed.
+                let field =
+                    |id| matches!(self.tree.get(id).map(|n| &n.kind), Some(Kind::TextField(_)));
+                if let Some(id) = pressed.filter(|&p| Some(p) == hit && !slider && !field(p)) {
                     self.events.push(UiEvent::Activated(id));
                 }
                 self.set_pressed(None);

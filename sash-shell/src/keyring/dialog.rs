@@ -333,7 +333,7 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sash_ui::{Canvas, Key, Rect};
+    use sash_ui::{Canvas, Key, Pointer, Rect};
 
     fn shown(kind: Kind) -> Shown {
         Shown {
@@ -393,6 +393,37 @@ mod tests {
         assert!(enter(&mut d).is_none());
         d.ui.type_text("same", Duration::ZERO);
         assert_eq!(secret(enter(&mut d)), b"same");
+    }
+
+    /// A click at the middle of `node`.
+    fn click(d: &mut Dialog, node: NodeId) -> Option<Answer> {
+        let r = d.ui.tree().get(node).expect("a node").rect();
+        let (x, y) = (f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+        for event in [Pointer::Press { x, y }, Pointer::Release { x, y }] {
+            View::input(&mut d.ui, Input::Pointer(event), Duration::ZERO);
+        }
+        d.handle()
+    }
+
+    /// The mouse goes between the two fields and nothing typed is lost (owner,
+    /// 2027-01-02: a click in the second field emptied the first).
+    #[test]
+    fn a_click_in_a_field_keeps_what_was_typed() {
+        let mut d = dialog(&shown(Kind::NewPassword));
+        let (first, second) = (d.parts().0[0], d.parts().0[1]);
+        d.ui.type_text("same", Duration::ZERO);
+        assert!(click(&mut d, second).is_none());
+        assert!(d.note.is_none(), "nothing was sent");
+        assert_eq!(d.parts().0, [first, second], "the same fields");
+        assert_eq!(d.ui.focused(), Some(second));
+        assert_eq!(d.ui.field_text(first), Some("same"));
+        // Back to the first while the second is empty: the keyboard stays there.
+        assert!(click(&mut d, first).is_none());
+        assert_eq!(d.ui.focused(), Some(first));
+        assert!(click(&mut d, second).is_none());
+        d.ui.type_text("same", Duration::ZERO);
+        let go = d.parts().2.expect("the button");
+        assert_eq!(secret(click(&mut d, go)), b"same");
     }
 
     #[test]
